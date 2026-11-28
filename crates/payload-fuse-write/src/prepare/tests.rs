@@ -168,7 +168,7 @@ fn update_casts_the_set_in_reverse_key_order_and_applies_it() {
   entropy.clock.push_back(5_000.0);
   let stored = doc! { "_id": Bson::ObjectId([1; 12].into()), "title": "a", "views": 3.0, "legacy": true, "__v": 0 };
   let read = data(json!({ "title": "a", "views": 3, "id": "010101010101010101010101" }));
-  let input = UpdateInput { doc_with_locales: read.clone(), original_doc: read, stored };
+  let input = UpdateInput { doc_with_locales: read.clone(), original_doc: read, stored, current_doc: None };
   let context = JsVal::Undefined;
   let t = translations();
   let mut ctx = WriteCtx {

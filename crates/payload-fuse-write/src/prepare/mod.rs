@@ -132,6 +132,11 @@ pub struct UpdateInput {
   pub doc_with_locales: JsVal,
   /// `originalDoc`: `afterRead` (depth 0) of a deep copy of `docWithLocales`.
   pub original_doc: JsVal,
+  /// With `localizeStatus`, for an update that is not a draft save: the main document as
+  /// `payload.db.findOne({ locale: 'all' })` returns it, the `currentDoc` of
+  /// `buildLocalizedPublishData` when the update publishes the request's locale (`stored` is then
+  /// that document too). `None`: such a publish bails `drafts:localePublish`.
+  pub current_doc: Option<JsVal>,
 }
 
 /// The outcome of a prepare call (12.4).

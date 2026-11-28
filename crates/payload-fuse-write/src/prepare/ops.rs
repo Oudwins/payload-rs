@@ -316,12 +316,12 @@ fn mark_draft(run: &Run<'_>, data: Ref) -> Result<(), Bail> {
 
 /// With `localizeStatus` (a localized `_status`): what create.ts / update.ts do with
 /// beforeChange's `_status` for one locale and no all-locales publication. A string (beforeChange
-/// did not localize it) is expanded by upstream, not modelled; an update that is not a draft save
-/// and publishes this locale reads the main document and writes `buildLocalizedPublishData`'s
-/// merge (not modelled).
-fn check_localized_status(run: &Run<'_>, result: Ref) -> Result<(), Bail> {
+/// did not localize it) is expanded by upstream, not modelled. `true`: an update that is not a
+/// draft save and publishes this locale, which reads the main document and writes
+/// `buildLocalizedPublishData`'s merge ([`locale_publish_statements`]).
+fn check_localized_status(run: &Run<'_>, result: Ref) -> Result<bool, Bail> {
   if !run.plan.drafts.as_ref().is_some_and(|d| d.localize_status) || run.plan.localization.is_none() {
-    return Ok(());
+    return Ok(false);
   }
   let heap = run.heap.borrow();
   let status = heap.get(&V::Ref(result), "_status");
@@ -330,12 +330,10 @@ fn check_localized_status(run: &Run<'_>, result: Ref) -> Result<(), Bail> {
   }
   if run.operation == Operation::Update && !run.saving_draft && heap.is_obj(&status) {
     if let Some(locale) = run.locale.as_deref() {
-      if heap.get(&status, locale).as_str() == Some("published") {
-        return Err(Bail::new("drafts:localePublish"));
-      }
+      return Ok(heap.get(&status, locale).as_str() == Some("published"));
     }
   }
-  Ok(())
+  Ok(false)
 }
 
 /// Runs one traversal to completion on a fresh executor.
@@ -531,10 +529,16 @@ pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &Update
   if let Some(invalid) = invalid(&run) {
     return Ok(Prepared { caller_data: None, validated_data, context_writes, outcome: Err(invalid) });
   }
-  check_localized_status(&run, copy)?;
+  let is_locale_publish = check_localized_status(&run, copy)?;
   let unique =
     if publish_all_locales { validate_all_locales(&run, copy, Some((doc_with_locales, original_doc)))? } else { Vec::new() };
-  let mut write = if run.saving_draft { draft_statements(&run, copy)? } else { update_statements(&run, copy, &input.stored)? };
+  let mut write = if run.saving_draft {
+    draft_statements(&run, copy)?
+  } else if is_locale_publish {
+    locale_publish_statements(&run, copy, input)?
+  } else {
+    update_statements(&run, copy, &input.stored)?
+  };
   write.unique = unique;
   Ok(Prepared { caller_data: None, validated_data, context_writes, outcome: Ok(write) })
 }
@@ -557,6 +561,281 @@ fn update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<Pr
     None => None,
   };
   Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new() })
+}
+
+/// utilities/update.ts of a publish of the request's locale with `localizeStatus`:
+/// `buildLocalizedPublishData` (versions/buildSingleLocalePublishData.ts) on the main document
+/// `currentDoc` (`payload.db.findOne({ locale: 'all' })`, also `stored`), `writeDocument`'s
+/// `updateOne` of `{ ...localizedPublishData, updatedAt }`, then saveVersion on `{ ...result,
+/// updatedAt }` (all locales of beforeChange's `result`).
+fn locale_publish_statements(run: &Run<'_>, result: Ref, input: &UpdateInput) -> Result<PreparedWrite, Bail> {
+  let plan = run.plan;
+  let locale = run.locale.as_deref().ok_or_else(|| Bail::new("drafts:localePublish:locale"))?;
+  let current = input.current_doc.as_ref().ok_or_else(|| Bail::new("drafts:localePublish"))?;
+  let mut heap = run.heap.borrow_mut();
+  let current = heap.import(current)?;
+  let current =
+    current.as_ref().filter(|r| heap.obj(*r).is_some()).ok_or_else(|| Bail::new("drafts:localePublish:currentDoc"))?;
+  let merged = localized_publish_data(plan, &mut heap, current, result, locale)?;
+  let data = heap.spread(merged);
+  let now = iso(run.now()?)?;
+  heap.set(data, "updatedAt", V::str(&now))?;
+  transform_write(plan, &mut heap, &plan.fields, data, &mut || run.now())?;
+  let update = cast_set_update(&heap, &plan.schema, &V::Ref(data))?;
+  let after = apply_set(&input.stored, &update)?;
+  if plan.versions.is_none() {
+    return Err(Bail::new("drafts:versions"));
+  }
+  let with_locales = heap.spread(result);
+  let updated_at = heap.get(&V::Ref(data), "updatedAt");
+  heap.set(with_locales, "updatedAt", updated_at)?;
+  let version = Some(version_statements(run, &mut heap, with_locales)?);
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new() })
+}
+
+/// `buildLocalizedPublishData({ currentDoc, fields: collection.fields, locale, result })`: the
+/// main document's previously published locales plus `locale` from `result`, with the merged
+/// `_status` map.
+fn localized_publish_data(plan: &WritePlan, heap: &mut Heap, current: Ref, result: Ref, locale: &str) -> Result<Ref, Bail> {
+  let status = heap.get(&V::Ref(current), "_status");
+  let current_status = match &status {
+    V::Ref(r) if heap.obj(*r).is_some() => Some(*r),
+    V::Ref(_) | V::Date(_) | V::Oid(_) => return Err(Bail::new("drafts:localePublish:status")),
+    _ => None,
+  };
+  let preserve: Vec<String> = match current_status.and_then(|r| heap.obj(r)) {
+    Some(entries) => entries.iter().filter(|(_, v)| v.as_str() == Some("published")).map(|(k, _)| k.to_string()).collect(),
+    None => Vec::new(),
+  };
+  let update = [locale.to_string()];
+  let merged = merge_level(&Merge { plan, preserve: &preserve, update: &update }, heap, &plan.fields, result, &V::Ref(current), false)?;
+  let merged = merged.as_ref().filter(|r| heap.obj(*r).is_some()).ok_or_else(|| Bail::new("drafts:localePublish:merged"))?;
+  // `result._status` when a plain object, else `{}`
+  let result_status = heap.get(&V::Ref(result), "_status");
+  let value = if heap.is_obj(&result_status) { heap.get(&result_status, locale) } else { V::Undef };
+  let value = if matches!(value, V::Undef | V::Null) { V::str("published") } else { value };
+  let statuses = match current_status {
+    Some(r) => heap.spread(r),
+    None => heap.new_obj(),
+  };
+  heap.set(statuses, locale, value)?;
+  heap.set(merged, "_status", V::Ref(statuses))?;
+  Ok(merged)
+}
+
+/// `value && typeof value === 'object' && !Array.isArray(value)`; dates and ObjectIds bail.
+fn plain_object(heap: &Heap, value: &V) -> Result<Option<Ref>, Bail> {
+  match value {
+    V::Date(_) | V::Oid(_) => Err(Bail::new("merge:typed")),
+    V::Ref(r) if heap.obj(*r).is_some() => Ok(Some(*r)),
+    _ => Ok(None),
+  }
+}
+
+/// The locale-keyed branch of a localized field: `filterPreservedData(existingValue,
+/// localesToPreserve)` with `newValue`'s `localesToUpdate` over it, or `existingValue` when
+/// `newValue` is not a plain object. `is_object_only`: groups and named tabs take a locale's value
+/// only when it is `typeof 'object'`.
+fn merge_locale_keys(heap: &mut Heap, new: &V, existing: &V, preserve: &[String], update: &[String], is_object_only: bool) -> Result<V, Bail> {
+  let Some(new) = plain_object(heap, new)? else { return Ok(existing.clone()) };
+  if matches!(existing, V::Date(_) | V::Oid(_)) {
+    return Err(Bail::new("merge:typed"));
+  }
+  let out = heap.new_obj();
+  for locale in preserve {
+    if heap.has(existing, locale) {
+      let value = heap.get(existing, locale);
+      heap.set(out, locale, value)?;
+    }
+  }
+  let new = V::Ref(new);
+  for locale in update {
+    if heap.has(&new, locale) {
+      let value = heap.get(&new, locale);
+      if !is_object_only || Heap::is_object_like(&value) {
+        heap.set(out, locale, value)?;
+      }
+    }
+  }
+  Ok(V::Ref(out))
+}
+
+/// `collectFlattenedFieldNames(fields)`.
+fn flattened_names(fields: &[Field], out: &mut Vec<String>) {
+  for field in fields {
+    if field.affects_data() {
+      out.extend(field.name.clone());
+    } else if field.kind == Kind::Tabs {
+      for tab in &field.tabs {
+        match &tab.name {
+          Some(name) => out.push(name.clone()),
+          None => flattened_names(&tab.fields, out),
+        }
+      }
+    } else {
+      flattened_names(&field.fields, out);
+    }
+  }
+}
+
+/// The arguments every level of [`merge_level`] shares.
+struct Merge<'a> {
+  plan: &'a WritePlan,
+  preserve: &'a [String],
+  update: &'a [String],
+}
+
+/// A layout level (`collapsible`, `row`, an unnamed group or tab): merged on the same data, only
+/// its own names copied into `result`.
+fn merge_layout(m: &Merge<'_>, heap: &mut Heap, fields: &[Field], data: Ref, doc: &V, result: Ref, parent_localized: bool) -> Result<(), Bail> {
+  let merged = merge_level(m, heap, fields, data, doc, parent_localized)?;
+  let mut names = Vec::new();
+  flattened_names(fields, &mut names);
+  for name in names {
+    if heap.has(&merged, &name) {
+      let value = heap.get(&merged, &name);
+      heap.set(result, &name, value)?;
+    }
+  }
+  Ok(())
+}
+
+/// `mergeLocalizedData({ dataWithLocales: data, docWithLocales: doc, fields, localesToPreserve,
+/// localesToUpdate, parentIsLocalized })` (utilities/mergeLocalizedData.ts): a new object, values
+/// shared by reference as upstream's.
+fn merge_level(m: &Merge<'_>, heap: &mut Heap, fields: &[Field], data: Ref, doc: &V, parent_localized: bool) -> Result<V, Bail> {
+  let doc = match doc {
+    V::Ref(r) if heap.obj(*r).is_some() => *r,
+    V::Ref(_) | V::Date(_) | V::Oid(_) => return Err(Bail::new("merge:doc")),
+    // `if (!docWithLocales || typeof docWithLocales !== 'object') return dataWithLocales || docWithLocales`
+    _ => return Ok(V::Ref(data)),
+  };
+  if heap.obj(data).is_none() {
+    return Err(Bail::new("merge:data"));
+  }
+  let (preserve, update) = (m.preserve, m.update);
+  let result = heap.spread(doc);
+  let (data_v, doc_v) = (V::Ref(data), V::Ref(doc));
+  for field in fields {
+    if !field.affects_data() {
+      match field.kind {
+        Kind::Collapsible | Kind::Group | Kind::Row => merge_layout(m, heap, &field.fields, data, &doc_v, result, parent_localized)?,
+        Kind::Tabs => {
+          for tab in &field.tabs {
+            let Some(name) = tab.name.as_deref() else {
+              merge_layout(m, heap, &tab.fields, data, &doc_v, result, parent_localized)?;
+              continue;
+            };
+            if !heap.has(&data_v, name) {
+              continue;
+            }
+            let (new, existing) = (heap.get(&data_v, name), heap.get(&doc_v, name));
+            if m.plan.localized_here(tab, parent_localized) {
+              let value = merge_locale_keys(heap, &new, &existing, preserve, update, true)?;
+              heap.set(result, name, value)?;
+            } else if Heap::is_object_like(&new) && !heap.is_arr(&new) {
+              let value = merge_nested(m, heap, &tab.fields, &new, &existing, parent_localized)?;
+              heap.set(result, name, value)?;
+            }
+          }
+        }
+        _ => {}
+      }
+      continue;
+    }
+    let name = field.name.as_deref().unwrap_or_default();
+    if parent_localized && heap.get(&data_v, name).truthy() {
+      let value = heap.get(&data_v, name);
+      heap.set(result, name, value)?;
+      continue;
+    }
+    let is_localized = m.plan.localized_here(field, parent_localized);
+    match field.kind {
+      Kind::Array | Kind::Blocks => {
+        if !heap.has(&data_v, name) {
+          continue;
+        }
+        let (new, existing) = (heap.get(&data_v, name), heap.get(&doc_v, name));
+        if is_localized {
+          let value = merge_locale_keys(heap, &new, &existing, preserve, update, false)?;
+          heap.set(result, name, value)?;
+          continue;
+        }
+        let Some(rows) = new.as_ref().and_then(|r| heap.arr(r)).cloned() else { continue };
+        let mut out = Vec::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+          let row_ref = plain_object(heap, row)?.ok_or_else(|| Bail::new("merge:row"))?;
+          let existing_row = heap.get(&existing, &index.to_string());
+          if field.kind == Kind::Array {
+            // `existingValue?.[index] || {}`
+            let existing_row = if existing_row.truthy() { existing_row } else { V::Ref(heap.new_obj()) };
+            out.push(merge_level(m, heap, &field.fields, row_ref, &existing_row, parent_localized)?);
+            continue;
+          }
+          let Some(block) = super::transform::block_of_row_loose(heap, field, row_ref)? else {
+            out.push(row.clone());
+            continue;
+          };
+          let block_data = if heap.is_arr(&existing) && existing_row.truthy() { existing_row } else { V::Ref(heap.new_obj()) };
+          let merged = merge_level(m, heap, &block.fields, row_ref, &block_data, parent_localized)?;
+          let merged_ref = merged.as_ref().filter(|r| heap.obj(*r).is_some()).ok_or_else(|| Bail::new("merge:block"))?;
+          // blockType, id, blockName are set by Payload internally, not part of block.fields
+          for key in ["blockType", "id", "blockName"] {
+            let value = heap.get(row, key);
+            heap.set(merged_ref, key, value)?;
+          }
+          out.push(merged);
+        }
+        let rows = heap.alloc(super::heap::Node::Arr(out));
+        heap.set(result, name, V::Ref(rows))?;
+      }
+      Kind::Group => {
+        if !heap.has(&data_v, name) {
+          continue;
+        }
+        let (new, existing) = (heap.get(&data_v, name), heap.get(&doc_v, name));
+        if is_localized {
+          let value = merge_locale_keys(heap, &new, &existing, preserve, update, true)?;
+          heap.set(result, name, value)?;
+        } else if Heap::is_object_like(&new) && !heap.is_arr(&new) {
+          let value = merge_nested(m, heap, &field.fields, &new, &existing, parent_localized)?;
+          heap.set(result, name, value)?;
+        }
+      }
+      _ => {
+        let value = if is_localized {
+          if !heap.has(&data_v, name) {
+            continue;
+          }
+          let new = heap.get(&data_v, name);
+          // `docWithLocales[field.name] || {}`
+          let existing = heap.get(&doc_v, name);
+          let existing = if existing.truthy() { existing } else { V::Ref(heap.new_obj()) };
+          if plain_object(heap, &new)?.is_some() {
+            merge_locale_keys(heap, &new, &existing, preserve, update, false)?
+          } else if parent_localized {
+            new
+          } else {
+            existing
+          }
+        } else if parent_localized || heap.has(&data_v, name) {
+          heap.get(&data_v, name)
+        } else {
+          heap.get(&doc_v, name)
+        };
+        heap.set(result, name, value)?;
+      }
+    }
+  }
+  Ok(V::Ref(result))
+}
+
+/// A non-localized named group's or tab's merge: `mergeLocalizedData({ dataWithLocales: newValue,
+/// docWithLocales: existingValue || {} })` (a `null` value throws upstream: a bail).
+fn merge_nested(m: &Merge<'_>, heap: &mut Heap, fields: &[Field], new: &V, existing: &V, parent_localized: bool) -> Result<V, Bail> {
+  let new = plain_object(heap, new)?.ok_or_else(|| Bail::new("merge:group"))?;
+  let existing = if existing.truthy() { existing.clone() } else { V::Ref(heap.new_obj()) };
+  merge_level(m, heap, fields, new, &existing, parent_localized)
 }
 
 /// utilities/update.ts `writeDocument` of a draft save: no `updateOne`, saveVersion on

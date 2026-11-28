@@ -106,6 +106,117 @@ test.suite('fuse-writes drafts localized', { config: './drafts-localized.config.
     expect(published).toMatchObject({ _status: 'published', title: 'pub' })
   })
 
+  test('should publish one locale over another published locale', async ({ payload }) => {
+    const bailsBefore = fuseWriteStats()?.bails['drafts:localePublish'] ?? 0
+    const doc = await payload.create({
+      collection: 'articles',
+      data: { _status: 'published', title: 'english' },
+      locale: 'en',
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'articles',
+      data: { title: 'deutsch' },
+      draft: true,
+      locale: 'de',
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'articles',
+      data: { title: 'english draft', views: 2 },
+      draft: true,
+      locale: 'en',
+      overrideAccess: true,
+    })
+
+    const published = await payload.update({
+      id: doc.id,
+      collection: 'articles',
+      data: { _status: 'published' },
+      locale: 'de',
+      overrideAccess: true,
+    })
+    const main = await payload.findByID({
+      id: doc.id,
+      collection: 'articles',
+      locale: 'all',
+      overrideAccess: true,
+    })
+    const latest = await payload.findByID({
+      id: doc.id,
+      collection: 'articles',
+      draft: true,
+      locale: 'all',
+      overrideAccess: true,
+    })
+
+    expect(published).toMatchObject({ _status: 'published', title: 'deutsch' })
+    expect(main._status).toStrictEqual({ de: 'published', en: 'published' })
+    expect(main.title).toStrictEqual({ de: 'deutsch', en: 'english' })
+    expect(latest.title).toStrictEqual({ de: 'deutsch', en: 'english draft' })
+    if (fuseWriteStats() && process.env.PAYLOAD_RS_FUSE_WRITES !== 'off') {
+      expect(fuseWriteStats()!.bails['drafts:localePublish'] ?? 0).toBe(bailsBefore)
+    }
+  })
+
+  test('should publish one locale of a document with blocks and a group', async ({ payload }) => {
+    const doc = await payload.create({
+      collection: 'draftPosts',
+      data: {
+        _status: 'published',
+        blocksField: [{ blockType: 'block', localized: 'en block', text: 'shared' }],
+        description: 'd',
+        radio: 'test',
+        title: 'blocks en',
+      },
+      locale: 'en',
+      overrideAccess: true,
+    })
+    const rowID = doc.blocksField[0].id
+    await payload.update({
+      id: doc.id,
+      collection: 'draftPosts',
+      data: {
+        blocksField: [{ id: rowID, blockType: 'block', localized: 'de block', text: 'shared 2' }],
+        title: 'blocks de',
+      },
+      draft: true,
+      locale: 'de',
+      overrideAccess: true,
+    })
+
+    const published = await payload.update({
+      id: doc.id,
+      collection: 'draftPosts',
+      data: { _status: 'published', description: 'de published' },
+      locale: 'de',
+      overrideAccess: true,
+    })
+    const republished = await payload.update({
+      id: doc.id,
+      collection: 'draftPosts',
+      data: { _status: 'published', title: 'blocks en 2' },
+      locale: 'en',
+      overrideAccess: true,
+    })
+    const main = await payload.findByID({
+      id: doc.id,
+      collection: 'draftPosts',
+      locale: 'all',
+      overrideAccess: true,
+    })
+
+    expect(published).toMatchObject({ _status: 'published', description: 'de published' })
+    expect(republished).toMatchObject({ _status: 'published', title: 'blocks en 2' })
+    expect(main.title).toStrictEqual({ de: 'blocks de', en: 'blocks en 2' })
+    expect(main.blocksField[0]).toMatchObject({
+      localized: { de: 'de block', en: 'en block' },
+      text: 'shared 2',
+    })
+  })
+
   test('should save drafts of a collection without localized fields', async ({ payload }) => {
     const doc = await payload.create({
       collection: 'notes',

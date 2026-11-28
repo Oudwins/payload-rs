@@ -42,7 +42,7 @@
 //! statements").
 
 use payload_engine::js::JsVal;
-use payload_fuse_mongo::{find_stored, update_inputs};
+use payload_fuse_mongo::{find_stored, read_transformed, update_inputs};
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 use payload_mongo_driver::{FindSpec, find_raw, find_spec, txn_command_raw};
 
@@ -93,6 +93,9 @@ pub struct ByIDRequest {
   /// updateByID: the templates of the all-locales publish validation's unique-value lookups
   /// (`ut`) and the document's id (`uid`, its own value is no conflict).
   pub unique: Option<(UniqueTemplates, String)>,
+  /// updateByID with `localizeStatus` that is not a draft save (`lp`): a publish of the request's
+  /// locale reads the main document (`buildLocalizedPublishData`'s `currentDoc`).
+  pub locale_publish: bool,
 }
 
 /// Decodes `{ op: 'updateByID' | 'deleteByID', d?, c, t: <BSON { q, lf?, mf?, vq?, pf?, lv? }>,
@@ -173,6 +176,7 @@ pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
     _ => None,
   };
   Ok(ByIDRequest {
+    locale_publish: request.get_bool("lp").unwrap_or(false),
     unique,
     unserved,
     op,
@@ -246,8 +250,16 @@ async fn steps(
   if request.op == ByID::Update {
     if let Some(version) = latest_version(client, txn, &request).await? {
       let inputs = version_inputs(&version)?;
+      // a publish of the request's locale reads the main document too (utilities/update.ts
+      // `payload.db.findOne({ locale: 'all' })`, in the transaction)
+      let main = if request.locale_publish {
+        let main = find_stored(client, &read.reads, txn).await.map_err(|reason| format!("!{reason}"))?;
+        Some(main.ok_or("!byID:localePublish:main")?)
+      } else {
+        None
+      };
       let (doc, context, after_change) =
-        update_document(client, txn, &request, &read, &inputs, state.is_some(), false, true).await?;
+        update_document(client, txn, &request, &read, &inputs, main.as_ref(), state.is_some(), false, true).await?;
       return Ok((read, doc, Some(context), Some(after_change)));
     }
   }
@@ -259,7 +271,7 @@ async fn steps(
   match request.op {
     ByID::Update => {
       let (doc, context, after_change) =
-        update_document(client, txn, &request, &read, &stored, state.is_some(), false, false).await?;
+        update_document(client, txn, &request, &read, &stored, None, state.is_some(), false, false).await?;
       Ok((read, doc, Some(context), Some(after_change)))
     }
     ByID::Delete => {
@@ -409,8 +421,9 @@ fn version_inputs(version: &RawDocumentBuf) -> Result<RawDocumentBuf, String> {
 /// update-many, crates/payload-fuse-write `bulk`): `prepare_update` on `stored` (`lean_with_id`:
 /// read by `payload.db.find`), the lock check, the `findAndModify` (none for a draft save), the
 /// version statements and `enforceMaxVersions`' find. `from_version`: `stored` is the latest
-/// version's document (drafts), not the main document. The document the result's `afterRead`
-/// reads and the prepare's context writes.
+/// version's document (drafts), not the main document; `main`: the main document, read besides it
+/// for a locale publish (`locale_publish`), the prepare's `stored` then. The document the result's
+/// `afterRead` reads and the prepare's context writes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn update_document(
   client: u32,
@@ -418,6 +431,7 @@ pub(crate) async fn update_document(
   request: &ByIDRequest,
   read: &ResultRead,
   stored: &RawDocumentBuf,
+  main: Option<&RawDocumentBuf>,
   is_shadow: bool,
   lean_with_id: bool,
   from_version: bool,
@@ -426,9 +440,20 @@ pub(crate) async fn update_document(
   let (plan_id, prepare) = request.update.as_ref().ok_or("!byID:prepare")?;
   let (doc_with_locales, original_doc) = update_inputs(read.plan, &read.reads, stored, &read.request_json, lean_with_id)
     .map_err(|bail| format!("!{}", bail.0))?;
+  let current_doc = current_document(request, read, main.unwrap_or(stored))?;
+  // with the main document read, the prepare works on it: its `$set` and version need no second run
+  let (stored, from_version) = match main {
+    Some(main) => (main, false),
+    None => (stored, from_version),
+  };
   let input = |stored: &RawDocumentBuf| -> Result<UpdateInput, String> {
     let stored = Document::try_from(stored.as_ref()).map_err(|_| "!byID:stored")?;
-    Ok(UpdateInput { stored, doc_with_locales: doc_with_locales.clone(), original_doc: original_doc.clone() })
+    Ok(UpdateInput {
+      stored,
+      doc_with_locales: doc_with_locales.clone(),
+      original_doc: original_doc.clone(),
+      current_doc: current_doc.clone(),
+    })
   };
   // the prepare runs before the lock check: it is pure (the order is unobservable) and a bail
   // then leaves the locks alone
@@ -578,6 +603,15 @@ async fn merged_update(
   Ok(returned)
 }
 
+/// The main document `main` as `payload.db.findOne({ locale: 'all' })` returns it, for a locale
+/// publish (`locale_publish`; `None` otherwise).
+fn current_document(request: &ByIDRequest, read: &ResultRead, main: &RawDocumentBuf) -> Result<Option<JsVal>, String> {
+  if !request.locale_publish {
+    return Ok(None);
+  }
+  read_transformed(read.plan, &read.reads, main, false).map(Some).map_err(|bail| format!("!{}", bail.0))
+}
+
 /// update-many's main update of a document: `findAndModify`'s update as an `update` command (the
 /// document after it is read back, see [`updated_and_oldest_many`]).
 pub(crate) fn update_command(request: &ByIDRequest, update: RawDocumentBuf) -> RawDocumentBuf {
@@ -599,9 +633,11 @@ pub(crate) fn prepare_document(
   let (plan_id, prepare) = request.update.as_ref().ok_or("!byID:prepare")?;
   let (doc_with_locales, original_doc) = update_inputs(read.plan, &read.reads, stored, &read.request_json, lean_with_id)
     .map_err(|bail| format!("!{}", bail.0))?;
+  let current_doc = current_document(request, read, stored)?;
   let stored = Document::try_from(stored.as_ref()).map_err(|_| "!byID:stored")?;
   let previous = original_doc.clone();
-  let (write, context, data) = prepare_write(&UpdateInput { stored, doc_with_locales, original_doc }, *plan_id, prepare)?;
+  let (write, context, data) =
+    prepare_write(&UpdateInput { stored, doc_with_locales, original_doc, current_doc }, *plan_id, prepare)?;
   Ok((write, context, (data, previous)))
 }
 

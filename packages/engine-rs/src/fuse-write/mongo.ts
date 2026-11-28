@@ -43,6 +43,7 @@ import { deepCopyObjectSimple } from '../../../payload/src/utilities/deepCopyObj
 import {
   getVersionsMax,
   hasDraftsEnabled,
+  hasLocalizeStatusEnabled,
 } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { sanitizeInternalFields } from '../../../payload/src/utilities/sanitizeInternalFields.js'
 import { buildAllLocalesPublicationHookDoc } from '../../../payload/src/versions/allLocalesPublicationStatus.js'
@@ -1234,6 +1235,14 @@ const prepareByID = async (
     const isSavingDraft = Boolean(
       args.draft && hasDraftsEnabled(collectionConfig) && args.data._status !== 'published',
     )
+    if (
+      !isSavingDraft &&
+      req.payload.config.localization &&
+      hasLocalizeStatusEnabled(collectionConfig)
+    ) {
+      // a publish of the request's locale reads the main document (`buildLocalizedPublishData`)
+      request.lp = true
+    }
     const drafts = collectionConfig.versions?.drafts
     if (isInWarmup(plan, !(isSavingDraft && drafts && !drafts.validate))) {
       return 'fn:warmup'

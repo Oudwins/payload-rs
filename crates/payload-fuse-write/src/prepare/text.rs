@@ -192,6 +192,7 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
       let input = UpdateInput {
         doc_with_locales: value(&request.json, "docWithLocales")?,
         original_doc: value(&request.json, "originalDoc")?,
+        current_doc: request.json.get("currentDoc").map(|_| value(&request.json, "currentDoc")).transpose()?,
         stored,
       };
       let id = value(&request.json, "id")?;
