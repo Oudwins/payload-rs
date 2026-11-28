@@ -4,8 +4,13 @@ Status: **both approved (owner decisions D11 and D12, RUST_PERF_PLAN.md §0) and
 since WP-AI (2026-11-28).** The switches below now turn them off. Lever 1's post-commit gap is
 closed: a result read that bails after the commit runs upstream's result path on the committed
 documents (FUSED_WRITES.md section 13, "The result read beside the commit"). Lever 2's index is
-built in the background at connect; a failure is logged at debug level. The rest of this
-document is WP-AG's prototype and measurement, as written then (switches `=on`, off by default).
+created at connect (src/mongo-driver/versionsIndex.ts): MongoDB builds it without blocking the
+collection, connect waits for it at most 10 s and then lets it finish in the background, and a
+failure is logged at debug level without failing init. Connect waits because a transaction that
+writes a collection while its index build commits fails with MongoDB's "catalog changes" error;
+a build that did not wait hit that in test/__rs/mongo-driver/lane.int.spec.ts. Once the index
+exists, `createIndexes` is a no-op. The rest of this document is WP-AG's prototype and
+measurement as written then (switches `=on`, off by default).
 
 | lever                                                                         | switch (off)                              | perf engine variant     |
 | ----------------------------------------------------------------------------- | ----------------------------------------- | ----------------------- |

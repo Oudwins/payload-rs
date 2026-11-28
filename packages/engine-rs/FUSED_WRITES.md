@@ -1869,6 +1869,35 @@ packages/engine-rs/DB_LEVERS_PROPOSAL.md has WP-AG's prototype and measurements.
   so the overlapped read and the exact lane's in-transaction read see the same data. The extra
   population of the comparison runs on the shadowed call's `req`.
 
+Measured with both D11 and D12 on (WP-AI), against `rs-levers-off`. The perf suite ran with
+MongoDB, 1k posts, the release addon, `--cpus 16-31` and 4 interleaved rounds of `ts`,
+`rs-levers-off` and `rs`, with the write categories, versions and throughput. Each value is the
+geometric mean per category of the per-round ratios, with a 95% t interval over the rounds.
+Above 1, `rs` is faster.
+
+| shape   | surface    | create           | update           | partial-update   | delete           |
+| ------- | ---------- | ---------------- | ---------------- | ---------------- | ---------------- |
+| typical | local      | 1.14 [1.07-1.21] | 1.23 [1.04-1.47] | 1.28 [1.03-1.59] | 1.14 [1.01-1.29] |
+| typical | rest       | 1.21 [1.07-1.37] | 1.08 [0.98-1.18] | 1.21 [0.99-1.48] | 1.11 [0.99-1.24] |
+| typical | graphql    | 1.05 [0.80-1.38] | -                | 1.04 [0.94-1.16] | 0.97 [0.77-1.21] |
+| typical | throughput | 1.07 [1.02-1.13] |                  |                  |                  |
+| complex | local      | 1.05 [1.00-1.11] | 1.02 [0.95-1.09] | 1.03 [0.97-1.08] | 1.16 [1.11-1.21] |
+| complex | rest       | 0.99 [0.96-1.02] | 1.04 [0.96-1.12] | 1.08 [0.78-1.50] | 1.04 [0.83-1.31] |
+| complex | throughput | 1.01 [0.98-1.04] |                  |                  |                  |
+
+`ts/rs` for typical, before (`rs-levers-off`) → after (`rs`):
+
+- local update 1.98 → 2.45
+- local partial-update 1.83 → 2.34
+- local create 1.52 → 1.73
+- REST partial-update 1.71 → 2.07
+- REST create 1.19 → 1.45
+- throughput 8.46 → 9.07
+
+The fourth round was slow for every engine (journal sync on the shared disk), which widens the
+`ts/rs` intervals. The complex versions category is 0.99-1.00 against `rs-levers-off`. Its
+documents hold few versions, so D12 is expected to give nothing measurable there.
+
 Perf suite (WP-K, 2026-11-25, test/__rs/perf, MongoDB 1k posts, release addon, packed install
 verified against the builds: engine-rs dist, payload and db-mongodb dist files and the addon
 byte-identical; `ts/rs` ratios, per scenario the median of 3 processes per variant, geometric
