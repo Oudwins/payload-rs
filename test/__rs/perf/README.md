@@ -115,6 +115,14 @@ subset. On shared servers, `--mongodb-server <url>` selects the MongoDB server a
   within a process when the scheduler moves threads. Compare runs only with the same `--cpus`,
   and read a Rust-only slowdown of populate-heavy reads with a wide interval as placement, not as
   engine work, until a focused A/B confirms it.
+- **Idle-state wake-ups.** A MongoDB call of the Rust engine runs on the driver runtime's threads
+  and wakes the JS thread when it settles; a core idle for that long drops into a deep idle state
+  (C3 on the i9-13900HX: 1 ms exit latency), which cost the exact lane's reads more than their
+  round trip (`countVersions`, complex: 1.7-1.9 ms against TS's 0.85 ms, 0.53 ms with the JS
+  thread kept awake). The engine busy-polls the event loop while such calls are pending
+  (packages/engine-rs/src/busyPoll.ts, `PAYLOAD_RS_BUSY_POLL_US`, default 2000, on machines with
+  4 or more cores); `rs-busy-poll-off` turns it off. Its spinning shows as CPU time per iteration
+  and as JS-thread time of the throughput scenarios.
 - **Warm-up of the exact lane.** A scenario a variant runs on the exact lane (a guarded fused
   write) starts with colder JS in a process whose seeding, setups and teardowns ran fused (`rs`)
   than in one where they ran in JS (`rs-fused-off`, `ts`): V8 still compiles the exact write path
