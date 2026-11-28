@@ -41,14 +41,14 @@
 //! beside them ([`merged_update`], the delete in `steps`; FUSED_WRITES.md section 13, "Merged
 //! statements").
 
-use payload_fuse_mongo::{find_stored, run_document, update_inputs};
+use payload_fuse_mongo::{find_stored, update_inputs};
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 use payload_mongo_driver::{FindSpec, find_raw, find_spec, txn_command_raw};
 
 use crate::ops::version_statements;
 use crate::unique::UniqueTemplates;
 use crate::prepare::{DriverPrepared, PreparedWrite, UpdateInput, VersionWrite, prepare_update_request, write_plan};
-use crate::{Outcome, ResultRead, abort, finish, is_merging, merged_command_failed, send, send_writes, state::StateRead};
+use crate::{Outcome, ResultDocs, ResultRead, abort, is_merging, merged_command_failed, read_then_finish, send, send_writes, state::StateRead};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ByID {
@@ -211,18 +211,24 @@ async fn run(
   read: ResultRead,
   state: Option<&(Option<String>, Vec<StateRead>)>,
 ) -> Result<Done, String> {
+  let written = written_by(&request);
+  let unserved = request.unserved.clone();
   match steps(client, txn, request, read, state).await {
     Ok((read, doc, context)) => {
-      let ResultRead { plan, reads, request_json } = read;
-      let text = run_document(client, plan, &reads, Some(doc), &request_json, Some(txn), false);
-      if text.starts_with('!') {
-        return Err(abort(txn, text).await);
-      }
-      let (text, state) = finish(client, txn, text, state).await?;
+      let (text, state) = read_then_finish(client, txn, read, ResultDocs::One(Some(doc)), written, &unserved, state).await?;
       Ok((text, state, context))
     }
     Err(reason) => Err(abort(txn, reason).await),
   }
+}
+
+/// The collections the statements of `request` change.
+pub(crate) fn written_by(request: &ByIDRequest) -> Vec<String> {
+  let mut written = vec![request.collection.clone()];
+  written.extend(request.versions.iter().map(|(versions, _, _)| versions.clone()));
+  written.extend(request.lock.iter().map(|lock| lock.collection.clone()));
+  written.extend(request.preferences.iter().map(|(preferences, _)| preferences.clone()));
+  written
 }
 
 /// The statements up to the result read: the read, the document it reads, the context writes.
@@ -304,7 +310,7 @@ async fn steps(
 
 /// Whether `doc` holds a value other than `null` / an empty array at `path` (array elements are
 /// searched for the remaining segments).
-fn holds_value(doc: &RawDocument, path: &[String]) -> bool {
+pub(crate) fn holds_value(doc: &RawDocument, path: &[String]) -> bool {
   let Some((first, rest)) = path.split_first() else {
     return false;
   };

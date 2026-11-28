@@ -229,6 +229,7 @@ pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_js
     loaded: Mutex::new(Some(loaded)),
     leaves: convert.leaves.clone(),
     flags: reads.flags,
+    overlap: None,
   };
   // nested finds of relationship population block this worker (`block_in_place`)
   payload_fuse::run(&backend, 0, &request_json)
@@ -248,6 +249,22 @@ pub fn run_document(
   request_json: &str,
   txn: Option<u32>,
   lean_with_id: bool,
+) -> String {
+  run_document_with(client_id, plan_id, reads, doc, request_json, txn, lean_with_id, None)
+}
+
+/// [`run_document`] outside the write's transaction (`txn` `None`) with `overlap`: the nested
+/// reads of the collections the write changed wait for its outcome ([`Overlap`]).
+#[allow(clippy::too_many_arguments)]
+pub fn run_document_with(
+  client_id: u32,
+  plan_id: u32,
+  reads: &MongoReads,
+  doc: Option<RawDocumentBuf>,
+  request_json: &str,
+  txn: Option<u32>,
+  lean_with_id: bool,
+  overlap: Option<Overlap>,
 ) -> String {
   let plan = match plan(plan_id) {
     Ok(plan) => plan,
@@ -269,6 +286,7 @@ pub fn run_document(
     loaded: Mutex::new(Some(Loaded::One(doc))),
     leaves: convert.leaves.clone(),
     flags: reads.flags,
+    overlap,
   };
   payload_fuse::run(&backend, 0, request_json)
 }
@@ -286,6 +304,21 @@ pub fn run_documents(
   request_json: &str,
   txn: Option<u32>,
   lean_with_id: bool,
+) -> String {
+  run_documents_with(client_id, plan_id, reads, docs, request_json, txn, lean_with_id, None)
+}
+
+/// [`run_documents`] with `overlap` (see [`run_document_with`]).
+#[allow(clippy::too_many_arguments)]
+pub fn run_documents_with(
+  client_id: u32,
+  plan_id: u32,
+  reads: &MongoReads,
+  docs: &[RawDocumentBuf],
+  request_json: &str,
+  txn: Option<u32>,
+  lean_with_id: bool,
+  overlap: Option<Overlap>,
 ) -> String {
   let plan = match plan(plan_id) {
     Ok(plan) => plan,
@@ -307,6 +340,7 @@ pub fn run_documents(
     loaded: Mutex::new(Some(Loaded::Page { count: None, docs, pagination: false, limit: 0.0, page: 1.0, aggregate: false })),
     leaves: convert.leaves.clone(),
     flags: reads.flags,
+    overlap,
   };
   payload_fuse::run(&backend, 0, request_json)
 }
@@ -559,6 +593,48 @@ struct MongoBackend {
   loaded: Mutex<Option<Loaded>>,
   leaves: Option<RawLeaves>,
   flags: Flags,
+  overlap: Option<Overlap>,
+}
+
+/// A fused write's result read outside its transaction (the measurement switch
+/// `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ`, packages/engine-rs/DB_LEVERS_PROPOSAL.md): nested reads
+/// of other collections run at once, without a session; those of a collection the write changed
+/// (`written`), and every aggregation (its join stages may read one), go through `gate`.
+pub struct Overlap {
+  pub written: Vec<String>,
+  pub gate: Gate,
+}
+
+pub enum Gate {
+  /// In this transaction (the write lane-shadow, which aborts instead of committing).
+  Txn(u32),
+  /// After the commit, without a session: the receiver turns `Some(committed)` once the commit
+  /// returned; a failed commit bails the read (the write's outcome is the commit's error).
+  Committed(tokio::sync::watch::Receiver<Option<bool>>),
+}
+
+impl MongoBackend {
+  /// The transaction a nested read of `collection` runs in (`aggregate`: an aggregation), after
+  /// waiting for the commit where the overlap says so.
+  fn nested_txn(&self, collection: &str, aggregate: bool) -> FuseResult<Option<u32>> {
+    let Some(overlap) = &self.overlap else { return Ok(self.txn) };
+    if !aggregate && !overlap.written.iter().any(|written| written == collection) {
+      return Ok(None);
+    }
+    match &overlap.gate {
+      Gate::Txn(txn) => Ok(Some(*txn)),
+      Gate::Committed(committed) => {
+        let mut committed = committed.clone();
+        let outcome = tokio::task::block_in_place(|| {
+          tokio::runtime::Handle::current().block_on(async { committed.wait_for(Option::is_some).await.map(|value| *value) })
+        });
+        match outcome {
+          Ok(Some(true)) => Ok(None),
+          _ => Err(bail("overlap:commit")),
+        }
+      }
+    }
+  }
 }
 
 impl FusedBackend for MongoBackend {
@@ -698,13 +774,14 @@ impl ReadSession for MongoSession<'_> {
         fields: Some(Arc::clone(&related.plan)),
         leaves: self.backend.leaves.clone(),
       };
+      let txn = self.backend.nested_txn(&collection_name, true)?;
       let raws = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(payload_mongo_driver::aggregate_docs_raw(
           self.backend.client,
           self.backend.database.as_deref(),
           &collection_name,
           pipeline,
-          self.backend.txn,
+          txn,
         ))
       })
       .map_err(lane_bail)?;
@@ -725,7 +802,7 @@ impl ReadSession for MongoSession<'_> {
       fields: Some(Arc::clone(&related.plan)),
       leaves: self.backend.leaves.clone(),
     };
-    if let Some(txn) = self.backend.txn {
+    if let Some(txn) = self.backend.nested_txn(&collection_name, false)? {
       let database = self.backend.database.as_deref();
       let raws = tokio::task::block_in_place(|| {
         tokio::runtime::Handle::current().block_on(payload_mongo_driver::find_raw(

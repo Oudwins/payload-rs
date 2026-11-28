@@ -27,8 +27,9 @@ use payload_mongo_driver::mongodb::bson::{RawArrayBuf, RawBsonRef, RawDocument, 
 use crate::by_id::{
   ByIDRequest, Lock, beside_lock_find, decode as decode_by_id, delete_command, delete_older_versions, lock_statements,
   prepare_document, returned_version, to_raw, update_command, update_document, updated_and_oldest_many, version_writes,
+  written_by,
 };
-use crate::{Outcome, ResultRead, abort, finish, is_merging, send, send_writes, state::StateRead};
+use crate::{Outcome, ResultDocs, ResultRead, abort, finish, is_merging, read_then_finish, send, send_writes, state::StateRead};
 
 pub enum BulkRequest {
   /// One updateByID request per document (`op: 'updateByID'`), in the find's order.
@@ -131,7 +132,7 @@ pub async fn exec(
   read: ResultRead,
   state: Option<(Option<String>, Vec<StateRead>)>,
 ) -> Outcome {
-  match run(client, txn, request, &read, state.as_ref()).await {
+  match run(client, txn, request, read, state.as_ref()).await {
     Ok((text, state, context)) => Outcome { text, state, context },
     Err(text) => Outcome { text, state: None, context: None },
   }
@@ -141,9 +142,10 @@ async fn run(
   client: u32,
   txn: u32,
   request: BulkRequest,
-  read: &ResultRead,
+  result_read: ResultRead,
   state: Option<&(Option<String>, Vec<StateRead>)>,
 ) -> Result<(String, Option<String>, Option<String>), String> {
+  let read = &result_read;
   let is_shadow = state.is_some();
   let mut context_writes: Option<String> = None;
   let text = match request {
@@ -175,11 +177,11 @@ async fn run(
           Err(reason) => return Err(abort(txn, reason).await),
         }
       }
-      let text = run_documents(client, read.plan, &read.reads, &results, &read.request_json, Some(txn), false);
-      if text.starts_with('!') {
-        return Err(abort(txn, text).await);
-      }
-      text
+      let written = entries.first().map(written_by).unwrap_or_default();
+      let unserved = entries.first().map(|entry| entry.unserved.clone()).unwrap_or_default();
+      let (text, state) =
+        read_then_finish(client, txn, result_read, ResultDocs::Many(results, false), written, &unserved, state).await?;
+      return Ok((text, state, context_writes));
     }
     BulkRequest::Delete { database, collection, docs, query, lock, versions, preferences } => {
       match delete_statements(client, txn, &database, &collection, &docs, query, lock.as_ref(), versions, is_shadow, read).await

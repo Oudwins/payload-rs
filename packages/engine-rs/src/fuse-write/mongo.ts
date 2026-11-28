@@ -127,6 +127,13 @@ const watchedMethods = [
 
 const isTSPrepare = process.env.PAYLOAD_RS_FUSE_WRITES_PREPARE === 'ts'
 
+/**
+ * The measurement switch of the result read beside the commit (crates/payload-fuse-write
+ * `read_then_finish`, packages/engine-rs/DB_LEVERS_PROPOSAL.md): update-many's documents then carry
+ * their unserved relationship paths, checked before the commit.
+ */
+const isOverlappingRead = process.env.PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ === 'on'
+
 /** mongoose's `internalToObjectOptions` (the options `$__handleSave` serializes a new doc with). */
 let saveToObjectOptions: Any
 
@@ -209,7 +216,14 @@ export const registerFusedMongoWriteTarget = ({
         }
         let prepared: Awaited<ReturnType<typeof prepareBulk>>
         try {
-          prepared = await prepareBulk(lane, name, args, JSON.parse(found[0]!), found[1]!)
+          prepared = await prepareBulk(
+            lane,
+            name,
+            args,
+            JSON.parse(found[0]!),
+            found[1]!,
+            isOverlappingRead ? read.population?.unserved : undefined,
+          )
         } catch {
           prepared = 'mongo:bulk:threw'
         }
@@ -1324,13 +1338,14 @@ const prepareBulk = async (
   args: Any,
   ids: string[],
   docsHex: string,
+  unserved?: string[],
 ) => {
   const docs = Buffer.from(docsHex, 'hex')
   if (name === 'update') {
     const entries: Uint8Array[] = []
     const reads: unknown[] = []
     for (const id of ids) {
-      const prepared = await prepareByID(lane, 'updateByID', { ...args, id })
+      const prepared = await prepareByID(lane, 'updateByID', { ...args, id }, unserved)
       if (typeof prepared === 'string') {
         return prepared
       }

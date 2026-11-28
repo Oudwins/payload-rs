@@ -101,7 +101,7 @@ export type FusedWriteTarget = {
     args: Any
     isShadow: boolean
     name: 'delete' | 'update'
-    read: { payload: unknown; request: string }
+    read: { payload: unknown; population?: { unserved: string[] }; request: string }
   }) => Promise<{ result: string[]; state: Uint8Array } | string>
   /**
    * `run` for the REST write byte lanes (`read` a canonical request, RUST_HTTP_LANES.md section
