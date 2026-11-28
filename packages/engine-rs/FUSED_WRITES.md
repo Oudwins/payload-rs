@@ -473,9 +473,9 @@ reads the database: since WP-W the passes return its `fieldValueExists` lookups 
 WP-W) and a unique compound index bails (`drafts:localizedPublish:uniqueIndex`; before WP-W the
 check of a collection without unique fields was skipped).
 The passes' `mergeLocaleActions` only change their discarded data and are not run. Bails: with `localizeStatus` a
-beforeChange `_status` that is a string (`drafts:statusString`) and an update that is not a
-draft save and publishes the request's locale (`buildLocalizedPublishData` reads the main
-document, `drafts:localePublish`). For an update the caller passes `docWithLocales` /
+beforeChange `_status` that is a string (`drafts:statusString`), and an update that is not a
+draft save and publishes the request's locale without `UpdateInput.current_doc`
+(`drafts:localePublish`; since WP-AJ the by-id drivers pass the main document, section 13). For an update the caller passes `docWithLocales` /
 `originalDoc` of the stored document upstream reads (with drafts the latest version, see
 section 13) and `stored` the main document the `$set` applies to.
 
@@ -584,8 +584,7 @@ corpus groups `tabbed create` / `tabbed update` (21), `localized tabs` (11), `al
 publish` (11), `json create` / `json update` (15), `upload create` (10). The corpus is now 282
 cases: 259 equal (193 written, 66 invalid), 23 bails, 0 differences.
 
-Not yet: autosave (`updateLatestVersion`), a locale publish with `localizeStatus`
-(`buildLocalizedPublishData`), global block references, link and block node validations (form
+Not yet: autosave (`updateLatestVersion`), global block references, link and block node validations (form
 state), a function `filterOptions` given a value (section 13, WP-O; an empty value: 12.7).
 
 For WP-H, per operation: lexical's `afterChange` hook is the identity for every input the library
@@ -1897,6 +1896,61 @@ Above 1, `rs` is faster.
 The fourth round was slow for every engine (journal sync on the shared disk), which widens the
 `ts/rs` intervals. The complex versions category is 0.99-1.00 against `rs-levers-off`. Its
 documents hold few versions, so D12 is expected to give nothing measurable there.
+
+**The complex shape's versions category (WP-AJ, 2026-11-28)**. WP-AI measured it at 0.87-0.94
+on CPUs 16-31 (E-cores). Per scenario, three causes:
+
+- **Idle-state wake-ups (every exact-lane read).** `countVersions`, `findVersions`,
+  `findVersionByID`, `findByID draft` and their REST / GraphQL forms run on the exact lane (no
+  fused versions or draft reads), whose driver-lane I/O settles on the driver runtime and wakes
+  the JS thread. The cores' C3 state has a 1 ms exit latency, more than the round trip:
+  `countVersions` took 1.7-1.9 ms against TS's 0.85 ms, but 0.53 ms with the JS thread kept awake
+  (a CPU profiler sampling it, or an always-spinning event loop). src/busyPoll.ts now
+  busy-polls the event loop (`setImmediate` from `node:timers`, so faked timers do not affect it)
+  while a driver-lane, fused-read or fused-write call is pending, for at most
+  `PAYLOAD_RS_BUSY_POLL_US` (default 2000, `0` off) after the latest call started, on machines
+  with 4 or more cores. The promises are the addon's; the extra reaction runs no code that could
+  reorder others. Perf variant `rs-busy-poll-off`.
+- **Nested finds of exact-lane population.** The dataloader passes the `draft` of its JSON cache
+  key (`null` for none), which the fused find refused (`args:values`, 3012 calls in a bench of the
+  versions reads): every population of an exact-lane read ran its nested finds exact. `null` is
+  now accepted (the keys the lane primes hold `null` as upstream's).
+- **`publish` (bail `drafts:localePublish`).** The complex posts have localized fields, so a
+  localized `_status`: a publish of the request's locale reads the main document
+  (`payload.db.findOne({ locale: 'all' })`) and writes `buildLocalizedPublishData`'s merge to it,
+  the version keeping beforeChange's result. The prepare ports it (`locale_publish_statements`,
+  `mergeLocalizedData` on the heap with upstream's shared references, so the write transform's
+  in-place changes reach the version as upstream's do); the by-id drivers pass the main document
+  (`UpdateInput.current_doc`): read beside the latest version in the transaction when the request
+  carries `lp` (updateByID with `localizeStatus` that is not a draft save), or the stored document
+  itself. Lane suite cases: a publish over another published locale, blocks and a group.
+
+Not changed: `save draft` (local and REST) stays on the exact lane after the first call: its
+result read populates `author`, whose `posts` join reads a drafts collection with `draft`
+(`joins:drafts`) and whose joined posts load with `draft` (no fused draft reads), so it bails
+`populate:related` and backs off. `restoreVersion` / `restoreGlobalVersion` have no fused lane.
+
+Measured (MongoDB, complex, 1k posts, release addon, 4 interleaved rounds of `ts` and `rs`;
+before: rust-engine-port 61548722; `ts/rs`, 95% interval over the rounds):
+
+| CPUs      | before           | after            | confidently slower after                                    |
+| --------- | ---------------- | ---------------- | ----------------------------------------------------------- |
+| 16-31 (E) | 0.97 [0.95-0.98] | 1.33 [1.28-1.38] | restoreGlobalVersion 0.95, REST save draft 0.95 [0.91-1.00] |
+| 0-15 (P)  | 1.22 [1.13-1.32] | 1.48 [1.46-1.50] | none                                                        |
+
+Per scenario, E-cores before → after: countVersions 0.93 → 1.68, findVersionByID 0.83 → 1.83,
+findVersions 0.82 → 1.65, findByID draft 0.82 → 1.45, `GET /posts/versions/:id` 0.76 → 1.76,
+publish 0.86 → 2.24 [1.44-3.50]; P-cores: publish 0.88 → 1.86, countVersions 1.68 → 2.33.
+Busy polling costs CPU while waiting: rs CPU per iteration of the reads rose by 0.1-0.4 ms
+(`findVersions (all, sorted)` 5.6 → 8.8 ms, its nested finds being waits now spun), publish's
+fell from 18.5 to 6.0 ms. The bars on the final tree: the MongoDB harness `--engine default` and
+`--fuse shadow --fuse-writes shadow` 3330 / 164 / 422, equal to the baseline (test/cli by the
+worktree path; emulators and hmr absent), 0 lane-shadow and 0 fused-write differences (shadow:
+4373 creates, 561 updateByID, 6 update-many, 242 deleteByID, 216 delete-many compared,
+`drafts:localePublish` 0); the 8 shadow files 971 / 0 / 46, 0 divergences; parity 503/503 twice;
+driver lane 4/4, glue 33/33, HTTP lanes 18/18, fn-compile 40/40, corpus 39/39, lane suites
+104/104 (default and shadow), packaging OK; SQLite `--fuse shadow` with no test worse than the
+baseline by name.
 
 Perf suite (WP-K, 2026-11-25, test/__rs/perf, MongoDB 1k posts, release addon, packed install
 verified against the builds: engine-rs dist, payload and db-mongodb dist files and the addon
