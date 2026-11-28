@@ -40,7 +40,8 @@
  *                      packages/engine-rs/src/shadow-mongo/index.ts)
  *   --jobs <n>         files in parallel (default 1; the port's rule is 1 per agent, see
  *                      .rs-baseline/mongo-coordination.md); files of one test/<suite> dir never run
- *                      together. Every file waits while /tmp has < 3 GB free (until 5 GB).
+ *                      together, and the SOLO_SUITES run alone after the others. Every file waits
+ *                      while /tmp has < 3 GB free (until 5 GB).
  *   --timeout <ms>     per file (default 1800000)
  *   --out <dir>        default /tmp/rs-mongo-runs/<tag>: summary.json, summary.md, results/, logs/
  *   --tag <name>       database name prefix (default rsm<pid>); databases are <tag>_<n>[_c]
@@ -89,6 +90,14 @@ export const CHILD_PROCESS_SUITES = [
   'test/queues/cli.int.spec.ts',
   'test/queues/int.spec.ts',
 ]
+
+/**
+ * Files whose tests assert wall-clock throughput, run alone after the parallel files (as upstream
+ * runs every int file: one at a time). schedules-autocron expects >= 2 jobs of a 1-second cron to
+ * complete within 3.5 s; another file's database initialization on the shared server stalls the
+ * writes of every database for ~1 s (TS and Rust engines alike), which costs it a job.
+ */
+export const SOLO_SUITES = ['test/queues/schedules-autocron.int.spec.ts']
 
 const argv = process.argv.slice(2)
 /**
@@ -626,18 +635,24 @@ process.stdout.write(
   `[mongo-runner] ${files.length} files (${todo.length} to run, ${deferred.length} child-process suites deferred), engine ${options.engine}${options.shadow ? `, shadow candidate ${options.candidate} (${options.shadowMode})` : ''}, jobs ${options.jobs}, out ${outDir}\n`,
 )
 let done = 0
+const onFirstRun = (run) => {
+  const entry = summarize(run)
+  results[run.file] = entry
+  writeSummary()
+  done++
+  process.stdout.write(
+    `[${done}/${todo.length}] ${entry.file}: ${entry.counts.passed}/${entry.counts.failed}/${entry.counts.skipped}${entry.differences.length ? `, ${entry.differences.length} diffs vs baseline` : ''}${isNativeExpected ? `, ${entry.engineStats.nativeCalls} native calls${entry.nativeProof ? ` (NO PROOF: ${entry.nativeProof})` : ''}` : ''}${entry.shadow ? `, ${entry.shadow.divergences} divergences, ${entry.shadow.calls} calls` : ''}${entry.engineStats.fused ? `, ${entry.engineStats.fused} fused` : ''}${entry.engineStats.fusedDiffs ? `, ${entry.engineStats.fusedDiffs} LANE DIFFS` : ''}${entry.loadError ? `, LOAD ERROR ${entry.loadError.split('\n')[0].slice(0, 160)}` : ''} ${Math.round(entry.durationMs / 1000)}s\n`,
+  )
+}
 await runQueue(
-  todo.map((file) => ({ attempt: 0, file })),
+  todo.filter((file) => !SOLO_SUITES.includes(file)).map((file) => ({ attempt: 0, file })),
   options.jobs,
-  (run) => {
-    const entry = summarize(run)
-    results[run.file] = entry
-    writeSummary()
-    done++
-    process.stdout.write(
-      `[${done}/${todo.length}] ${entry.file}: ${entry.counts.passed}/${entry.counts.failed}/${entry.counts.skipped}${entry.differences.length ? `, ${entry.differences.length} diffs vs baseline` : ''}${isNativeExpected ? `, ${entry.engineStats.nativeCalls} native calls${entry.nativeProof ? ` (NO PROOF: ${entry.nativeProof})` : ''}` : ''}${entry.shadow ? `, ${entry.shadow.divergences} divergences, ${entry.shadow.calls} calls` : ''}${entry.engineStats.fused ? `, ${entry.engineStats.fused} fused` : ''}${entry.engineStats.fusedDiffs ? `, ${entry.engineStats.fusedDiffs} LANE DIFFS` : ''}${entry.loadError ? `, LOAD ERROR ${entry.loadError.split('\n')[0].slice(0, 160)}` : ''} ${Math.round(entry.durationMs / 1000)}s\n`,
-    )
-  },
+  onFirstRun,
+)
+await runQueue(
+  todo.filter((file) => SOLO_SUITES.includes(file)).map((file) => ({ attempt: 0, file })),
+  1,
+  onFirstRun,
 )
 
 if (options.rerunFailed && !options.resummarize) {

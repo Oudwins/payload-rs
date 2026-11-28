@@ -67,7 +67,9 @@ waits while /tmp has less than 3 GB free (resumes at 5 GB). The vitest log of ea
 timeouts are reported as `loadError`). Writes `<out>/summary.{json,md}`, per-file vitest JSON in `<out>/results/`, logs in
 `<out>/logs/` (default out `/tmp/rs-mongo-runs/<tag>`). With `--baseline` every test's status is
 compared with the TS baseline. Suites that spawn child processes (`CHILD_PROCESS_SUITES` in
-`runSuites.mjs`) are deferred while `/tmp/rs-phase-f-done` is missing.
+`runSuites.mjs`) are deferred while `/tmp/rs-phase-f-done` is missing. Files that assert
+wall-clock throughput (`SOLO_SUITES`: schedules-autocron's 1-second cron) run alone after the
+others: another file's database initialization stalls the server's writes for ~1 s.
 
 ## TS baseline
 
