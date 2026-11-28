@@ -446,7 +446,8 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
     !isOptionalNumber(limit) ||
     !isOptionalNumber(page) ||
     !isOptionalBoolean(pagination) ||
-    !isOptionalBoolean(draft) ||
+    // the dataloader's nested finds pass the `draft` of their JSON cache key: `null` for none
+    !(draft === null || isOptionalBoolean(draft)) ||
     !isOptionalBoolean(trash) ||
     !isRequestValue(req.locale) ||
     !isRequestValue(req.fallbackLocale)
