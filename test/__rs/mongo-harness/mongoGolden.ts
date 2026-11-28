@@ -160,6 +160,9 @@ export const dumpSchema = async (payload?: { db: unknown }) => {
         info.type === 'view'
           ? []
           : ((await db.collection(info.name).indexes()) as { name: string; ns?: unknown }[])
+              // Payload-created auxiliary indexes (`payload_aux_*`, owner decision D12, RUST_PERF_PLAN.md
+              // section 0): the TS-recorded goldens have none
+              .filter(({ name }) => !name.startsWith('payload_aux_'))
               .map(({ ns: _ns, ...index }) => withoutRacedGlobalType(index))
               .sort(byName)
       out[info.name] = { type: info.type, indexes, options: info.options }

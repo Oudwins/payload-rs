@@ -28,6 +28,7 @@ Scope: ideation only, nothing in the repo was changed. Numbers marked "measured 
     - Must hold: a failed commit returns upstream's error, and a result read that bails after the commit still returns upstream's result, via `afterRead` on the committed document.
     - Must hold: every upstream test still passes.
   - **D12: approved, a Payload-created index `{parent: 1, updatedAt: -1, createdAt: -1}` on every versions collection,** created by the Rust engine's connect. About 2% storage. It shows in `listIndexes`, and mongoose `syncIndexes()` would drop it.
+  - **D12 goldens:** our own parity and shadow dumps leave out `payload_aux_*` indexes; the TS-recorded goldens have none.
 - **2026-11-28:**
   - **Startup time is the least important performance measure.** A startup cost is acceptable when it buys significantly more performance elsewhere.
   - **Model building:** upstream's db-mongodb init builds the mongoose models by default, and the Rust model-building port is opt-in (`PAYLOAD_RS_MONGO_LIVE_INIT=rust`). Our own `test/__rs/mongo-adapter/live.int.spec.ts` asserts that wiring.
