@@ -65,6 +65,8 @@ export type FnIrBinding = {
   ) => [unknown] | boolean | null | string
   fnIrLaneInWarmup: (id: number) => boolean
   fnIrLaneShouldVerify: (id: number) => boolean
+  /** A function the compiler rejected: the Rust core calls it without the call guard. */
+  fnIrMarkUnguarded: (fn: unknown) => void
   fnIrRecord: (id: number, outcome: 0 | 1 | 2) => void
   fnIrReserve: () => number
   fnIrResultToJs: (result: CompiledResult) => unknown

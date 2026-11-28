@@ -541,6 +541,18 @@ pub fn fn_ir_set_call_guard(env: Env, guard: Unknown) -> Result<()> {
     .map_err(|_| err("fnIrSetCallGuard failed"))
 }
 
+/// Marks a function the compiler rejected: the Rust core's [`payload_core_runtime::js::call`]
+/// calls it without the call guard (which would only call it).
+#[napi]
+pub fn fn_ir_mark_unguarded(env: Env, func: Unknown) -> Result<()> {
+  let e = env.raw();
+  let f = func.raw();
+  if unsafe { type_of(e, f)? } != sys::ValueType::napi_function {
+    return Ok(());
+  }
+  payload_core_runtime::js::mark_unguarded(e, f).map_err(|_| err("fnIrMarkUnguarded failed"))
+}
+
 #[napi]
 pub fn fn_ir_describe(id: u32) -> Option<String> {
   registry::describe(id)

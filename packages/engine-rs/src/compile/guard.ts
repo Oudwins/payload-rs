@@ -129,6 +129,8 @@ const compilePending = (fn: AnyFunction): Guarded | undefined => {
   record.compiled = result.ok
   if (!result.ok) {
     record.reason = result.reason
+    // final (compiling is memoized per function): the Rust core calls it without this guard
+    getFnIr().fnIrMarkUnguarded(fn)
     return undefined
   }
   record.id = result.id

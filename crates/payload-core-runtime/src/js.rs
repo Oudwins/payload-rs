@@ -575,7 +575,7 @@ pub fn own_keys(obj: Local) -> JsResult<Local> {
 
 #[track_caller]
 pub fn call(func: Local, this: Local, args: &[Local]) -> JsResult<Local> {
-  if let Some(guard) = CALL_GUARD.with(|g| g.borrow().as_ref().map(Persist::get)) {
+  if let Some(guard) = CALL_GUARD.with(|g| g.borrow().as_ref().map(Persist::get)).filter(|_| !is_unguarded(func)) {
     // Guard mode of the function compiler: `guard(func, this, args)` verifies compiled user
     // functions at their call site and returns exactly what `func` returns (or rethrows).
     let list = array();
@@ -608,6 +608,26 @@ thread_local! {
   /// `(fn, this, args) => fn.apply(this, args)` with verification of compiled user functions
   /// (packages/engine-rs/src/compile/guard.ts), installed only in guard mode.
   static CALL_GUARD: std::cell::RefCell<Option<Persist>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The type tag of functions the call guard only calls (user functions the function compiler
+/// rejected, which it never verifies: [`mark_unguarded`]); [`call`] calls them directly.
+const UNGUARDED_TAG: sys::napi_type_tag = sys::napi_type_tag { lower: 0x7061_796c_6f61_642d, upper: 0x756e_6775_6172_6465 };
+
+fn is_unguarded(func: Local) -> bool {
+  let mut tagged = false;
+  let status = unsafe { sys::napi_check_object_type_tag(env(), func.0, &UNGUARDED_TAG, &mut tagged) };
+  status == sys::Status::napi_ok && tagged
+}
+
+/// Marks `func` as a function the call guard would only call (its compilation failed, which is
+/// final): [`call`] skips the guard for it. Not observable from JS (a Node-API type tag).
+pub fn mark_unguarded(env: sys::napi_env, func: sys::napi_value) -> JsResult<()> {
+  set_env_uncounted(env);
+  if !is_unguarded(Local(func)) {
+    check(unsafe { sys::napi_type_tag_object(env, func, &UNGUARDED_TAG) })?;
+  }
+  Ok(())
 }
 
 /// Installs (`Some`) or removes the call guard every [`call`] goes through.
