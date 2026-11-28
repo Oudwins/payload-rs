@@ -49,6 +49,7 @@ import { buildAllLocalesPublicationHookDoc } from '../../../payload/src/versions
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
 import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
 import { loadCoreRuntimeAddon } from '../addon.js'
+import { busyPoll } from '../busyPoll.js'
 import { getFnIr } from '../compile/native.js'
 import { requestSnapshotText } from '../compile/snapshot.js'
 import { evaluateRequestOnlyAccess } from '../fuse/access.js'
@@ -197,26 +198,28 @@ export const registerFusedMongoWriteTarget = ({
         isTSPrepare
           ? prepareCreateTS(lane, args, data, context)
           : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID, requestText)),
-      readState: (state) => fuseWriteMongoState(lane.clientID, state),
+      readState: (state) => busyPoll(fuseWriteMongoState(lane.clientID, state)),
       rowIdClass: rowIdClass(),
       run: ({ op, read, state }) => {
         const { bytes, client, plan } = read.payload as ReadPayload
-        return fuseWriteMongoOp(
-          client,
-          lane.binding.txnBegin(client),
-          op,
-          plan,
-          read.request,
-          bytes,
-          state,
-          false,
-          read.functions,
+        return busyPoll(
+          fuseWriteMongoOp(
+            client,
+            lane.binding.txnBegin(client),
+            op,
+            plan,
+            read.request,
+            bytes,
+            state,
+            false,
+            read.functions,
+          ),
         )
       },
       runBulk: async ({ name, args, isShadow, read }) => {
         const { bytes, client, plan } = read.payload as ReadPayload
         const txn = lane.binding.txnBegin(client)
-        const found = await fuseWriteMongoFind(client, txn, plan, read.request, bytes)
+        const found = await busyPoll(fuseWriteMongoFind(client, txn, plan, read.request, bytes))
         if (found.length !== 2) {
           // the native side aborted the transaction
           return (found[0] ?? '!bulk:find').slice(1)
@@ -238,31 +241,35 @@ export const registerFusedMongoWriteTarget = ({
           await lane.binding.txnEnd(txn, false)
           return prepared
         }
-        const result = await fuseWriteMongoOp(
-          client,
-          txn,
-          prepared.op,
-          plan,
-          read.request,
-          bytes,
-          isShadow ? prepared.state : undefined,
-          false,
-          read.functions,
+        const result = await busyPoll(
+          fuseWriteMongoOp(
+            client,
+            txn,
+            prepared.op,
+            plan,
+            read.request,
+            bytes,
+            isShadow ? prepared.state : undefined,
+            false,
+            read.functions,
+          ),
         )
         return { result, state: prepared.state }
       },
       runBytes: ({ op, read, state }) => {
         const { bytes, client, plan } = read.payload as ReadPayload
-        return fuseWriteMongoOp(
-          client,
-          lane.binding.txnBegin(client),
-          op,
-          plan,
-          read.request,
-          bytes,
-          state,
-          true,
-          read.functions,
+        return busyPoll(
+          fuseWriteMongoOp(
+            client,
+            lane.binding.txnBegin(client),
+            op,
+            plan,
+            read.request,
+            bytes,
+            state,
+            true,
+            read.functions,
+          ),
         )
       },
     }

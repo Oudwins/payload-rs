@@ -26,6 +26,7 @@ import { validOperatorSet } from '../../../payload/src/types/constants.js'
 import { deepMergeWithCombinedArrays } from '../../../payload/src/utilities/deepMerge.js'
 import { escapeRegExp } from '../../../payload/src/utilities/escapeRegExp.js'
 import { loadCoreRuntimeAddon } from '../addon.js'
+import { busyPoll } from '../busyPoll.js'
 import {
   customCountOptions,
   type DriverLane,
@@ -118,11 +119,11 @@ export const registerFusedMongoTarget = ({
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
       run: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload
-        return fuseRunMongo(client, plan, requestJson, bytes)
+        return busyPoll(fuseRunMongo(client, plan, requestJson, bytes))
       },
       runBytes: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload
-        return fuseRunMongo(client, plan, requestJson, bytes, true)
+        return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, true))
       },
       shadowExact: (payload, exact, report) =>
         shadowExact(lane, (payload as MongoPayload).reads, exact, report),

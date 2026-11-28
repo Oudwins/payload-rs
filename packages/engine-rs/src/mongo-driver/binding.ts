@@ -3,6 +3,7 @@
  * one addon instance of the process (`loadCoreRuntimeAddon`).
  */
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
+import { busyPolled } from '../busyPoll.js'
 
 /** crates/payload-mongo-driver/node/mod.rs `API_VERSION`. */
 const MONGO_DRIVER_API_VERSION = 2
@@ -69,20 +70,20 @@ export const getDriverBinding = (): DriverBinding | null => {
     )
   }
   binding = {
-    aggregate: addon.mongoDriverAggregate!,
-    aggregateRaw: addon.mongoDriverAggregateRaw!,
+    aggregate: busyPolled(addon.mongoDriverAggregate!),
+    aggregateRaw: busyPolled(addon.mongoDriverAggregateRaw!),
     close: addon.mongoDriverClose!,
-    command: addon.mongoDriverCommand!,
+    command: busyPolled(addon.mongoDriverCommand!),
     connect: addon.mongoDriverConnect!,
-    count: addon.mongoDriverCount!,
-    findOne: addon.mongoDriverFindOne!,
-    paginate: addon.mongoDriverPaginate!,
+    count: busyPolled(addon.mongoDriverCount!),
+    findOne: busyPolled(addon.mongoDriverFindOne!),
+    paginate: busyPolled(addon.mongoDriverPaginate!),
     registerPlan: addon.mongoDriverRegisterPlan!,
     stats: addon.mongoDriverStats!,
     transform: addon.mongoDriverTransform!,
     txnBegin: addon.mongoDriverTxnBegin!,
-    txnCommand: addon.mongoDriverTxnCommand!,
-    txnEnd: addon.mongoDriverTxnEnd!,
+    txnCommand: busyPolled(addon.mongoDriverTxnCommand!),
+    txnEnd: busyPolled(addon.mongoDriverTxnEnd!),
   }
   return binding
 }
