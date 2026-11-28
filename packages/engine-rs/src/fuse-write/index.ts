@@ -22,6 +22,7 @@ import { sanitizeSortQuery } from '../../../payload/src/collections/operations/u
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { sanitizeWhereQuery } from '../../../payload/src/database/sanitizeWhereQuery.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
+import { requestTextMemo } from '../compile/snapshot.js'
 import {
   canonicalRead,
   canonicalResult,
@@ -203,8 +204,17 @@ const compareBytes = (bytes: Uint8Array<ArrayBuffer>, result: Any, req: Any) => 
 
 type Checked = { payload: Any; target: FusedWriteTarget }
 
-/** A create past its guards; `documentID` / `read`: the document's ObjectId and its result read. */
-type CheckedCreate = { documentID?: Any; read: FusedRead } & Checked
+/**
+ * A create past its guards; `documentID` / `read`: the document's ObjectId and its result read;
+ * `requestText`: the `req` snapshot texts the guards took, for the prepare (nothing that runs
+ * between the guards and the prepare's synchronous start changes `req`, unless `copyMutable`'s
+ * copies ran, after which it is not used).
+ */
+type CheckedCreate = {
+  documentID?: Any
+  read: FusedRead
+  requestText: (req: unknown) => string
+} & Checked
 
 /**
  * A by-id write past its guards; `accessWhere`: the update / delete access result when it is a
@@ -262,13 +272,18 @@ const checkCreate = (args: Any) => {
     count(stats.ineligible, `read:${readPlan.reason}`)
     return undefined
   }
+  const requestText = requestTextMemo()
   if (!args.overrideAccess) {
-    const evaluated = evaluateCompiledAccess(plan.access.create, {
-      id: undefined,
-      collectionConfig: collection.config,
-      data,
-      req,
-    })
+    const evaluated = evaluateCompiledAccess(
+      plan.access.create,
+      {
+        id: undefined,
+        collectionConfig: collection.config,
+        data,
+        req,
+      },
+      requestText,
+    )
     if (evaluated.reason !== undefined) {
       return guard(evaluated.reason)
     }
@@ -297,7 +312,12 @@ const checkCreate = (args: Any) => {
   // read
   const documentID =
     mode === 'shadow' || isTSPrepare ? undefined : new (target.objectIdClass as Any)()
-  const read = resultRead(args, documentID ? documentID.toHexString() : placeholderID)
+  const read = resultRead(
+    args,
+    documentID ? documentID.toHexString() : placeholderID,
+    undefined,
+    requestText,
+  )
   if (!read) {
     return guard('read')
   }
@@ -313,7 +333,7 @@ const checkCreate = (args: Any) => {
       return guard('backoff:populate:related')
     }
   }
-  return { documentID, payload, read, target }
+  return { documentID, payload, read, requestText, target }
 }
 
 /**
@@ -462,7 +482,12 @@ const noteRun = (collection: Any, read: FusedRead, text: string | Uint8Array) =>
 const placeholderID = '000000000000000000000000'
 
 /** The fused `findByID` request of the created document (create's `afterRead`). */
-const resultRead = (args: Any, id: string, storedAccess?: unknown) =>
+const resultRead = (
+  args: Any,
+  id: string,
+  storedAccess?: unknown,
+  requestText?: (req: unknown) => string,
+) =>
   fusedFindByIDRequest(
     {
       id,
@@ -477,6 +502,7 @@ const resultRead = (args: Any, id: string, storedAccess?: unknown) =>
       showHiddenFields: args.showHiddenFields,
     },
     storedAccess,
+    requestText,
   )
 
 /** The temporary TS prepare (`PAYLOAD_RS_FUSE_WRITES_PREPARE=ts`, creates only, never a default). */
@@ -539,13 +565,20 @@ const replayInto = (target: Any, source: Any) => {
 
 /** What preparing and running a fused create produced (a string: bailed before any statement). */
 const fusedCreate = async (
-  { documentID, read: checkedRead, target }: CheckedCreate,
+  { documentID, read: checkedRead, requestText, target }: CheckedCreate,
   args: Any,
   copies: { context: Any; data: Any },
   isShadow: boolean,
   asBytes: boolean,
 ) => {
-  const prepared = await target.prepareCreate(args, copies.data, copies.context, documentID)
+  const prepared = await target.prepareCreate(
+    args,
+    copies.data,
+    copies.context,
+    documentID,
+    // after the copies' `structuredClone` (which runs getters) `req` is read again
+    copies.context === args.req.context ? requestText : undefined,
+  )
   if (typeof prepared === 'string') {
     return { bail: prepared }
   }
@@ -885,13 +918,18 @@ const checkByID = (name: ByIDName, args: Any) => {
     return undefined
   }
   let accessWhere: unknown
+  const requestText = requestTextMemo()
   if (!args.overrideAccess) {
-    const evaluated = evaluateCompiledAccess(isUpdate ? plan.access.update : plan.access.delete, {
-      id,
-      collectionConfig: collection.config,
-      data: isUpdate ? data : undefined,
-      req,
-    })
+    const evaluated = evaluateCompiledAccess(
+      isUpdate ? plan.access.update : plan.access.delete,
+      {
+        id,
+        collectionConfig: collection.config,
+        data: isUpdate ? data : undefined,
+        req,
+      },
+      requestText,
+    )
     if (evaluated.reason !== undefined) {
       return guard(evaluated.reason)
     }
@@ -914,7 +952,7 @@ const checkByID = (name: ByIDName, args: Any) => {
       return guard('backoff:populate:related')
     }
   }
-  const read = resultRead(args, id, accessWhere)
+  const read = resultRead(args, id, accessWhere, requestText)
   if (!read) {
     return guard('read')
   }

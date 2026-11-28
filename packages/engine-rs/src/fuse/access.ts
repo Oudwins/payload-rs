@@ -26,20 +26,25 @@ export const compiledAccess = (
   collectionConfig: Any,
   req: Any,
   data?: unknown,
+  requestText?: (req: unknown) => string,
 ): { reason: string; value?: undefined } | { reason?: undefined; value: unknown } => {
   if (typeof access !== 'function') {
     return { reason: 'access:none' }
   }
-  const evaluated = evaluateOnLane(access, [
-    {
-      id,
-      slug: collectionConfig.slug,
-      data,
-      isReadingStaticFile: false,
-      req,
-      skipCompilation,
-    },
-  ])
+  const evaluated = evaluateOnLane(
+    access,
+    [
+      {
+        id,
+        slug: collectionConfig.slug,
+        data,
+        isReadingStaticFile: false,
+        req,
+        skipCompilation,
+      },
+    ],
+    requestText,
+  )
   if (!evaluated.ok) {
     return { reason: `access:${evaluated.reason}` }
   }
@@ -62,7 +67,11 @@ export const compiledAccess = (
  * it is called for; through `evaluateOnLane` (guard sampling). A string: the guard reason (the
  * call runs on the exact lane). Also used by the fused writes (src/fuse-write).
  */
-export const evaluateRequestOnlyAccess = (fn: Any, req: Any): boolean | string => {
+export const evaluateRequestOnlyAccess = (
+  fn: Any,
+  req: Any,
+  requestText?: (req: unknown) => string,
+): boolean | string => {
   if (typeof fn !== 'function') {
     return 'access:field:shape'
   }
@@ -70,7 +79,7 @@ export const evaluateRequestOnlyAccess = (fn: Any, req: Any): boolean | string =
   if (compiled?.ok && !readsOnlyReq(compiled.argKeys)) {
     return 'access:field:args'
   }
-  const evaluated = evaluateOnLane(fn, [{ req }])
+  const evaluated = evaluateOnLane(fn, [{ req }], requestText)
   if (!evaluated.ok) {
     return `access:field:${evaluated.reason}`
   }

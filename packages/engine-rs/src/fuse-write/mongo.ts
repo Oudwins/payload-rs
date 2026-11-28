@@ -50,7 +50,7 @@ import { buildVersionCollectionFields } from '../../../payload/src/versions/buil
 import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
 import { loadCoreRuntimeAddon } from '../addon.js'
 import { getFnIr } from '../compile/native.js'
-import { encodeSnapshot, snapshotRequest } from '../compile/snapshot.js'
+import { requestSnapshotText } from '../compile/snapshot.js'
 import { evaluateRequestOnlyAccess } from '../fuse/access.js'
 import { sentinelHex, toTemplate, withID } from '../fuse/idTemplate.js'
 import {
@@ -188,10 +188,10 @@ export const registerFusedMongoWriteTarget = ({
       objectIdClass: lane.mongoose.Types.ObjectId,
       prepareByID: (name, args, unserved, accessWhere) =>
         prepareByID(lane, name, args, unserved, accessWhere),
-      prepareCreate: (args, data, context, documentID) =>
+      prepareCreate: (args, data, context, documentID, requestText) =>
         isTSPrepare
           ? prepareCreateTS(lane, args, data, context)
-          : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID)),
+          : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID, requestText)),
       readState: (state) => fuseWriteMongoState(lane.clientID, state),
       rowIdClass: rowIdClass(),
       run: ({ op, read, state }) => {
@@ -505,6 +505,7 @@ const fieldAccessRequest = (
   plan: { fieldAccess: Record<'create' | 'update', unknown>[] },
   operation: 'create' | 'update',
   args: Any,
+  requestText?: (req: unknown) => string,
 ): (boolean | null)[] | string | undefined => {
   if (args.overrideAccess || plan.fieldAccess.length === 0) {
     return undefined
@@ -516,7 +517,7 @@ const fieldAccessRequest = (
       results.push(null)
       continue
     }
-    const result = evaluateRequestOnlyAccess(fn, args.req)
+    const result = evaluateRequestOnlyAccess(fn, args.req, requestText)
     if (typeof result === 'string') {
       return result
     }
@@ -526,11 +527,14 @@ const fieldAccessRequest = (
 }
 
 /**
- * `req` as the plan's compiled user functions read it (`snapshotRequest`, compile/snapshot.ts),
- * only when one of them reads it.
+ * `req` as the plan's compiled user functions read it (`requestSnapshotText`, compile/snapshot.ts),
+ * only when one of them reads it: the prepare request's `"req"` member (or nothing).
  */
-const requestSnapshot = (plan: { readsReq: boolean }, req: Any) =>
-  plan.readsReq ? encodeSnapshot(snapshotRequest(req)) : undefined
+const requestMember = (
+  plan: { readsReq: boolean },
+  req: Any,
+  requestText: (req: unknown) => string = requestSnapshotText,
+) => (plan.readsReq ? `,"req":${requestText(req)}` : '')
 
 const prepareCreateRust = (
   lane: DriverLane,
@@ -538,6 +542,7 @@ const prepareCreateRust = (
   data: Any,
   context: Any,
   documentID?: unknown,
+  requestText?: (req: unknown) => string,
 ) => {
   const resolved = entity(lane, args.collection.config.slug)
   if (typeof resolved === 'string') {
@@ -561,7 +566,7 @@ const prepareCreateRust = (
   if (isInWarmup(plan, !(args.draft && drafts && !drafts.validate))) {
     return 'fn:warmup'
   }
-  const fieldAccess = fieldAccessRequest(plan, 'create', args)
+  const fieldAccess = fieldAccessRequest(plan, 'create', args, requestText)
   if (typeof fieldAccess === 'string') {
     return fieldAccess
   }
@@ -572,7 +577,8 @@ const prepareCreateRust = (
   const { req } = args
   let request: string
   try {
-    request = JSON.stringify({
+    const user = req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined
+    request = `${JSON.stringify({
       context: encodeTree(context),
       data: encodeTree(data),
       draft: Boolean(args.draft),
@@ -584,9 +590,10 @@ const prepareCreateRust = (
         req.payload.config.localization && typeof req.locale === 'string' ? req.locale : undefined,
       op: 'create',
       overrideAccess: Boolean(args.overrideAccess),
-      req: requestSnapshot(plan, req),
-      user: req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined,
-    }).slice(0, -1)
+    }).slice(
+      0,
+      -1,
+    )}${requestMember(plan, req, requestText)}${user ? `,"user":${JSON.stringify(user)}` : ''}`
   } catch {
     return 'prepare:encode'
   }
@@ -1215,7 +1222,8 @@ const prepareByID = async (
       return 'ctx:rows'
     }
     try {
-      request.p = JSON.stringify({
+      const user = req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined
+      request.p = `${JSON.stringify({
         id,
         clock: readings.clock,
         context: encodeTree(req.context),
@@ -1231,9 +1239,7 @@ const prepareByID = async (
             : undefined,
         op: 'update',
         overrideAccess: Boolean(args.overrideAccess),
-        req: requestSnapshot(plan, req),
-        user: req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined,
-      })
+      }).slice(0, -1)}${requestMember(plan, req)}${user ? `,"user":${JSON.stringify(user)}` : ''}}`
     } catch {
       return 'prepare:encode'
     }

@@ -52,6 +52,17 @@ export type FnIrBinding = {
   fnIrEvaluateText: (id: number, text: string) => CompiledResult | null | string
   fnIrInit: (deps: Record<string, unknown>) => void
   fnIrIsActive: (id: number) => boolean
+  /**
+   * A lane call of `laneID` in one crossing: `null` when it is not active, `false` when the guard
+   * leaves the call to the exact lane (counts a lane call), else `evalID` evaluated on the
+   * `encodeSnapshot` JSON `text`: `[fnIrResultToJs(result)]`, the bail reason, or `true` when the
+   * text is not such an encoding of an array.
+   */
+  fnIrLaneEvaluateText: (
+    laneID: number,
+    evalID: number,
+    text: string,
+  ) => [unknown] | boolean | null | string
   fnIrLaneInWarmup: (id: number) => boolean
   fnIrLaneShouldVerify: (id: number) => boolean
   fnIrRecord: (id: number, outcome: 0 | 1 | 2) => void

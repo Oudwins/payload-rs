@@ -67,12 +67,14 @@ export type FusedWriteTarget = {
    * ids in upstream's order, the statements' documents. A string is a bail (nothing ran that the
    * caller can observe); a thrown error is the error the operation throws. `documentID`: the
    * document's ObjectId when the dispatch took it already (as upstream's next ObjectId).
+   * `requestText`: the dispatch's memo of `req`'s snapshot text (nothing changed `req` since).
    */
   prepareCreate: (
     args: Any,
     data: Any,
     context: Any,
     documentID?: unknown,
+    requestText?: (req: unknown) => string,
   ) => Promise<PreparedCreate | string>
   /** The touched collections' state outside any transaction (shadow, after the exact lane). */
   readState: (state: Uint8Array) => Promise<string>

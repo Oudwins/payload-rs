@@ -18,7 +18,7 @@ import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { getSelectMode } from '../../../payload/src/utilities/getSelectMode.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
-import { encodeSnapshot, snapshotRequest } from '../compile/index.js'
+import { requestSnapshotText } from '../compile/index.js'
 import { getNativeEngine } from '../native.js'
 import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
 import { compiledAccess, laneFieldAccess } from './access.js'
@@ -331,7 +331,7 @@ const isSelectTree = (select: unknown, depth = 16): boolean => {
 /**
  * The `afterRead` part of a request: everything after `"db":<tree>`. With compiled functions to
  * evaluate natively (field read access, population's access: `fieldAccessIDs`) `accessReq` is
- * `req` as they see it (`encodeSnapshot`).
+ * `req` as they see it (`requestSnapshotText`).
  */
 const readRequest = ({
   currentDepth,
@@ -342,6 +342,7 @@ const readRequest = ({
   payload,
   plan,
   req,
+  requestText = requestSnapshotText,
   select,
   showHiddenFields,
 }: {
@@ -353,11 +354,13 @@ const readRequest = ({
   payload: Any
   plan: { eligible: true } & CollectionPlan
   req: Any
+  /** `requestSnapshotText`, or a memo of it for a request nothing mutated since */
+  requestText?: (req: unknown) => string
   select: unknown
   showHiddenFields: boolean
-}): string =>
-  JSON.stringify({
-    accessReq: fieldAccessIDs.size > 0 ? encodeSnapshot(snapshotRequest(req)) : undefined,
+}): string => {
+  const accessReq = fieldAccessIDs.size > 0 ? requestText(req) : undefined
+  const rest = JSON.stringify({
     auth: plan.auth,
     currentDepth,
     depth,
@@ -370,6 +373,8 @@ const readRequest = ({
     selectMode: select ? getSelectMode(select as never) : null,
     showHiddenFields,
   }).slice(1)
+  return accessReq === undefined ? rest : `"accessReq":${accessReq},${rest}`
+}
 
 /** `serializeForEngine` of the `payload.db.*` args; `undefined` if they hold functions. */
 const serializeDbArgs = (args: unknown): string | undefined => {
@@ -606,6 +611,7 @@ const buildFindByIDRequest = (
   isOperationResult = false,
   isText = false,
   storedAccess?: unknown,
+  requestText?: (req: unknown) => string,
 ): Fused | undefined => {
   const prepared = prepare('findByID', args, isOperationResult)
   if (!prepared) {
@@ -728,6 +734,7 @@ const buildFindByIDRequest = (
     payload,
     plan,
     req,
+    requestText,
     select,
     showHiddenFields: Boolean(showHiddenFields),
   }).slice(0, -1)}${population ? `,"pop":${population.json}` : ''}}`
@@ -963,8 +970,11 @@ const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
  * `run_document`), the accepted request kinds, compiled access, and the result's
  * materialization (with population's dataloader priming) or plain value (shadow mode).
  */
-export const fusedFindByIDRequest = (args: Any, storedAccess?: unknown) =>
-  buildFindByIDRequest(args, true, false, storedAccess)
+export const fusedFindByIDRequest = (
+  args: Any,
+  storedAccess?: unknown,
+  requestText?: (req: unknown) => string,
+) => buildFindByIDRequest(args, true, false, storedAccess, requestText)
 export const isAcceptedRequest = (req: unknown) => {
   const kind = acceptedRequest(req, 0)
   return kind !== undefined && (kind === 'isolated' || hasDataProperties(req as object, reqKeys))
@@ -977,7 +987,8 @@ export const evaluateCompiledAccess = (
     data,
     req,
   }: { collectionConfig: Any; data: unknown; id: unknown; req: Any },
-) => compiledAccess(access, id, collectionConfig, req, data)
+  requestText?: (req: unknown) => string,
+) => compiledAccess(access, id, collectionConfig, req, data, requestText)
 export const materializeFusedResult = (
   { population }: { population?: PopulationContext },
   text: string,

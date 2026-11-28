@@ -21,13 +21,18 @@ import { compileFunction, getCompiledFunction } from './compileFunction.js'
 import { configFunctions } from './configFunctions.js'
 import { compileGuardsInstalled } from './guard.js'
 import { getFnIr } from './native.js'
-import { encodeSnapshot, readDataProperty, snapshotArgs } from './snapshot.js'
+import { argsSnapshotText, readDataProperty, snapshotArgs } from './snapshot.js'
 
 export type { CompiledFunction } from './compileFunction.js'
 export { compileFunction, getCompiledFunction } from './compileFunction.js'
 export { configFunctions } from './configFunctions.js'
 export { compileGuardsInstalled, guardStats, installCompileGuards } from './guard.js'
-export { capturedRequest, encodeSnapshot, snapshotRequest } from './snapshot.js'
+export {
+  capturedRequest,
+  encodeSnapshot,
+  requestSnapshotText,
+  snapshotRequest,
+} from './snapshot.js'
 
 /** Whether `fn` was compiled and is still active (not de-optimised by guard mode). */
 export const isCompiled = (fn: AnyFunction): boolean => {
@@ -79,26 +84,44 @@ export const evaluateCompiled = (
 export const evaluateOnLane = (
   fn: AnyFunction,
   args: unknown[],
+  requestText?: (req: unknown) => string,
 ): { ok: false; reason: string } | { ok: true; value: unknown } => {
-  const { entry, reason } = laneFunction(fn)
-  if (!entry) {
-    return { ok: false, reason }
+  if (!compileGuardsInstalled()) {
+    return { ok: false, reason: 'no-guards' }
+  }
+  const entry = getCompiledFunction(fn)
+  if (!entry?.ok) {
+    return { ok: false, reason: 'not-compiled' }
   }
   const fnIr = getFnIr()
-  if (fnIr.fnIrLaneShouldVerify(entry.id)) {
-    return { ok: false, reason: 'verify' }
-  }
   const unwrapped = unwrapBaseAccess(fn, entry.id, args)
   const target = unwrapped ?? { args, entry }
-  // the snapshot crosses as one JSON text (far fewer Node-API calls than its objects)
-  const snapshot = snapshotArgs(target.args, target.entry.argKeys)
-  const result =
-    fnIr.fnIrEvaluateText(target.entry.id, JSON.stringify(encodeSnapshot(snapshot))) ??
-    fnIr.fnIrEvaluate(target.entry.id, snapshot)
-  if (typeof result === 'string') {
-    return { ok: false, reason: `bail:${result}` }
+  // one crossing: the activity and guard checks of `fn`, then the evaluation on the snapshot as
+  // one JSON text (far fewer Node-API calls than its objects)
+  const outcome = fnIr.fnIrLaneEvaluateText(
+    entry.id,
+    target.entry.id,
+    argsSnapshotText(target.args, target.entry.argKeys, requestText),
+  )
+  if (outcome === null) {
+    return { ok: false, reason: 'deoptimized' }
   }
-  return { ok: true, value: fnIr.fnIrResultToJs(result) }
+  if (outcome === false) {
+    return { ok: false, reason: 'verify' }
+  }
+  if (typeof outcome === 'string') {
+    return { ok: false, reason: `bail:${outcome}` }
+  }
+  if (outcome === true) {
+    const result = fnIr.fnIrEvaluate(
+      target.entry.id,
+      snapshotArgs(target.args, target.entry.argKeys),
+    )
+    return typeof result === 'string'
+      ? { ok: false, reason: `bail:${result}` }
+      : { ok: true, value: fnIr.fnIrResultToJs(result) }
+  }
+  return { ok: true, value: outcome[0] }
 }
 
 /** payload's `withBaseAccess` wrappers (auth/withBaseAccess.ts): the access function each calls. */

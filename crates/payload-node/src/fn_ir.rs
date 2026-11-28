@@ -391,6 +391,46 @@ pub fn fn_ir_evaluate_text(id: u32, text: String) -> Option<Either<External<Valu
   })
 }
 
+/// A fused lane's call of compiled function `lane_id` in one crossing (`evaluateOnLane`): `null`
+/// when `lane_id` is not active (`deoptimized`), `false` when the guard leaves this call to the
+/// exact lane (`guard::lane_should_verify`, which counts a lane call), else `eval_id` (`lane_id`,
+/// or the access function a `withBaseAccess` wrapper calls) evaluated on `text`, the arguments'
+/// `encodeSnapshot` JSON: `[result]` (`fnIrResultToJs` of it), the bail reason, or `true` when
+/// the text is not such an encoding of an array (the caller evaluates the snapshot itself).
+#[napi]
+pub fn fn_ir_lane_evaluate_text(env: &Env, lane_id: u32, eval_id: u32, text: String) -> Result<Unknown<'_>> {
+  let e = env.raw();
+  let mut out = ptr::null_mut();
+  if !registry::is_active(lane_id) {
+    ok(unsafe { sys::napi_get_null(e, &mut out) })?;
+  } else if guard::lane_should_verify(lane_id) {
+    ok(unsafe { sys::napi_get_boolean(e, false, &mut out) })?;
+  } else {
+    match payload_fn_ir::lanes::from_typed_text(&text) {
+      Some(Value::Array(args)) => match payload_fn_ir::evaluate(eval_id, &args) {
+        Ok(v) => {
+          let item = match unsafe { from_value(e, &v)? } {
+            Some(item) => item,
+            None => {
+              let mut u = ptr::null_mut();
+              ok(unsafe { sys::napi_get_undefined(e, &mut u) })?;
+              u
+            }
+          };
+          ok(unsafe { sys::napi_create_array_with_length(e, 1, &mut out) })?;
+          ok(unsafe { sys::napi_set_element(e, out, 0, item) })?;
+        }
+        Err(b) => {
+          let reason = b.reason();
+          ok(unsafe { sys::napi_create_string_utf8(e, reason.as_ptr().cast(), reason.len() as isize, &mut out) })?;
+        }
+      },
+      _ => ok(unsafe { sys::napi_get_boolean(e, true, &mut out) })?,
+    }
+  }
+  Ok(unsafe { Unknown::from_raw_unchecked(e, out) })
+}
+
 /// 0: equal, 1: different, 2: not comparable (the compiled result holds opaque values).
 #[napi]
 pub fn fn_ir_compare(env: Env, result: &External<Value>, js_result: Unknown) -> Result<u32> {

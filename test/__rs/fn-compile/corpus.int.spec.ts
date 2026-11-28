@@ -14,6 +14,13 @@ import {
   installCompileGuards,
 } from '../../../packages/engine-rs/src/compile/index.js'
 import { getFnIr } from '../../../packages/engine-rs/src/compile/native.js'
+import {
+  argsSnapshotText,
+  encodeSnapshot,
+  requestSnapshotText,
+  snapshotArgs,
+  snapshotRequest,
+} from '../../../packages/engine-rs/src/compile/snapshot.js'
 import { callUserFunction } from '../../../packages/payload/src/utilities/callUserFunction.js'
 import * as helpers from './helpers.js'
 import { asyncIsAdmin, checkRole, isAdmin, roles, slugify, tenantField } from './helpers.js'
@@ -512,6 +519,101 @@ test.suite('fn-compile corpus', {}, () => {
     expect(errors.join('')).toContain('MISMATCH')
     const compiled = compileFunction(read)
     expect(compiled.ok && getFnIr().fnIrIsActive(compiled.id)).toBe(false)
+  })
+
+  test('should write request and argument snapshots as the JSON of encodeSnapshot', () => {
+    const cyclic: Record<string, unknown> = { name: 'cyclic' }
+    cyclic.self = cyclic
+    const shared = { id: 'shared' }
+    const withGetter = Object.defineProperty({ a: 1 }, 'b', { enumerable: true, get: () => 2 })
+    const hidden = Object.defineProperty({ a: 1 }, 'b', { enumerable: false, value: 2 })
+    const nullProto = Object.assign(Object.create(null), { a: 1, 'x-y': [1, , 3] })
+    const ownProto = JSON.parse('{"__proto__":{"a":1},"b":2}')
+    const values = [
+      undefined,
+      null,
+      true,
+      0,
+      -0,
+      1.5,
+      1e21,
+      NaN,
+      -Infinity,
+      'text "quoted"  ',
+      'lone \ud800',
+      10n,
+      Symbol('s'),
+      () => 1,
+      new Date(0),
+      new Map(),
+      new Proxy({}, {}),
+      [1, 'two', [3], { four: 4 }],
+      [1, , 3],
+      Object.assign([1, 2], { extra: true }),
+      { 2: 'b', 1: 'a', z: 'z', a: [shared, shared] },
+      cyclic,
+      withGetter,
+      hidden,
+      nullProto,
+      ownProto,
+      { [Symbol('k')]: 1 },
+      { deep: Array.from({ length: 30 }, (_, i) => ({ i, nested: { i } })) },
+    ]
+    const user = { id: 'u1', collection: 'users', email: 'a@b.c', roles: ['admin'], extra: -0 }
+    const headers = new Headers({ authorization: 'JWT x', 'x-custom': 'a' })
+    headers.append('x-custom', 'b')
+    const requests: unknown[] = [
+      undefined,
+      'not an object',
+      {},
+      {
+        context: { a: 1, f: () => 1 },
+        fallbackLocale: undefined,
+        headers,
+        locale: 'en',
+        method: 'POST',
+        operation: 'create',
+        payload: { config: { admin: { user: 'users' }, baseAccess: undefined } },
+        query: { depth: '1', where: { a: { equals: NaN } } },
+        user,
+      },
+      { headers: new Headers(), payload: 'not an object', user: null },
+      { payload: { config: { admin: withGetter } }, query: ownProto, user: cyclic },
+      Object.defineProperty({ locale: 'de' }, 'user', { get: () => user }),
+      new Request('http://localhost/api/posts?depth=1', {
+        headers: { authorization: 'JWT y' },
+        method: 'PATCH',
+      }),
+      ...values.map((value) => ({ context: value, query: value, user: value })),
+    ]
+    for (const req of requests) {
+      expect(requestSnapshotText(req)).toBe(JSON.stringify(encodeSnapshot(snapshotRequest(req))))
+    }
+    const argKeys: (null | string[])[][] = [
+      [],
+      [null],
+      [['req']],
+      [['req', 'data', 'missing']],
+      [['b', 'a']],
+      [['1', 'a']],
+      [['__proto__']],
+      [null, ['req']],
+    ]
+    const args: unknown[][] = [
+      ...requests.map((req) => [{ data: { title: 'x', n: -0 }, id: 'i', req, slug: 'posts' }]),
+      ...values.map((value) => [value, { req: requests[3], data: value }]),
+      [Object.defineProperty({ a: 1 }, 'req', { enumerable: true, get: () => requests[3] })],
+      [Object.assign(Object.create(null), { a: 1, b: 2, req: requests[3] })],
+      [new Proxy({ req: requests[3] }, {})],
+      [{ 1: 'one', a: 'a', __proto__: { b: 'inherited' } }],
+    ]
+    for (const keys of argKeys) {
+      for (const list of args) {
+        expect(argsSnapshotText(list, keys)).toBe(
+          JSON.stringify(encodeSnapshot(snapshotArgs(list, keys))),
+        )
+      }
+    }
   })
 
   test('should keep the call expression semantics of callUserFunction', () => {
