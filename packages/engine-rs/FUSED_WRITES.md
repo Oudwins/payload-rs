@@ -1826,6 +1826,49 @@ the exact lane). `ts/rs` against `ts/rs-merge-off` for typical: local update 1.6
 partial-update 1.58 → 1.69, REST partial-update 1.28 → 1.66, REST update 0.98 → 1.15, local
 delete 1.05 → 1.15, local create 1.34 / 1.30 (within the spread); throughput 8.96 / 8.98.
 
+**The result read beside the commit (owner decision D11, WP-AI, 2026-11-28; on by default)**:
+a fused write's result read (`afterRead`, population) runs without a session, concurrently with
+the commit, instead of inside the transaction before it (crates/payload-fuse-write
+`read_then_finish`; `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off` keeps it in the transaction, perf
+engine variants `rs-overlap-read-off` and, with D12 off too, `rs-levers-off`).
+packages/engine-rs/DB_LEVERS_PROPOSAL.md has WP-AG's prototype and measurements.
+
+- Nested reads of a collection the write changed (its own, its versions, the locks, the
+  preferences) and every aggregation wait for the commit's outcome, then read without a session.
+  Reads of other collections run at once. Under concurrent writes, populated related documents
+  come from the latest committed state, not the write's snapshot (the change D11 accepts).
+- **A failed commit returns the commit's error** (`!!`), whatever the read did.
+- **Bails decided before the commit.** When a compiled function the read may call is due for guard
+  verification (`ResultRead::functions`, the request's `FnId`s from src/fuse/index.ts;
+  `payload_fn_ir::guard::lane_verify_due`: in warm-up, or its lane count at the sample), the read
+  runs in the transaction as before, so its verification bail aborts and the exact lane calls the
+  JS function (D5). A value at a relationship to a collection the read does not serve bails before
+  the commit (update-many's entries carry the paths; the by-id writes checked them already).
+- **A read that bails after a successful commit** (any other bail: `value:undefined`, a
+  verification that became due in between, a driver error) resolves with `?<reason>` and a fifth
+  text, the committed documents (`Committed`): the result documents after the read transform
+  (`payload_fuse_mongo::read_transformed`, the `afterRead` input; when the Rust transform bails,
+  their BSON for db-mongodb's own `transform`), and for updates each document's `afterChange`
+  inputs (`data` after `beforeValidate`, which the prepare now exports as `validated_data`, and
+  `originalDoc`). JS replays what a success replays (the caller's `data`, `req.context` writes),
+  then runs upstream's own result path on them (src/fuse-write/committed.ts): create
+  `afterRead` then `afterChange` (`previousDoc: {}`), updateByID / update-many `afterRead` then
+  `afterChange` per document (update-many concurrently, a throwing document reported in `errors`
+  like update.ts), deleteByID `afterRead` (`draft: undefined`). The select is upstream's
+  (`sanitizeSelect` / `resolveSelect`); eligible collections have no collection hooks. During
+  these steps `req.transactionID` is a fresh id no session has (upstream populates inside its
+  transaction, so its dataloader keys carry an id no later call matches), deleted after them like
+  `commitTransaction`. The write is never rerun. Counted as a hit and in `committed`, per reason.
+- **The write lane-shadow** runs the overlapped read beside its state reads (its gated reads in
+  the transaction, before the abort). A `?<reason>` result is compared as follows: the state, the
+  readings, the caller's `data` and `req.context` as for any hit; then, after the exact lane
+  committed the same state, `committed.ts` runs on the fused lane's committed documents and its
+  result must equal the exact lane's (`kind: 'committed-result'`; update-many through the
+  interleaving-aware compare). It cannot compare snapshots under concurrency: the shadow runs one
+  document's calls one at a time and the suites have no concurrent writers of related documents,
+  so the overlapped read and the exact lane's in-transaction read see the same data. The extra
+  population of the comparison runs on the shadowed call's `req`.
+
 Perf suite (WP-K, 2026-11-25, test/__rs/perf, MongoDB 1k posts, release addon, packed install
 verified against the builds: engine-rs dist, payload and db-mongodb dist files and the addon
 byte-identical; `ts/rs` ratios, per scenario the median of 3 processes per variant, geometric

@@ -29,7 +29,7 @@ use crate::by_id::{
   prepare_document, returned_version, to_raw, update_command, update_document, updated_and_oldest_many, version_writes,
   written_by,
 };
-use crate::{Outcome, ResultDocs, ResultRead, abort, finish, is_merging, read_then_finish, send, send_writes, state::StateRead};
+use crate::{AfterChange, Finished, Outcome, ResultDocs, ResultRead, abort, finish, is_merging, read_then_finish, send, send_writes, state::StateRead};
 
 pub enum BulkRequest {
   /// One updateByID request per document (`op: 'updateByID'`), in the find's order.
@@ -133,8 +133,8 @@ pub async fn exec(
   state: Option<(Option<String>, Vec<StateRead>)>,
 ) -> Outcome {
   match run(client, txn, request, read, state.as_ref()).await {
-    Ok((text, state, context)) => Outcome { text, state, context },
-    Err(text) => Outcome { text, state: None, context: None },
+    Ok((Finished { text, state, committed }, context)) => Outcome { text, state, context, committed },
+    Err(text) => Outcome { text, state: None, context: None, committed: None },
   }
 }
 
@@ -144,7 +144,7 @@ async fn run(
   request: BulkRequest,
   result_read: ResultRead,
   state: Option<&(Option<String>, Vec<StateRead>)>,
-) -> Result<(String, Option<String>, Option<String>), String> {
+) -> Result<(Finished, Option<String>), String> {
   let read = &result_read;
   let is_shadow = state.is_some();
   let mut context_writes: Option<String> = None;
@@ -152,9 +152,11 @@ async fn run(
     BulkRequest::Update { docs, entries } => {
       let merged = if is_merging() { merged_updates(client, txn, &docs, &entries, read).await } else { Ok(None) };
       let mut results = Vec::with_capacity(docs.len());
+      let mut after_change = Vec::with_capacity(docs.len());
       let separate = match merged {
-        Ok(Some((merged, context))) => {
+        Ok(Some((merged, merged_after_change, context))) => {
           results = merged;
+          after_change = merged_after_change;
           context_writes = context;
           &[][..]
         }
@@ -169,9 +171,10 @@ async fn run(
           // document's prepare starts from the caller's context, which is the same only when every
           // document writes the same values (then a document finding them is one writing them);
           // otherwise the exact lane runs.
-          Ok((doc, context)) if context_writes.as_ref().is_none_or(|previous| *previous == context) => {
+          Ok((doc, context, inputs)) if context_writes.as_ref().is_none_or(|previous| *previous == context) => {
             context_writes = Some(context);
             results.push(doc);
+            after_change.push(inputs);
           }
           Ok(_) => return Err(abort(txn, "!bulk:context".to_string()).await),
           Err(reason) => return Err(abort(txn, reason).await),
@@ -179,9 +182,10 @@ async fn run(
       }
       let written = entries.first().map(written_by).unwrap_or_default();
       let unserved = entries.first().map(|entry| entry.unserved.clone()).unwrap_or_default();
-      let (text, state) =
-        read_then_finish(client, txn, result_read, ResultDocs::Many(results, false), written, &unserved, state).await?;
-      return Ok((text, state, context_writes));
+      let finished =
+        read_then_finish(client, txn, result_read, ResultDocs::Many(results, false), after_change, written, &unserved, state)
+          .await?;
+      return Ok((finished, context_writes));
     }
     BulkRequest::Delete { database, collection, docs, query, lock, versions, preferences } => {
       match delete_statements(client, txn, &database, &collection, &docs, query, lock.as_ref(), versions, is_shadow, read).await
@@ -199,8 +203,8 @@ async fn run(
       }
     }
   };
-  let (text, state) = finish(client, txn, text, state).await?;
-  Ok((text, state, context_writes))
+  let finished = finish(client, txn, text, state).await?;
+  Ok((Finished { text: finished.0, state: finished.1, committed: None }, context_writes))
 }
 
 /// Stored-document bytes read back per `aggregate` of [`merged_updates`] (its one result
@@ -222,11 +226,13 @@ async fn merged_updates(
   docs: &[RawDocumentBuf],
   entries: &[ByIDRequest],
   read: &ResultRead,
-) -> Result<Option<(Vec<RawDocumentBuf>, Option<String>)>, String> {
+) -> Result<Option<(Vec<RawDocumentBuf>, Vec<AfterChange>, Option<String>)>, String> {
   let mut prepared = Vec::with_capacity(docs.len());
+  let mut after_change = Vec::with_capacity(docs.len());
   let mut context_writes: Option<String> = None;
   for (stored, entry) in docs.iter().zip(entries) {
-    let (write, context) = prepare_document(entry, read, stored, true)?;
+    let (write, context, inputs) = prepare_document(entry, read, stored, true)?;
+    after_change.push(inputs);
     let Some((_, max_find, _)) = &entry.versions else { return Ok(None) };
     let is_lookup_read = max_find.as_ref().is_none_or(|find| find.limit.is_none_or(|limit| limit > 0));
     if write.draft || !write.unique.is_empty() || write.version.is_none() || write.stored_after.is_none() || !is_lookup_read {
@@ -287,7 +293,7 @@ async fn merged_updates(
     }
     start = end;
   }
-  Ok(Some((results, context_writes)))
+  Ok(Some((results, after_change, context_writes)))
 }
 
 #[allow(clippy::too_many_arguments)]

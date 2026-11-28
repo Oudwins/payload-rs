@@ -43,6 +43,13 @@ export type PreparedByID = {
 
 export type FusedWriteTarget = {
   backend: 'mongodb'
+  /**
+   * The committed documents of a write whose result read bailed after the commit (`run`'s fifth
+   * text with a `?<reason>` result; collection `slug`): as db-mongodb's read transform leaves them
+   * (the `afterRead` input of upstream's operation), with an update's `afterChange` inputs per
+   * document (`data` after `beforeValidate`, `originalDoc`).
+   */
+  committed: (text: string, slug: string) => { afterChange?: [Any, Any][]; docs: Any[] }
   /** The `req.context` writes an `updateByID` result carries (`run`'s third text). */
   contextWrites: (text: string) => [string, unknown][]
   /** The bson `ObjectId` class the adapter generates ids with (shadow replay). */
@@ -88,7 +95,7 @@ export type FusedWriteTarget = {
    */
   run: (input: {
     op: Uint8Array
-    read: { payload: unknown; request: string }
+    read: { functions?: number[]; payload: unknown; request: string }
     state?: Uint8Array
   }) => Promise<[string, ...string[]]>
   /**
@@ -103,7 +110,12 @@ export type FusedWriteTarget = {
     args: Any
     isShadow: boolean
     name: 'delete' | 'update'
-    read: { payload: unknown; population?: { unserved: string[] }; request: string }
+    read: {
+      functions?: number[]
+      payload: unknown
+      population?: { unserved: string[] }
+      request: string
+    }
   }) => Promise<{ result: string[]; state: Uint8Array } | string>
   /**
    * `run` for the REST write byte lanes (`read` a canonical request, RUST_HTTP_LANES.md section
@@ -111,7 +123,7 @@ export type FusedWriteTarget = {
    */
   runBytes: (input: {
     op: Uint8Array
-    read: { payload: unknown; request: string }
+    read: { functions?: number[]; payload: unknown; request: string }
     state?: Uint8Array
   }) => Promise<WriteResult>
 }

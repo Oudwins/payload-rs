@@ -412,13 +412,20 @@ pub fn update_inputs(
   request_json: &str,
   lean_with_id: bool,
 ) -> FuseResult<(JsVal, JsVal)> {
-  let plan = plan(plan_id).map_err(|_| bail("plan"))?;
-  let mut doc = decode_document(raw).map_err(|b| bail(b.0))?;
-  transform_read(&plan, reads.flags, ReadShape { lean_with_id }, &mut doc).map_err(|b| bail(b.0))?;
-  let doc_with_locales = to_js(V::Obj(doc), 0)?;
+  let doc_with_locales = read_transformed(plan_id, reads, raw, lean_with_id)?;
   let mut original = doc_with_locales.clone();
   payload_fuse::after_read_original(request_json, &mut original)?;
   Ok((doc_with_locales, original))
+}
+
+/// The document `raw` after db-mongodb's read transform (`lean_with_id`: as `payload.db.find`
+/// returns it), with the transform plan `plan_id` and the flags of `reads`: what a fused write's
+/// result read runs `afterRead` on.
+pub fn read_transformed(plan_id: u32, reads: &MongoReads, raw: &RawDocument, lean_with_id: bool) -> FuseResult<JsVal> {
+  let plan = plan(plan_id).map_err(|_| bail("plan"))?;
+  let mut doc = decode_document(raw).map_err(|b| bail(b.0))?;
+  transform_read(&plan, reads.flags, ReadShape { lean_with_id }, &mut doc).map_err(|b| bail(b.0))?;
+  to_js(V::Obj(doc), 0)
 }
 
 enum Failure {

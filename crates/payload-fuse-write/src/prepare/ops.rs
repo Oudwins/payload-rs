@@ -415,13 +415,13 @@ pub fn prepare_create(plan: &WritePlan, data: &JsVal, ctx: &mut WriteCtx<'_>) ->
   drive(&run, |s| before_change(s, copy, V::Ref(doc), V::Ref(doc_with_locales)))?;
   let context_writes = context_writes(&run);
   if let Some(invalid) = invalid(&run) {
-    return Ok(Prepared { caller_data: Some(caller_data), context_writes, outcome: Err(invalid) });
+    return Ok(Prepared { caller_data: Some(caller_data), validated_data: None, context_writes, outcome: Err(invalid) });
   }
   check_localized_status(&run, copy)?;
   let unique = if publish_all_locales { validate_all_locales(&run, copy, None)? } else { Vec::new() };
   let mut write = create_statements(&run, copy)?;
   write.unique = unique;
-  Ok(Prepared { caller_data: Some(caller_data), context_writes, outcome: Ok(write) })
+  Ok(Prepared { caller_data: Some(caller_data), validated_data: None, context_writes, outcome: Ok(write) })
 }
 
 fn create_statements(run: &Run<'_>, data: Ref) -> Result<PreparedWrite, Bail> {
@@ -515,6 +515,8 @@ pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &Update
   let original_doc = import_obj(&run, &input.original_doc, "originalDoc")?;
   let doc_with_locales = import_obj(&run, &input.doc_with_locales, "docWithLocales")?;
   drive(&run, |s| before_validate(s, data, original_doc))?;
+  // utilities/update.ts: `afterChange({ data })` gets `data` as beforeValidate left it
+  let validated_data = Some(run.heap.borrow().export(&V::Ref(data)));
   // `beforeChange({ data: { ...data, id } })`, then its `deepCopyObjectSimple`
   let copy = {
     let mut heap = run.heap.borrow_mut();
@@ -527,14 +529,14 @@ pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &Update
   drive(&run, |s| before_change(s, copy, V::Ref(original_doc), V::Ref(doc_with_locales)))?;
   let context_writes = context_writes(&run);
   if let Some(invalid) = invalid(&run) {
-    return Ok(Prepared { caller_data: None, context_writes, outcome: Err(invalid) });
+    return Ok(Prepared { caller_data: None, validated_data, context_writes, outcome: Err(invalid) });
   }
   check_localized_status(&run, copy)?;
   let unique =
     if publish_all_locales { validate_all_locales(&run, copy, Some((doc_with_locales, original_doc)))? } else { Vec::new() };
   let mut write = if run.saving_draft { draft_statements(&run, copy)? } else { update_statements(&run, copy, &input.stored)? };
   write.unique = unique;
-  Ok(Prepared { caller_data: None, context_writes, outcome: Ok(write) })
+  Ok(Prepared { caller_data: None, validated_data, context_writes, outcome: Ok(write) })
 }
 
 fn update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<PreparedWrite, Bail> {

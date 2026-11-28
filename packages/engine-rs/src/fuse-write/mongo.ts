@@ -87,6 +87,7 @@ type FuseWriteAddon = {
       reads: Uint8Array,
       state: Uint8Array | undefined,
       asBytes: true,
+      functions: number[] | undefined,
     ): Promise<WriteResult>
     (
       client: number,
@@ -96,6 +97,8 @@ type FuseWriteAddon = {
       requestJson?: string,
       reads?: Uint8Array,
       state?: Uint8Array,
+      asBytes?: false,
+      functions?: number[],
     ): Promise<[string, ...string[]]>
   }
   fuseWriteMongoState?: (client: number, state: Uint8Array) => Promise<string>
@@ -128,11 +131,12 @@ const watchedMethods = [
 const isTSPrepare = process.env.PAYLOAD_RS_FUSE_WRITES_PREPARE === 'ts'
 
 /**
- * The measurement switch of the result read beside the commit (crates/payload-fuse-write
- * `read_then_finish`, packages/engine-rs/DB_LEVERS_PROPOSAL.md): update-many's documents then carry
- * their unserved relationship paths, checked before the commit.
+ * The result read beside the commit (owner decision D11, on by default; crates/payload-fuse-write
+ * `read_then_finish`): update-many's documents then carry their unserved relationship paths,
+ * checked before the commit. `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off` keeps the read in the
+ * transaction.
  */
-const isOverlappingRead = process.env.PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ === 'on'
+const isOverlappingRead = process.env.PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ !== 'off'
 
 /** mongoose's `internalToObjectOptions` (the options `$__handleSave` serializes a new doc with). */
 let saveToObjectOptions: Any
@@ -183,6 +187,7 @@ export const registerFusedMongoWriteTarget = ({
     }
     const target: FusedWriteTarget = {
       backend: 'mongodb',
+      committed: (text, slug) => committedDocuments(lane, text, slug),
       contextWrites: (text) =>
         JSON.parse(text).map(([key, value]: Any) => [key, decodeTree(value)]),
       objectIdClass: lane.mongoose.Types.ObjectId,
@@ -204,6 +209,8 @@ export const registerFusedMongoWriteTarget = ({
           read.request,
           bytes,
           state,
+          false,
+          read.functions,
         )
       },
       runBulk: async ({ name, args, isShadow, read }) => {
@@ -239,6 +246,8 @@ export const registerFusedMongoWriteTarget = ({
           read.request,
           bytes,
           isShadow ? prepared.state : undefined,
+          false,
+          read.functions,
         )
         return { result, state: prepared.state }
       },
@@ -253,11 +262,32 @@ export const registerFusedMongoWriteTarget = ({
           bytes,
           state,
           true,
+          read.functions,
         )
       },
     }
     return target
   })
+}
+
+/**
+ * The committed documents of a fused write whose result read bailed after the commit
+ * (crates/payload-fuse-write `Committed`): as db-mongodb's read transform leaves them, the Rust
+ * transform's (`t`) or, when it bailed, upstream's own on the stored BSON (`d`); with an update's
+ * `afterChange` inputs per document (`a`).
+ */
+const committedDocuments = (lane: DriverLane, text: string, slug: string) => {
+  const committed = JSON.parse(text)
+  const afterChange: [Any, Any][] | undefined = committed.a?.map(decodeTree)
+  if (committed.t) {
+    return { afterChange, docs: committed.t.map(decodeTree) }
+  }
+  const { collectionConfig } = getCollection({ adapter: lane.view, collectionSlug: slug })
+  const docs: Any[] = lane.BSON.deserialize(Buffer.from(committed.d, 'hex')).d
+  for (const doc of docs) {
+    transform({ adapter: lane.view, data: doc, fields: collectionConfig.fields, operation: 'read' })
+  }
+  return { afterChange, docs }
 }
 
 let rowIdClassValue: unknown

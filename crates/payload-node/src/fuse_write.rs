@@ -23,7 +23,11 @@ type OpResolver = Box<dyn FnOnce(Env) -> Result<Vec<Either<String, Buffer>>> + S
 /// is the `find` page of the results), and creates whose Rust prepare runs here (`wp`, see
 /// crates/payload-fuse-write `ops::decode`) with `[text, stateJson | '', contextWritesJson | '',
 /// callerDataJson | '']`. With `asBytes` a `text` that is not a bail comes as a `Buffer` of its
-/// UTF-8 bytes (the REST write byte lanes, RUST_HTTP_LANES.md section 6). Never rejects.
+/// UTF-8 bytes (the REST write byte lanes, RUST_HTTP_LANES.md section 6). `functions`: the
+/// compiled functions the result read may call (crates/payload-fuse-write `ResultRead::functions`).
+/// A `text` `?<reason>` (the write committed, its result read bailed beside the commit) is never
+/// bytes and comes with five entries, the fifth the committed documents (crates/payload-fuse-write
+/// `Committed`). Never rejects.
 #[napi]
 #[allow(clippy::too_many_arguments)]
 pub fn fuse_write_mongo_op<'env>(
@@ -36,6 +40,7 @@ pub fn fuse_write_mongo_op<'env>(
   reads: Option<BufferSlice>,
   state: Option<BufferSlice>,
   as_bytes: Option<bool>,
+  functions: Option<Vec<u32>>,
 ) -> Result<Object<'env>> {
   // decoded on the runtime: the JS thread only copies the bytes
   let (op, reads, state) = (op.to_vec(), reads.map(|reads| reads.to_vec()), state.map(|state| state.to_vec()));
@@ -57,7 +62,7 @@ pub fn fuse_write_mongo_op<'env>(
     };
     let read = match (plan, request_json, reads) {
       (Some(plan), Some(request_json), Some(reads)) => match MongoReads::decode(&reads) {
-        Ok(reads) => Ok(Some(ResultRead { plan, reads, request_json })),
+        Ok(reads) => Ok(Some(ResultRead { plan, reads, request_json, functions: functions.unwrap_or_default() })),
         Err(_) => Err(()),
       },
       _ => Ok(None),
@@ -69,8 +74,7 @@ pub fn fuse_write_mongo_op<'env>(
     };
     let outcome = match (bulk, by_id, request, read, state) {
       (Some(Ok(request)), _, _, Ok(Some(read)), Ok(state)) => {
-        let outcome = payload_fuse_write::bulk::exec(client, txn, request, read, state).await;
-        vec![outcome.text, outcome.state.unwrap_or_default(), outcome.context.unwrap_or_default()]
+        texts(payload_fuse_write::bulk::exec(client, txn, request, read, state).await, None)
       }
       (Some(request), ..) => {
         let _ = payload_mongo_driver::txn_end(txn, false).await;
@@ -80,8 +84,7 @@ pub fn fuse_write_mongo_op<'env>(
         }]
       }
       (None, Some(Ok(request)), _, Ok(Some(read)), Ok(state)) => {
-        let outcome = payload_fuse_write::by_id::exec(client, txn, request, read, state).await;
-        vec![outcome.text, outcome.state.unwrap_or_default(), outcome.context.unwrap_or_default()]
+        texts(payload_fuse_write::by_id::exec(client, txn, request, read, state).await, None)
       }
       (None, Some(request), ..) => {
         let _ = payload_mongo_driver::txn_end(txn, false).await;
@@ -94,8 +97,8 @@ pub fn fuse_write_mongo_op<'env>(
         let is_prepared_here = request.prepare.is_some();
         let payload_fuse_write::ops::CreateOutcome { outcome, caller_data } =
           payload_fuse_write::ops::exec(client, txn, request, read, state).await;
-        if is_prepared_here {
-          vec![outcome.text, outcome.state.unwrap_or_default(), outcome.context.unwrap_or_default(), caller_data.unwrap_or_default()]
+        if is_prepared_here || outcome.committed.is_some() {
+          texts(outcome, Some(caller_data.unwrap_or_default()))
         } else {
           match outcome.state {
             Some(state) => vec![outcome.text, state],
@@ -113,7 +116,7 @@ pub fn fuse_write_mongo_op<'env>(
         vec!["!fuse-write:args".to_string()]
       }
     };
-    let as_bytes = as_bytes.unwrap_or(false);
+    let as_bytes = as_bytes.unwrap_or(false) && outcome.len() < 5;
     let outcome: Vec<_> = outcome
       .into_iter()
       .enumerate()
@@ -122,6 +125,21 @@ pub fn fuse_write_mongo_op<'env>(
     deferred.resolve(Box::new(move |_| Ok(outcome)));
   });
   Ok(promise)
+}
+
+/// `[text, state | '', context | '']` of `outcome`, then `caller_data` (creates the driver
+/// prepares); with [`payload_fuse_write::Outcome::committed`] always five entries, the committed
+/// documents last.
+fn texts(outcome: payload_fuse_write::Outcome, caller_data: Option<String>) -> Vec<String> {
+  let payload_fuse_write::Outcome { text, state, context, committed } = outcome;
+  let mut out = vec![text, state.unwrap_or_default(), context.unwrap_or_default()];
+  if caller_data.is_some() || committed.is_some() {
+    out.push(caller_data.unwrap_or_default());
+  }
+  if let Some(committed) = committed {
+    out.push(committed);
+  }
+  out
 }
 
 /// `fuseWriteMongoFind(client, txn, plan, requestJson, reads)`: the document read of a bulk fused
@@ -142,7 +160,7 @@ pub fn fuse_write_mongo_find<'env>(
   let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
   payload_mongo_driver::runtime().spawn(async move {
     let outcome = match MongoReads::decode(&reads) {
-      Ok(reads) => payload_fuse_write::bulk::find(client, txn, &ResultRead { plan, reads, request_json }).await,
+      Ok(reads) => payload_fuse_write::bulk::find(client, txn, &ResultRead { plan, reads, request_json, functions: Vec::new() }).await,
       Err(_) => {
         let _ = payload_mongo_driver::txn_end(txn, false).await;
         vec!["!fuse-write:args".to_string()]
@@ -189,7 +207,7 @@ pub fn fuse_write_mongo<'env>(
 ) -> Result<Object<'env>> {
   let statements = decode_statements(&statements);
   let read = match (plan, request_json, reads) {
-    (Some(plan), Some(request_json), Some(reads)) => Some(MongoReads::decode(&reads).map(|reads| ResultRead { plan, reads, request_json })),
+    (Some(plan), Some(request_json), Some(reads)) => Some(MongoReads::decode(&reads).map(|reads| ResultRead { plan, reads, request_json, functions: Vec::new() })),
     _ => None,
   };
   let (deferred, promise) = env.create_deferred::<String, Resolver>()?;

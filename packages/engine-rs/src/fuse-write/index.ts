@@ -45,6 +45,7 @@ import {
   installObjectIdReplay,
   installReplay,
 } from '../shadow-mongo/replay.js'
+import { committedResult } from './committed.js'
 import { getWritePlan } from './plan.js'
 import { count, recordDiff, stats } from './stats.js'
 import { getFusedWriteTarget } from './targets.js'
@@ -182,6 +183,55 @@ const exactAsDoc = (exact: Exact) => () => exact().then((doc) => ({ doc }))
 /** A native result that is a bail (`!<reason>`; a result as bytes never is). */
 const isBail = (text: string | Uint8Array | undefined): text is `!${string}` =>
   typeof text === 'string' && text.charCodeAt(0) === 33 /* ! */
+
+/**
+ * A native result of a write that committed while its result read, beside the commit, bailed
+ * (`?<reason>`, crates/payload-fuse-write `read_then_finish`; never bytes): the fifth text holds
+ * the committed documents, on which `committedResult` runs upstream's result path.
+ */
+const isCommitted = (text: string | Uint8Array | undefined): text is `?${string}` =>
+  typeof text === 'string' && text.charCodeAt(0) === 63 /* ? */
+
+/**
+ * The write lane-shadow of a `?<reason>` result: after the exact lane committed the same state
+ * (compared), upstream's result path on the fused lane's committed documents (`committedResult`),
+ * whose result the caller compares with the exact lane's (`kind: 'committed-result'`). Only the
+ * result is compared: the shadow runs one document's calls one at a time and the suites have no
+ * concurrent writers, so there is no other snapshot to see; the population it runs on `req` is
+ * the shadow's own. `undefined`: it threw (reported).
+ */
+const shadowCommitted = async (
+  checked: Checked,
+  name: 'create' | 'delete' | 'deleteByID' | 'update' | 'updateByID',
+  args: Any,
+  { committedText, reason }: { committedText: string; reason: string },
+  report: (difference: Record<string, unknown>) => void,
+) => {
+  count(stats.committed, reason)
+  const committed = checked.target.committed(committedText, args.collection.config.slug)
+  try {
+    return { value: await committedResult({ name, args, committed }) }
+  } catch (error) {
+    report({ kind: 'committed-threw', message: errorSummary(error) })
+    return undefined
+  }
+}
+
+/** `kind: 'committed-result'` when the result path's `fallback` is not the exact lane's result. */
+const compareCommitted = (
+  exactResult: unknown,
+  fallback: { value: unknown } | undefined,
+  report: (difference: Record<string, unknown>) => void,
+) => {
+  if (!fallback) {
+    return
+  }
+  const exactText = canonical(exactResult)
+  const fallbackText = canonical(fallback.value)
+  if (exactText !== fallbackText) {
+    report({ kind: 'committed-result', ...firstDifference(exactText, fallbackText) })
+  }
+}
 
 /**
  * The lane-shadow's check of a byte-lane result (`bytes`, canonical, crates/payload-fuse
@@ -592,7 +642,9 @@ const fusedCreate = async (
     : await target.run(input)
   // the REST write byte lanes' `data` is `req.data`, which no code reads after the operation
   // (`fuseWriteBytes`): its `beforeValidate` mutations are not replayed outside the shadow
-  const data = isBail(result[0]) ? undefined : prepared.settle(result, asBytes && !isShadow)
+  const data = isBail(result[0])
+    ? undefined
+    : prepared.settle(result, asBytes && !isShadow && !isCommitted(result[0]))
   return { data, read, result, state: prepared.state }
 }
 
@@ -659,6 +711,12 @@ const runCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asByte
   }
   if (isPlainObject(args.req.context) && copies.context !== args.req.context) {
     replayInto(args.req.context, copies.context)
+  }
+  if (isCommitted(text)) {
+    count(stats.committed, text.slice(1))
+    const committed = checked.target.committed(outcome.result[4]!, args.collection.config.slug)
+    const doc = await committedResult({ name: 'create', args, committed })
+    return asBytes ? { doc } : doc
   }
   const result =
     typeof text === 'string'
@@ -774,7 +832,7 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
     if (difference) {
       report(difference)
     }
-  } else {
+  } else if (!isCommitted(text)) {
     const exactText = canonical(result)
     const fusedText = canonical(fusedResultValue(text))
     if (exactText !== fusedText) {
@@ -799,6 +857,19 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
     if (canonical(before) !== exactAfter) {
       report({ kind, ...firstDifference(exactAfter, canonical(before)) })
     }
+  }
+  if (isCommitted(text)) {
+    compareCommitted(
+      result,
+      await shadowCommitted(
+        checked,
+        'create',
+        args,
+        { committedText: outcome.result[4]!, reason: text.slice(1) },
+        report,
+      ),
+      report,
+    )
   }
   return asBytes ? { doc: result } : result
 }
@@ -1043,6 +1114,12 @@ const runByID = async (
       args.req.context[key] = value
     }
   }
+  if (isCommitted(text)) {
+    count(stats.committed, text.slice(1))
+    const committed = checked.target.committed(outcome.result[4]!, args.collection.config.slug)
+    const doc = await committedResult({ name, args, committed })
+    return asBytes ? { doc } : doc
+  }
   const result =
     typeof text === 'string'
       ? materializeFusedResult(withLoadTransaction(outcome.read, randomUUID()), text)
@@ -1130,7 +1207,7 @@ const shadowByID = async (
     if (difference) {
       report(difference)
     }
-  } else {
+  } else if (!isCommitted(text)) {
     const exactText = canonical(result)
     const fusedText = canonical(fusedResultValue(text))
     if (exactText !== fusedText) {
@@ -1159,6 +1236,19 @@ const shadowByID = async (
   const contextAfter = canonical(args.req.context)
   if (canonical(contextBefore) !== contextAfter) {
     report({ kind: 'context', ...firstDifference(contextAfter, canonical(contextBefore)) })
+  }
+  if (isCommitted(text)) {
+    compareCommitted(
+      result,
+      await shadowCommitted(
+        checked,
+        name,
+        args,
+        { committedText: outcome.result[4]!, reason: text.slice(1) },
+        report,
+      ),
+      report,
+    )
   }
   return asBytes ? { doc: result } : result
 }
@@ -1490,6 +1580,11 @@ const runBulk = async (checked: CheckedBulk, name: BulkName, args: Any, exact: E
       args.req.context[key] = value
     }
   }
+  if (isCommitted(text)) {
+    count(stats.committed, text.slice(1))
+    const committed = checked.target.committed(outcome.result[4]!, args.collection.config.slug)
+    return committedResult({ name, args, committed })
+  }
   const page = materializeFusedResult(withLoadTransaction(checked.read, randomUUID()), text)
   // upstream's `commitTransaction` deletes the id `initTransaction` set (after the nested finds)
   delete args.req.transactionID
@@ -1644,9 +1739,11 @@ const shadowBulk = async (checked: CheckedBulk, name: BulkName, args: Any, exact
   } catch {
     report({ kind: 'state', ...firstDifference(exactState, fusedState) })
   }
-  const page = fusedResultValue(text)
-  compare('result', result, { docs: page.docs, errors: [] }, false)
-  if (text.charCodeAt(0) === 35 /* # */ && checked.read.population) {
+  const page = isCommitted(text) ? undefined : fusedResultValue(text)
+  if (page) {
+    compare('result', result, { docs: page.docs, errors: [] }, false)
+  }
+  if (page && text.charCodeAt(0) === 35 /* # */ && checked.read.population) {
     const loaded = withLoadTransaction(checked.read, exactLoadTransaction(args.req))
     const difference = await comparePopulated(text, loaded.population!, {
       ...page,
@@ -1671,6 +1768,18 @@ const shadowBulk = async (checked: CheckedBulk, name: BulkName, args: Any, exact
       kind: 'context',
       ...firstDifference(canonical(args.req.context), canonical(contextBefore)),
     })
+  }
+  if (isCommitted(text)) {
+    const fallback = await shadowCommitted(
+      checked,
+      name,
+      args,
+      { committedText: outcome.result[4]!, reason: text.slice(1) },
+      report,
+    )
+    if (fallback) {
+      compare('committed-result', result, fallback.value, false)
+    }
   }
   return result
 }

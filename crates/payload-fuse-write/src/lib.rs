@@ -17,6 +17,7 @@ pub mod unique;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use payload_engine::js::{JsVal, encode_value_text};
 use payload_fuse_mongo::{Gate, MongoReads, Overlap};
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 use payload_mongo_driver::{command_raw, database_name, txn_command_raw, txn_end};
@@ -44,6 +45,10 @@ pub struct ResultRead {
   pub plan: u32,
   pub reads: MongoReads,
   pub request_json: String,
+  /// The compiled functions the read may call (field read access, population's read access):
+  /// while one is due for guard verification the read runs inside the transaction, where its bail
+  /// still sends the call to the exact lane ([`read_then_finish`]).
+  pub functions: Vec<u32>,
 }
 
 /// Decodes `{ s: [{ c: <command>, t: <in txn>, r: 0 | 1 | 2, d?: <database> }] }`.
@@ -71,7 +76,9 @@ pub fn decode_statements(bytes: &[u8]) -> Result<Vec<Statement>, String> {
 /// Runs `statements` in order (in transaction `txn` where `in_txn`), then `read` on the result
 /// document, then commits. Returns the read's result text (`null` without a read); `!<reason>`
 /// when the call must run on the exact lane (nothing is committed: the transaction is aborted);
-/// `!!<error JSON>` when the commit failed (its outcome is the error upstream throws).
+/// `!!<error JSON>` when the commit failed (its outcome is the error upstream throws); `?<reason>`
+/// when the write committed and its result read bailed ([`read_then_finish`]; [`exec_shadowed`]'s
+/// [`Outcome::committed`] holds what the result path runs on).
 pub async fn exec(client: u32, txn: u32, statements: Vec<Statement>, read: Option<ResultRead>) -> String {
   exec_shadowed(client, txn, statements, read, None).await.text
 }
@@ -84,6 +91,23 @@ pub struct Outcome {
   /// updateByID: the prepare's `req.context` writes (`[[key, value], ...]` in the boundary's tree
   /// encoding), replayed by JS on success.
   pub context: Option<String>,
+  /// With `text` `?<reason>` (the write committed, its result read bailed beside the commit):
+  /// what JS runs upstream's result path on ([`Committed`]).
+  pub committed: Option<String>,
+}
+
+/// What a result read and the commit (or, in the write lane-shadow, its state reads) produced:
+/// the result text, the shadow's state, [`Outcome::committed`].
+pub(crate) struct Finished {
+  pub text: String,
+  pub state: Option<String>,
+  pub committed: Option<String>,
+}
+
+impl Finished {
+  fn read((text, state): (String, Option<String>)) -> Self {
+    Finished { text, state, committed: None }
+  }
 }
 
 /// [`exec`]; with `state` (the write lane-shadow, FUSED_WRITES.md section 9) the touched
@@ -96,10 +120,9 @@ pub async fn exec_shadowed(
   read: Option<ResultRead>,
   state: Option<(Option<String>, Vec<state::StateRead>)>,
 ) -> Outcome {
-  let text = exec_inner(client, txn, statements, read, state.as_ref()).await;
-  match text {
-    Ok((text, state)) => Outcome { text, state, context: None },
-    Err(text) => Outcome { text, state: None, context: None },
+  match exec_inner(client, txn, statements, read, state.as_ref()).await {
+    Ok(Finished { text, state, committed }) => Outcome { text, state, context: None, committed },
+    Err(text) => Outcome { text, state: None, context: None, committed: None },
   }
 }
 
@@ -109,7 +132,7 @@ async fn exec_inner(
   statements: Vec<Statement>,
   read: Option<ResultRead>,
   state: Option<&(Option<String>, Vec<state::StateRead>)>,
-) -> Result<(String, Option<String>), String> {
+) -> Result<Finished, String> {
   let mut result_doc: Option<RawDocumentBuf> = None;
   let written = written_collections(statements.iter().map(|s| &s.command));
   if is_merging() && statements.len() > 1 && statements.iter().all(|s| s.in_txn && s.result != ResultOf::Value) {
@@ -153,10 +176,10 @@ async fn read_and_finish(
   read: Option<ResultRead>,
   state: Option<&(Option<String>, Vec<state::StateRead>)>,
   written: Vec<String>,
-) -> Result<(String, Option<String>), String> {
+) -> Result<Finished, String> {
   match read {
-    Some(read) => read_then_finish(client, txn, read, ResultDocs::One(result_doc), written, &[], state).await,
-    None => finish(client, txn, "null".to_string(), state).await,
+    Some(read) => read_then_finish(client, txn, read, ResultDocs::One(result_doc), Vec::new(), written, &[], state).await,
+    None => finish(client, txn, "null".to_string(), state).await.map(Finished::read),
   }
 }
 
@@ -168,8 +191,25 @@ pub(crate) enum ResultDocs {
   Many(Vec<RawDocumentBuf>, bool),
 }
 
+impl ResultDocs {
+  fn docs(&self) -> Vec<&RawDocumentBuf> {
+    match self {
+      ResultDocs::One(doc) => doc.iter().collect(),
+      ResultDocs::Many(docs, _) => docs.iter().collect(),
+    }
+  }
+
+  fn is_lean_with_id(&self) -> bool {
+    matches!(self, ResultDocs::Many(_, true))
+  }
+}
+
+/// An update's `afterChange` inputs besides its result (utilities/update.ts): `data` after
+/// `beforeValidate` and `originalDoc` (its `previousDoc`).
+pub(crate) type AfterChange = (JsVal, JsVal);
+
 fn result_text(client: u32, read: &ResultRead, docs: &ResultDocs, txn: Option<u32>, overlap: Option<Overlap>) -> String {
-  let ResultRead { plan, reads, request_json } = read;
+  let ResultRead { plan, reads, request_json, .. } = read;
   match docs {
     ResultDocs::One(doc) => payload_fuse_mongo::run_document_with(client, *plan, reads, doc.clone(), request_json, txn, false, overlap),
     ResultDocs::Many(docs, lean_with_id) => {
@@ -178,44 +218,48 @@ fn result_text(client: u32, read: &ResultRead, docs: &ResultDocs, txn: Option<u3
   }
 }
 
-/// The result read of `docs` in the transaction, then [`finish`] (a bail of the read aborts).
-/// With [`is_overlapping_read`] the read runs outside the transaction instead, beside the commit
-/// (the write lane-shadow: beside its state reads, before the abort); its nested reads of the
-/// `written` collections wait for the commit (in the shadow: run in the transaction). A failed
-/// commit is the outcome whatever the read did; a read that bails after a commit runs once more
-/// (nothing can be rerun on the exact lane once committed), and if it bails again the write
-/// throws (the gap of this prototype, DB_LEVERS_PROPOSAL.md). `unserved`: the relationship paths
-/// to collections the read does not serve (a value at one bails before the commit).
+/// The result read of `docs`, then the commit (with `state`, the write lane-shadow: its state
+/// reads and the abort).
+///
+/// By default (owner decision D11; `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off` keeps it in the
+/// transaction) the read runs without a session, beside the commit; its nested reads of the
+/// `written` collections, and every aggregation, wait for the commit's outcome (in the shadow they
+/// run in the transaction, before the abort). A failed commit is the outcome whatever the read
+/// did (`!!<error>`, upstream's error path).
+///
+/// Once committed, a bail of the read cannot send the call to the exact lane, so what can be
+/// predicted is decided before the commit:
+///
+/// - a compiled function the read may call is due for guard verification
+///   ([`ResultRead::functions`], `guard::lane_verify_due`): the read runs in the transaction, where
+///   its bail aborts and the exact lane calls the JS function (D5);
+/// - a value at a relationship to a collection the read does not serve (`unserved`; bulk updates
+///   do not check it before their statements): the write bails before the commit.
+///
+/// Any other bail after a successful commit gives `?<reason>` and [`Finished::committed`]: JS then
+/// runs upstream's result path on the committed documents (`after_change`: an update's inputs, one
+/// per document in `docs`' order; empty for creates and deletes), never the write again. The
+/// shadow gives the same for a bail beside its state reads.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn read_then_finish(
   client: u32,
   txn: u32,
   read: ResultRead,
   docs: ResultDocs,
+  after_change: Vec<AfterChange>,
   written: Vec<String>,
   unserved: &[Vec<String>],
   state: Option<&(Option<String>, Vec<state::StateRead>)>,
-) -> Result<(String, Option<String>), String> {
-  if !is_overlapping_read() {
-    let ResultRead { plan, reads, request_json } = &read;
-    let text = match docs {
-      ResultDocs::One(doc) => payload_fuse_mongo::run_document(client, *plan, reads, doc, request_json, Some(txn), false),
-      ResultDocs::Many(docs, lean_with_id) => {
-        payload_fuse_mongo::run_documents(client, *plan, reads, &docs, request_json, Some(txn), lean_with_id)
-      }
-    };
+) -> Result<Finished, String> {
+  let is_in_txn = !is_overlapping_read() || read.functions.iter().any(|&id| payload_fn_ir::guard::lane_verify_due(id));
+  if is_in_txn {
+    let text = result_text(client, &read, &docs, Some(txn), None);
     if text.starts_with('!') {
       return Err(abort(txn, text).await);
     }
-    return finish(client, txn, text, state).await;
+    return finish(client, txn, text, state).await.map(Finished::read);
   }
-  // a read that bails after the commit cannot rerun the write on the exact lane: what can be known
-  // before the commit is checked here (a value at a relationship to a collection the read does not
-  // serve, which bulk updates do not check before their statements)
-  let result_docs: Vec<&RawDocumentBuf> = match &docs {
-    ResultDocs::One(doc) => doc.iter().collect(),
-    ResultDocs::Many(docs, _) => docs.iter().collect(),
-  };
-  if result_docs.iter().any(|doc| unserved.iter().any(|path| by_id::holds_value(doc, path))) {
+  if docs.docs().iter().any(|doc| unserved.iter().any(|path| by_id::holds_value(doc, path))) {
     return Err(abort(txn, "!populate:related".to_string()).await);
   }
   let shared = Arc::new((read, docs));
@@ -225,56 +269,102 @@ pub(crate) async fn read_then_finish(
     tokio::spawn(async move { result_text(client, &shared.0, &shared.1, None, Some(overlap)) })
   };
   let joined = |text: Result<String, tokio::task::JoinError>| text.unwrap_or_else(|_| "!overlap:join".to_string());
-  if let Some((database, reads)) = state {
+  let (text, state) = if let Some((database, reads)) = state {
     let task = spawn_read(Gate::Txn(txn));
     let state = state::read_state(client, database.as_deref(), Some(txn), reads).await;
     let text = joined(task.await);
     let _ = txn_end(txn, false).await;
-    if text.starts_with('!') {
-      return Err(text);
+    (text, Some(state.map_err(|_| "!shadow:state".to_string())?))
+  } else {
+    let (committed_tx, committed_rx) = tokio::sync::watch::channel(None);
+    let task = spawn_read(Gate::Committed(committed_rx));
+    let outcome = txn_end(txn, true).await;
+    let _ = committed_tx.send(Some(outcome.is_ok()));
+    let text = joined(task.await);
+    if let Err(error) = outcome {
+      return Err(format!("!!{error}"));
     }
-    return state.map(|state| (text, Some(state))).map_err(|_| "!shadow:state".to_string());
-  }
-  let (committed_tx, committed_rx) = tokio::sync::watch::channel(None);
-  let task = spawn_read(Gate::Committed(committed_rx));
-  let committed = txn_end(txn, true).await;
-  let _ = committed_tx.send(Some(committed.is_ok()));
-  let text = joined(task.await);
-  if let Err(error) = committed {
-    note_overlap(&format!("commit failed: {error} (read: {})", text.get(..text.len().min(80)).unwrap_or("")));
-    return Err(format!("!!{error}"));
-  }
+    (text, None)
+  };
   if !text.starts_with('!') {
-    return Ok((text, None));
+    return Ok(Finished { text, state, committed: None });
   }
   let (read, docs) = &*shared;
-  let again = result_text(client, read, docs, None, None);
-  if again.starts_with('!') {
-    note_overlap(&format!("committed write, result read bailed twice: {text} / {again}"));
-    let message = format!("fused write committed but its result read bailed ({again})");
-    return Err(format!("!!{}", serde_json::json!({ "message": message })));
-  }
-  note_overlap(&format!("committed write, result read bailed once: {text}"));
-  Ok((again, None))
+  let committed = Committed { read, docs, after_change: &after_change }.text();
+  Ok(Finished { text: format!("?{}", &text[1..]), state, committed: Some(committed) })
 }
 
-/// The overlapped read's unusual outcomes, on stderr and appended to
-/// `<tmp>/payload-rs-overlap-read-<pid>.log` (the measurement switch only).
-fn note_overlap(line: &str) {
-  use std::io::Write;
-  eprintln!("[payload-rs overlap-read] {line}");
-  let path = std::env::temp_dir().join(format!("payload-rs-overlap-read-{}.log", std::process::id()));
-  if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-    let _ = writeln!(file, "{line}");
+/// What JS runs upstream's result path on after a commit whose result read bailed
+/// (src/fuse-write/committed.ts): `{"t":[...],"a":[[data, previousDoc], ...]}`, `t` the result
+/// documents after db-mongodb's read transform (the `afterRead` input upstream's operation passes),
+/// `a` an update's `afterChange` inputs per document (absent for creates and deletes), in the
+/// boundary's tree encoding (`encode_value_text`). When the Rust read transform bails on a
+/// document, `{"d":"<hex>",...}` instead: every document's BSON as stored or returned, as hex text
+/// of `{ d: [...] }`, for upstream's own transform.
+struct Committed<'a> {
+  read: &'a ResultRead,
+  docs: &'a ResultDocs,
+  after_change: &'a [AfterChange],
+}
+
+impl Committed<'_> {
+  fn text(&self) -> String {
+    let docs = self.docs.docs();
+    let transformed: Option<Vec<JsVal>> = docs
+      .iter()
+      .map(|doc| payload_fuse_mongo::read_transformed(self.read.plan, &self.read.reads, doc, self.docs.is_lean_with_id()).ok())
+      .collect();
+    let mut out = String::with_capacity(256);
+    match transformed {
+      Some(transformed) => {
+        out.push_str("{\"t\":[");
+        for (index, doc) in transformed.iter().enumerate() {
+          if index > 0 {
+            out.push(',');
+          }
+          out.push_str(&encode_value_text(doc));
+        }
+        out.push(']');
+      }
+      None => {
+        let mut array = RawArrayBuf::new();
+        for doc in &docs {
+          array.push((*doc).clone());
+        }
+        let mut holder = RawDocumentBuf::new();
+        holder.append("d", array);
+        out.push_str("{\"d\":\"");
+        for byte in holder.as_bytes() {
+          out.push_str(&format!("{byte:02x}"));
+        }
+        out.push('"');
+      }
+    }
+    if !self.after_change.is_empty() {
+      out.push_str(",\"a\":[");
+      for (index, (data, previous)) in self.after_change.iter().enumerate() {
+        if index > 0 {
+          out.push(',');
+        }
+        out.push('[');
+        out.push_str(&encode_value_text(data));
+        out.push(',');
+        out.push_str(&encode_value_text(previous));
+        out.push(']');
+      }
+      out.push(']');
+    }
+    out.push('}');
+    out
   }
 }
 
-/// Whether a fused write's result read runs outside its transaction, beside the commit
-/// (`PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=on`, off by default: a measurement switch,
-/// packages/engine-rs/DB_LEVERS_PROPOSAL.md).
+/// Whether a fused write's result read runs outside its transaction, beside the commit (owner
+/// decision D11, on by default; `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off`: inside it, before the
+/// commit).
 pub(crate) fn is_overlapping_read() -> bool {
   static IS_OVERLAPPING: OnceLock<bool> = OnceLock::new();
-  *IS_OVERLAPPING.get_or_init(|| std::env::var("PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ").is_ok_and(|value| value == "on"))
+  *IS_OVERLAPPING.get_or_init(|| std::env::var("PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ").ok().is_none_or(|value| value != "off"))
 }
 
 /// The collections write commands change (each command's first value).

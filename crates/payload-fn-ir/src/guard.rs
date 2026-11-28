@@ -47,6 +47,16 @@ pub fn lane_in_warmup(id: FnId) -> bool {
   !registry::is_active(id) || e.verified.load(Ordering::Relaxed) + e.bails.load(Ordering::Relaxed) < policy().first
 }
 
+/// Whether [`lane_should_verify`] would want to see the next lane call of `id`: in warm-up (or not
+/// active), or due for its sample. Counts nothing: a fused write decides with it, before its
+/// commit, to run its result read inside the transaction (where a bail can still go to the exact
+/// lane) instead of beside the commit.
+pub fn lane_verify_due(id: FnId) -> bool {
+  let Some(e) = registry::entry(id) else { return true };
+  let p = policy();
+  lane_in_warmup(id) || (p.sample_every > 0 && e.lane_calls.load(Ordering::Relaxed) + 1 >= p.sample_every)
+}
+
 /// For fused lanes: whether this call of `id` must run on the exact (JS-calling) lane so the JS
 /// side can verify it (the guard wrapper compares there). True until the function has
 /// [`Policy::first`] verified (or bailed) calls, then once [`Policy::sample_every`] lane calls

@@ -94,7 +94,7 @@ pub async fn exec(
 }
 
 fn bailed(text: String) -> CreateOutcome {
-  CreateOutcome { outcome: Outcome { text, state: None, context: None }, caller_data: None }
+  CreateOutcome { outcome: Outcome { text, state: None, context: None, committed: None }, caller_data: None }
 }
 
 type Lookups = Option<(Result<UniqueTemplates, String>, Vec<(String, String, Bson)>)>;

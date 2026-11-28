@@ -62,6 +62,12 @@ type Op = 'count' | 'find' | 'findByID'
  * the backend's `run` takes besides the request.
  */
 type Fused = {
+  /**
+   * The compiled functions the request may evaluate (`FnId`s: field read access, population's
+   * access), set for the reads of a write's result (a fused write decides with them whether its
+   * result read may run beside the commit, crates/payload-fuse-write `read_then_finish`).
+   */
+  functions?: number[]
   op: Op
   payload: unknown
   /** set when the operation populates relationships */
@@ -739,6 +745,7 @@ const buildFindByIDRequest = (
     showHiddenFields: Boolean(showHiddenFields),
   }).slice(0, -1)}${population ? `,"pop":${population.json}` : ''}}`
   return {
+    functions: isOperationResult ? [...fieldAccessIDs.values()] : undefined,
     op: 'findByID',
     payload: db.payload,
     population: population?.context,
@@ -1074,7 +1081,14 @@ export const fusedPageRequest = (
     select: undefined,
     showHiddenFields: Boolean(args.showHiddenFields),
   }).slice(0, -1)}${population ? `,"pop":${population.json}` : ''}}`
-  return { op: 'find', payload: db.payload, population: population?.context, request, target }
+  return {
+    functions: [...fieldAccessIDs.values()],
+    op: 'find',
+    payload: db.payload,
+    population: population?.context,
+    request,
+    target,
+  }
 }
 
 const textRequestBuilders: Record<Op, (args: Any) => Fused | undefined> = {

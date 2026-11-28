@@ -15,6 +15,11 @@ export type FuseWriteStats = {
   bails: Counts
   /** Of `hits`: the writes whose result was given as bytes (the REST write byte lanes). */
   bytes: Counts
+  /**
+   * Of `hits`: writes whose result read bailed after the commit (the read beside the commit, D11),
+   * per reason; upstream's result path ran on the committed documents (committed.ts).
+   */
+  committed: Counts
   /** Shadow mode: fused writes that differed from the exact lane. */
   diffs: number
   /** Calls refused by a per-call guard, per reason. */
@@ -35,6 +40,7 @@ const statsKey = Symbol.for('@payloadcms/engine-rs/fuse-write-stats')
 const created: FuseWriteStats = {
   bails: {},
   bytes: {},
+  committed: {},
   diffs: 0,
   guards: {},
   hits: {},

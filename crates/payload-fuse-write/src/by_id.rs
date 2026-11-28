@@ -41,6 +41,7 @@
 //! beside them ([`merged_update`], the delete in `steps`; FUSED_WRITES.md section 13, "Merged
 //! statements").
 
+use payload_engine::js::JsVal;
 use payload_fuse_mongo::{find_stored, update_inputs};
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 use payload_mongo_driver::{FindSpec, find_raw, find_spec, txn_command_raw};
@@ -48,7 +49,7 @@ use payload_mongo_driver::{FindSpec, find_raw, find_spec, txn_command_raw};
 use crate::ops::version_statements;
 use crate::unique::UniqueTemplates;
 use crate::prepare::{DriverPrepared, PreparedWrite, UpdateInput, VersionWrite, prepare_update_request, write_plan};
-use crate::{Outcome, ResultDocs, ResultRead, abort, is_merging, merged_command_failed, read_then_finish, send, send_writes, state::StateRead};
+use crate::{AfterChange, Finished, Outcome, ResultDocs, ResultRead, abort, is_merging, merged_command_failed, read_then_finish, send, send_writes, state::StateRead};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ByID {
@@ -197,12 +198,12 @@ pub async fn exec(
   state: Option<(Option<String>, Vec<StateRead>)>,
 ) -> Outcome {
   match run(client, txn, request, read, state.as_ref()).await {
-    Ok((text, state, context)) => Outcome { text, state, context },
-    Err(text) => Outcome { text, state: None, context: None },
+    Ok((Finished { text, state, committed }, context)) => Outcome { text, state, context, committed },
+    Err(text) => Outcome { text, state: None, context: None, committed: None },
   }
 }
 
-type Done = (String, Option<String>, Option<String>);
+type Done = (Finished, Option<String>);
 
 async fn run(
   client: u32,
@@ -214,9 +215,11 @@ async fn run(
   let written = written_by(&request);
   let unserved = request.unserved.clone();
   match steps(client, txn, request, read, state).await {
-    Ok((read, doc, context)) => {
-      let (text, state) = read_then_finish(client, txn, read, ResultDocs::One(Some(doc)), written, &unserved, state).await?;
-      Ok((text, state, context))
+    Ok((read, doc, context, after_change)) => {
+      let after_change = after_change.into_iter().collect();
+      let finished =
+        read_then_finish(client, txn, read, ResultDocs::One(Some(doc)), after_change, written, &unserved, state).await?;
+      Ok((finished, context))
     }
     Err(reason) => Err(abort(txn, reason).await),
   }
@@ -231,20 +234,21 @@ pub(crate) fn written_by(request: &ByIDRequest) -> Vec<String> {
   written
 }
 
-/// The statements up to the result read: the read, the document it reads, the context writes.
-/// `Err`: the bail reason (the caller aborts).
+/// The statements up to the result read: the read, the document it reads, the context writes, an
+/// update's `afterChange` inputs. `Err`: the bail reason (the caller aborts).
 async fn steps(
   client: u32,
   txn: u32,
   request: ByIDRequest,
   read: ResultRead,
   state: Option<&(Option<String>, Vec<StateRead>)>,
-) -> Result<(ResultRead, RawDocumentBuf, Option<String>), String> {
+) -> Result<(ResultRead, RawDocumentBuf, Option<String>, Option<AfterChange>), String> {
   if request.op == ByID::Update {
     if let Some(version) = latest_version(client, txn, &request).await? {
       let inputs = version_inputs(&version)?;
-      let (doc, context) = update_document(client, txn, &request, &read, &inputs, state.is_some(), false, true).await?;
-      return Ok((read, doc, Some(context)));
+      let (doc, context, after_change) =
+        update_document(client, txn, &request, &read, &inputs, state.is_some(), false, true).await?;
+      return Ok((read, doc, Some(context), Some(after_change)));
     }
   }
   let stored = find_stored(client, &read.reads, txn).await.map_err(|reason| format!("!{reason}"))?;
@@ -254,8 +258,9 @@ async fn steps(
   }
   match request.op {
     ByID::Update => {
-      let (doc, context) = update_document(client, txn, &request, &read, &stored, state.is_some(), false, false).await?;
-      Ok((read, doc, Some(context)))
+      let (doc, context, after_change) =
+        update_document(client, txn, &request, &read, &stored, state.is_some(), false, false).await?;
+      Ok((read, doc, Some(context), Some(after_change)))
     }
     ByID::Delete => {
       let database = request.database.clone();
@@ -280,7 +285,7 @@ async fn steps(
         if counts[main] != 1 {
           return Err("!byID:notFound".to_string());
         }
-        return Ok((read, stored, None));
+        return Ok((read, stored, None, None));
       }
       if let Some(lock) = &request.lock {
         lock_statements(client, txn, database.as_deref(), lock, state.is_some()).await?;
@@ -303,7 +308,7 @@ async fn steps(
       if let Some((preferences, filter)) = &request.preferences {
         send(client, txn, database.clone(), delete_command(preferences, filter.clone()), true).await?;
       }
-      Ok((read, doc, None))
+      Ok((read, doc, None, None))
     }
   }
 }
@@ -416,7 +421,7 @@ pub(crate) async fn update_document(
   is_shadow: bool,
   lean_with_id: bool,
   from_version: bool,
-) -> Result<(RawDocumentBuf, String), String> {
+) -> Result<(RawDocumentBuf, String, AfterChange), String> {
   let database = request.database.clone();
   let (plan_id, prepare) = request.update.as_ref().ok_or("!byID:prepare")?;
   let (doc_with_locales, original_doc) = update_inputs(read.plan, &read.reads, stored, &read.request_json, lean_with_id)
@@ -427,7 +432,8 @@ pub(crate) async fn update_document(
   };
   // the prepare runs before the lock check: it is pure (the order is unobservable) and a bail
   // then leaves the locks alone
-  let (write, context) = prepare_write(&input(stored)?, *plan_id, prepare)?;
+  let (write, context, data) = prepare_write(&input(stored)?, *plan_id, prepare)?;
+  let after_change = (data, original_doc.clone());
   if !write.unique.is_empty() {
     // the all-locales publish validation's `fieldValueExists` finds (no session), before any
     // statement
@@ -437,7 +443,7 @@ pub(crate) async fn update_document(
   }
   if is_merging() {
     let doc = merged_update(client, txn, request, write, &input, *plan_id, prepare, from_version).await?;
-    return Ok((doc, context));
+    return Ok((doc, context, after_change));
   }
   if let Some(lock) = &request.lock {
     lock_statements(client, txn, database.as_deref(), lock, is_shadow).await?;
@@ -461,7 +467,7 @@ pub(crate) async fn update_document(
     };
     let write = if from_version {
       // the same prepare on the main document as `findAndModify` returned it
-      let (again, _) = prepare_write(&input(&value)?, *plan_id, prepare)?;
+      let (again, ..) = prepare_write(&input(&value)?, *plan_id, prepare)?;
       if again.draft || to_raw(&again.doc)?.as_bytes() != update.as_bytes() {
         return Err("!byID:storedAfter:update".to_string());
       }
@@ -474,7 +480,7 @@ pub(crate) async fn update_document(
       return Err("!byID:storedAfter".to_string());
     }
     if write.version.is_none() && request.versions.is_none() {
-      return Ok((value, context));
+      return Ok((value, context, after_change));
     }
     write.version
   };
@@ -491,7 +497,7 @@ pub(crate) async fn update_document(
     }
     _ => return Err("!byID:versions".to_string()),
   };
-  Ok((doc, context))
+  Ok((doc, context, after_change))
 }
 
 /// [`update_document`]'s statements after the prepare, merged (FUSED_WRITES.md section 13,
@@ -542,7 +548,7 @@ async fn merged_update(
     _ => return Err("!byID:notFound".to_string()),
   };
   let write = if from_version {
-    let (again, _) = prepare_write(&input(&value)?, plan_id, prepare)?;
+    let (again, ..) = prepare_write(&input(&value)?, plan_id, prepare)?;
     if again.draft || to_raw(&again.doc)?.as_bytes() != update.as_bytes() {
       return Err("!byID:storedAfter:update".to_string());
     }
@@ -582,19 +588,21 @@ pub(crate) fn update_command(request: &ByIDRequest, update: RawDocumentBuf) -> R
   }
 }
 
-/// [`update_document`]'s prepare alone (update-many's merged statements): the prepared write and
-/// the context writes.
+/// [`update_document`]'s prepare alone (update-many's merged statements): the prepared write, the
+/// context writes and the `afterChange` inputs.
 pub(crate) fn prepare_document(
   request: &ByIDRequest,
   read: &ResultRead,
   stored: &RawDocumentBuf,
   lean_with_id: bool,
-) -> Result<(PreparedWrite, String), String> {
+) -> Result<(PreparedWrite, String, AfterChange), String> {
   let (plan_id, prepare) = request.update.as_ref().ok_or("!byID:prepare")?;
   let (doc_with_locales, original_doc) = update_inputs(read.plan, &read.reads, stored, &read.request_json, lean_with_id)
     .map_err(|bail| format!("!{}", bail.0))?;
   let stored = Document::try_from(stored.as_ref()).map_err(|_| "!byID:stored")?;
-  prepare_write(&UpdateInput { stored, doc_with_locales, original_doc }, *plan_id, prepare)
+  let previous = original_doc.clone();
+  let (write, context, data) = prepare_write(&UpdateInput { stored, doc_with_locales, original_doc }, *plan_id, prepare)?;
+  Ok((write, context, (data, previous)))
 }
 
 /// db-mongodb `createVersion`'s writes of `version` on `collection` (the version insert, the latest
@@ -743,8 +751,9 @@ pub(crate) fn lookup_value(value: &payload_engine::js::JsVal) -> Result<Bson, St
   }
 }
 
-/// `prepare_update` on `input`; the prepared write and the context writes.
-fn prepare_write(input: &UpdateInput, plan_id: u32, request_json: &str) -> Result<(crate::prepare::PreparedWrite, String), String> {
+/// `prepare_update` on `input`; the prepared write, the context writes and `data` after
+/// `beforeValidate` (`afterChange`'s `data`).
+fn prepare_write(input: &UpdateInput, plan_id: u32, request_json: &str) -> Result<(crate::prepare::PreparedWrite, String, JsVal), String> {
   let plan = write_plan(plan_id).ok_or("!byID:plan")?;
   let DriverPrepared { prepared, left, context_writes } =
     prepare_update_request(&plan, request_json, input).map_err(|bail| format!("!prepare:{}", bail.0))?;
@@ -753,7 +762,7 @@ fn prepare_write(input: &UpdateInput, plan_id: u32, request_json: &str) -> Resul
   }
   // without translations a validation failure bails: the exact lane throws upstream's error
   let write = prepared.outcome.map_err(|_| "!prepare:invalid")?;
-  Ok((write, context_writes))
+  Ok((write, context_writes, prepared.validated_data.unwrap_or_default()))
 }
 
 /// saveVersion's result as stored: the version's `version` with `_id = parent` (the read

@@ -139,6 +139,10 @@ pub struct UpdateInput {
 pub struct Prepared {
   /// create: the caller's `data` after `beforeValidate` (upstream mutates it in place).
   pub caller_data: Option<JsVal>,
+  /// update: `data` after `beforeValidate` (its copy of the caller's), which upstream's
+  /// `afterChange` gets; a fused write's result path after the commit runs it (FUSED_WRITES.md
+  /// section 13).
+  pub validated_data: Option<JsVal>,
   /// `req.context` keys upstream sets, in order, with their final values.
   pub context_writes: Vec<(String, JsVal)>,
   pub outcome: Result<PreparedWrite, Invalid>,
