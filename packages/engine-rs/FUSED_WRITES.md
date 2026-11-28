@@ -314,12 +314,12 @@ Ineligible (the plan builder returns a reason): user functions anywhere on the w
 not in `payloadOwnFunctions` / `defaultFieldValidators` (hooks, `validate`, `defaultValue`,
 `access`, `admin.condition`, `filterOptions`) other than the compiled ones of 12.7 (field
 `validate`, field `beforeValidate` / `beforeChange` hooks, a relationship's function
-`filterOptions`), custom ID fields, `localization.filterAvailableLocales`,
+`filterOptions`, `admin.condition`: WP-AH), custom ID fields, `localization.filterAvailableLocales`,
 `drafts.schedulePublish`, upload / auth collections, join fields, blocks (until their discriminators are modelled),
 point / code fields, a localized unnamed group (`group:unnamed:localized`: the hooks hand its
 fields `parentIsLocalized || field.localized`, the transforms' `traverseFields` does not), json
 fields whose `jsonSchema` the plan does not convert (`json:jsonSchema:<keyword>`, section 12.6), rich text other than lexical with
-default features (step 3), a tab with an `admin.condition`, mongoose schema features the casting does not model (setters other
+default features (step 3), mongoose schema features the casting does not model (setters other
 than `_id`'s, function defaults other than mongoose's own array / document array ones,
 discriminators, maps, `Decimal128`, `Buffer`, `BigInt`, non-strict schemas).
 
@@ -610,6 +610,17 @@ as one tick each (`await callUserFunction(fn, ...)` of a call that settles at on
   `schemaPath`, `siblingFields`, is ineligible `...:key`). A function that does not compile is
   ineligible (`...:compile`). plan.ts accepts a user function only when a lane may use it
   (`laneFunction`: guards installed, compiled, active).
+- **Conditions** (WP-AH): a field's or tab's `admin.condition` is `cond: { fn, keys }`, `keys` the
+  ones it reads of its third argument (all four, `blockData`, `operation`, `path`, `user`, when it
+  may read any; another key: ineligible `field:condition:key`; reading `user` puts `req` into the
+  request). The prepare evaluates it where upstream's beforeChange computes `passesCondition`,
+  before the field's hooks, on the traversal's top-level `data` and the sibling data as they are
+  then: `Boolean` of the call's value not awaited (`payload_fn_ir::evaluate_unawaited`: an async
+  condition's promise passes, as in JS), no tick; a falsy result skips the validation of the field
+  and of its subfields. A throw is a bail (the exact lane throws). Conditions are config functions
+  of guard mode (compile/configFunctions.ts) and upstream's beforeChange calls them through
+  `callUserFunction` (its generated copy in runtime/beforeChange too), so the call-site guard
+  verifies their exact-lane calls.
 - **Per call** (`Run::user_fn_lane_call`): the first use of a function in a prepare call bails
   when it is de-optimised (`fn:inactive`) or when guard mode wants to see the call
   (`lane_should_verify`: the first 32 checked calls, then 1 in 256: `fn:verify`; the exact lane's
@@ -1637,7 +1648,7 @@ decide the value: an iterative prepare that suspends on each `fieldValueExists`,
 I/O ordering against its sibling fields modelled), a custom `slugify` (a user function the
 compiler would have to run outside a guarded call site), unique fields in array / block rows and
 localized containers of an all-locales publish, unique compound indexes, `plan:field:condition`
-64, `plan:field:ui` 38, `plan:field:code` 33.
+64 (fused since WP-AH, section 12.7), `plan:field:ui` 38, `plan:field:code` 33.
 
 **WP-X (2026-11-27)**: the three complex scenarios where `rs` is below `rs-fused-off` with the
 fused lane guarded (REST `DELETE /posts/:id`, `PATCH /posts/:id (one field)`, Local `create as

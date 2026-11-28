@@ -88,6 +88,13 @@ if registry::is_active(id) && !guard::lane_should_verify(id) {
   JSON: `encodeSnapshot` (`compile/snapshot.ts`) and `lanes::from_typed` (tagged values for
   `undefined`, non-finite numbers, `-0`, partial / null-prototype objects, headers, opaque values).
   `Value::from_js_val_with` converts core documents with extra opaque values (a lane's raw leaves).
+  `requestSnapshotText(req)` / `argsSnapshotText(args, argKeys)` write that JSON in one pass
+  (equal to `JSON.stringify(encodeSnapshot(...))`, tested in the fn-compile corpus); a fused
+  write's guards and its prepare share the `req` text (`requestTextMemo`) within the synchronous
+  run between them. `evaluateOnLane` makes one crossing (`fnIrLaneEvaluateText`: activity, the
+  lane guard, the evaluation and the result's conversion).
+- `evaluate_unawaited(id, args)`: the call expression's own value (an async function's promise
+  stays a promise), for call sites that do not await (`Boolean(field.admin.condition(...))`).
 - Ticks: `evaluate_ticks(id, args)` also says whether `await fn(...args)` in JS resumes after
   exactly one microtask tick (no `await` evaluated, no promise adopted by an async function); a
   lane that orders work by ticks (the fused afterRead) bails otherwise.
@@ -114,7 +121,10 @@ The real function is the authority. Two places verify:
   key order, `-0`, `NaN`). A mismatch de-optimises the id permanently (`registry::is_active`
   becomes false) and is logged; bails are counted per function with their reason. Without guards,
   `callUserFunction` is `Reflect.apply` (with V8's `x is not a function` message for a
-  non-function) and `js::call` checks one thread-local. Installed by payload's `init` when
+  non-function) and `js::call` checks one thread-local. A function whose compilation failed (final:
+  compiling is memoized) is marked with a Node-API type tag (`fnIrMarkUnguarded`, invisible to
+  JS); `js::call` calls tagged functions without the guard, which would only call them. Field
+  conditions (`admin.condition`) are config functions too (WP-AH). Installed by payload's `init` when
   `PAYLOAD_FN_COMPILE_GUARD=all` (every call) or `=sample` (first 32 calls, then 1 in 256);
   counters to `PAYLOAD_FN_COMPILE_STATS=<dir>`. Payload's `init` installs them lazily
   (`installCompileGuards(config, { isLazy: true })`): each config function compiles on its first

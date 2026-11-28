@@ -520,6 +520,66 @@ profile, below the run-to-run spread here.
     SQLite / PostgreSQL baselines key files by absolute path: in a worktree they need the
     paths rewritten (else every file is "missing"). Packaging and default-path check: OK.
 
+WP-AH (2026-11-28), REST JS-thread time, validate with user hooks, conditions on the fused writes
+(MongoDB, typical / hooks, 1k posts, cores 0-15):
+
+- **Profile** (REST POST x64, inspector at 100 µs, JS-thread µs per request): the fused create's
+  guards and result-read request about 105 (the `req` snapshot of population's access 25-30,
+  population request 26, compiled access through `evaluateOnLane` 20, the config re-checks of the
+  read / write plans' `volatile` lists about 25), the Rust prepare's JS side about 55, the byte
+  response 20. The `volatile` checks stay: a generated checker per plan (monomorphic loads) was
+  measured as slow as the loop (the config objects are dictionary-mode), and caching the
+  population request would skip config reads the plans do not watch.
+- **Landed**:
+  - `requestSnapshotText` / `argsSnapshotText` (compile/snapshot.ts) write the typed snapshot
+    JSON in one pass (tested equal to `JSON.stringify(encodeSnapshot(...))`); a fused create's or
+    by-id write's guards and its prepare share the `req` text (`requestTextMemo`) when nothing ran
+    in between (not after `copyMutable`'s `structuredClone`).
+  - `evaluateOnLane` makes one Node-API call (`fnIrLaneEvaluateText`: activity, lane guard,
+    evaluation, result) instead of four.
+  - Guard mode: a user function the compiler rejected gets a Node-API type tag and the Rust core's
+    `js::call` calls it without the JS guard (which only called it). Hooks-shape `validate`
+    (every field has user hooks): 1.15x faster than the base tree, 1.01x -> 1.10x of TS.
+  - Fused writes evaluate compiled `admin.condition` functions (FUSED_WRITES.md 12.7):
+    `plan:field:condition` (75 in the harness) is gone; those writes now stop at other bails
+    (`fn:warmup` 133, `plan:field:ui` 38, `plan:field:code` 33). Corpus: 14 condition cases equal
+    and one bail (a throwing condition) on creates, 5 equal on updates.
+- **Throughput** (base app and this tree's app alternating, 3 rounds, rs req/s new / base with the
+  95% interval, rs JS-thread ms per request, rs / ts):
+
+| scenario                 | x64 new/base     | JS ms x64     | x64 rs/ts   | x8 new/base      | JS ms x8      |
+| ------------------------ | ---------------- | ------------- | ----------- | ---------------- | ------------- |
+| find limit 10            | 1.02 [0.87-1.20] | 0.076 > 0.074 | 10.7 > 11.4 | 0.99 [0.91-1.08] | 0.072 > 0.075 |
+| findByID                 | 0.87 [0.62-1.21] | 0.020 > 0.023 | 14.2 > 12.5 | 0.99 [0.94-1.05] | 0.024 > 0.025 |
+| REST GET /posts limit 10 | 1.08 [0.71-1.66] | 0.200 > 0.185 | 7.0 > 7.5   | 0.99 [0.89-1.10] | 0.234 > 0.239 |
+| create                   | 0.98 [0.87-1.11] | 0.220 > 0.223 | 11.3 > 10.6 | 1.02 [1.00-1.04] | 0.230 > 0.228 |
+| update scalar field      | 1.00 [0.92-1.08] | 0.179 > 0.183 | 12.4 > 12.6 | 1.03 [0.81-1.31] | 0.159 > 0.157 |
+| REST POST /posts         | 1.12 [0.97-1.28] | 0.482 > 0.432 | 6.8 > 7.6   | 1.08 [0.65-1.81] | 0.608 > 0.556 |
+| REST PATCH /posts/:id    | 1.09 [0.80-1.50] | 0.492 > 0.448 | 7.9 > 8.6   | 1.16 [0.61-2.21] | 0.670 > 0.600 |
+
+REST POST / PATCH use about 10% less JS-thread time; the Local scenarios are unchanged (findByID
+x64's interval is one slow round).
+
+- Single-request REST latency (rs, base / this tree alternating, 2 rounds, 31 scenarios): geomean
+  new / base 1.065, rs / ts 1.44 -> 1.53. Of the 6 scenarios under 0.95 a 3-round rerun had
+  `GET /posts limit 100` at 0.92 again (0.93 before; not explained: its byte lane builds no `req`
+  snapshot) and the others at 0.93-1.32.
+- **Not done**: REST stays JS-thread bound (0.19-0.45 ms per request on these cores). Left: the
+  `req` snapshot (a compiled function reads `req.user`, but the snapshot carries every captured
+  key: reading only what the functions read needs `req` paths from the compiler), the plans'
+  `volatile` re-checks, the population request, undici's `Request` / `Response`. `ui` and `code`
+  fields on the fused writes.
+- **Verification** (final tree, cores 0-15):
+  - MongoDB `--engine default` = baseline (3330 / 164 / 422; cli path, emulators, hmr), 8,726
+    fused read hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 3330 / 164 / 422, 0 lane differences, 0
+    fused-write differences (4,358 creates, 541 updateByID, 236 REST creates through the byte lane).
+  - Shadow 8/8 files, 22,511 calls, 0 divergences. Parity 503/503 in 2 of 2 runs.
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 18/18, 40/40, 9/9.
+  - Corpus 39/39; lane suites 102/102 with and without `--fuse shadow --fuse-writes shadow`.
+  - SQLite `--fuse shadow`: 134/135 identical, 0 lane differences (create-payload-app: failed ->
+    passed, as before). PostgreSQL 131/135 (= baseline). Packaging and default-path check: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
