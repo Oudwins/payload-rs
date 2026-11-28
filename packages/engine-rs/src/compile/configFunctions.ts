@@ -1,12 +1,14 @@
 /**
  * The user functions of a sanitized config that the compiler targets, with where they sit: access
- * functions (collection, global, field), collection / global / field hooks and field validators.
+ * functions (collection, global, field), collection / global / field hooks, field validators and
+ * field conditions (`admin.condition`, which beforeChange calls).
  */
 
 import type { AnyFunction } from './snapshot.js'
 export type FunctionKind =
   | 'access'
   | 'collectionHook'
+  | 'condition'
   | 'fieldAccess'
   | 'fieldHook'
   | 'globalHook'
@@ -87,12 +89,14 @@ const fields = (
     accessFunctions(out, field.access, 'fieldAccess', fieldLabel)
     hookLists(out, field.hooks, 'fieldHook', fieldLabel)
     pushIfFunction(out, field, 'validate', 'validate', `${fieldLabel}.validate`)
+    pushIfFunction(out, field.admin, 'condition', 'condition', `${fieldLabel}.admin.condition`)
     fields(out, field.fields, fieldLabel, seen)
     if (Array.isArray(field.tabs)) {
       field.tabs.forEach((tab: AnyRecord, t: number) => {
         const tabLabel = `${fieldLabel}.${typeof tab.name === 'string' ? tab.name : `tab#${t}`}`
         accessFunctions(out, tab.access, 'fieldAccess', tabLabel)
         hookLists(out, tab.hooks, 'fieldHook', tabLabel)
+        pushIfFunction(out, tab.admin, 'condition', 'condition', `${tabLabel}.admin.condition`)
         fields(out, tab.fields, tabLabel, seen)
       })
     }

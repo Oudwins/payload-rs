@@ -1111,7 +1111,75 @@ const fieldHookUpdates = (): Case[] =>
     { name: 'empty data', data: {}, seed: { data: { title: 't', count: 2 } } },
   ].map((c) => ({ ...c, collection: 'fieldHooks' }))
 
+const conditionCreates = (): Case[] =>
+  [
+    { name: 'nothing conditional', data: { onCreate: 'c', asyncHidden: 20 } },
+    { name: 'detailed without detail', data: { kind: 'detailed', onCreate: 'c' } },
+    { name: 'detailed with detail', data: { kind: 'detailed', detail: 'd', onCreate: 'c' } },
+    { name: 'extra shown, no note', data: { showExtra: true, onCreate: 'c' } },
+    { name: 'extra hidden, invalid', data: { extra: { short: 'long' }, onCreate: 'c' } },
+    {
+      name: 'extra shown, invalid',
+      data: { extra: { note: 'n', short: 'long' }, onCreate: 'c', showExtra: true },
+    },
+    { name: 'missing onCreate', data: {} },
+    { name: 'signed in without signedIn', data: { onCreate: 'c' }, user: true },
+    { name: 'signed in with signedIn', data: { onCreate: 'c', signedIn: 's' }, user: true },
+    { name: 'async condition validates', data: { onCreate: 'c', asyncHidden: 1 } },
+    { name: 'row shown, short', data: { onCreate: 'c', inRow: 'x' } },
+    { name: 'row hidden, short', data: { kind: 'rowless', onCreate: 'c', inRow: 'x' } },
+    {
+      name: 'rows',
+      data: { onCreate: 'c', rows: [{ enabled: true }, { enabled: false }, { label: 'l' }] },
+    },
+    {
+      name: 'blocks',
+      data: {
+        onCreate: 'c',
+        layout: [{ blockType: 'a' }, { blockType: 'a', show: true }, { blockType: 'a', text: 't' }],
+      },
+    },
+    { name: 'throwing condition (bails)', data: { kind: 'throw', onCreate: 'c' } },
+  ].map((c) => ({ ...c, collection: 'conditions' }))
+
+const conditionUpdates = (): Case[] =>
+  [
+    { name: 'onCreate not required', data: { kind: 'k' }, seed: { data: { onCreate: 'c' } } },
+    {
+      name: 'detailed now, stored detail',
+      data: { kind: 'detailed' },
+      seed: { data: { onCreate: 'c', detail: 'd' } },
+    },
+    {
+      name: 'detailed now, no detail',
+      data: { kind: 'detailed' },
+      seed: { data: { onCreate: 'c' } },
+    },
+    {
+      name: 'extra shown by the update',
+      data: { showExtra: true },
+      seed: { data: { onCreate: 'c', extra: { short: 'abc' } } },
+    },
+    {
+      name: 'rows enabled by the update',
+      data: { rows: [{ enabled: true }] },
+      seed: { data: { onCreate: 'c' } },
+    },
+  ].map((c) => ({ ...c, collection: 'conditions' }))
+
 test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
+  test('compiled conditions: creates', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'conditions create', conditionCreates(), f)
+    finish('conditions create')
+  })
+
+  test('compiled conditions: updates', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'conditions update', conditionUpdates(), f)
+    finish('conditions update')
+  })
+
   test('compiled field hooks: creates', async ({ payload }) => {
     const f = await fixtures(payload)
     await runAll(payload, 'field hooks create', fieldHookCreates(), f)

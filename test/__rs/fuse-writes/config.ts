@@ -695,6 +695,98 @@ export default buildConfigWithDefaults({
         ],
       },
       {
+        // compiled `admin.condition` functions: a falsy result skips the field's validation and
+        // its subfields' (beforeChange's `passesCondition`)
+        slug: 'conditions',
+        fields: [
+          { name: 'kind', type: 'text' },
+          {
+            name: 'detail',
+            type: 'text',
+            required: true,
+            admin: { condition: (data: any) => data.kind === 'detailed' },
+          },
+          {
+            name: 'extra',
+            type: 'group',
+            admin: { condition: (_: any, siblingData: any) => Boolean(siblingData.showExtra) },
+            fields: [
+              { name: 'note', type: 'text', required: true },
+              { name: 'short', type: 'text', maxLength: 3 },
+            ],
+          },
+          { name: 'showExtra', type: 'checkbox' },
+          {
+            name: 'rows',
+            type: 'array',
+            fields: [
+              { name: 'enabled', type: 'checkbox' },
+              {
+                name: 'label',
+                type: 'text',
+                required: true,
+                admin: {
+                  condition: (_: any, siblingData: any, { path }: any) =>
+                    path.length > 2 && siblingData.enabled === true,
+                },
+              },
+            ],
+          },
+          {
+            name: 'onCreate',
+            type: 'text',
+            required: true,
+            admin: { condition: (_: any, __: any, { operation }: any) => operation === 'create' },
+          },
+          {
+            name: 'signedIn',
+            type: 'text',
+            required: true,
+            admin: { condition: (_: any, __: any, { user }: any) => Boolean(user) },
+          },
+          {
+            // an async condition's promise is truthy: validation always runs
+            name: 'asyncHidden',
+            type: 'number',
+            min: 10,
+            admin: { condition: async () => false },
+          },
+          {
+            type: 'row',
+            admin: { condition: (data: any) => data.kind !== 'rowless' },
+            fields: [{ name: 'inRow', type: 'text', minLength: 2 }],
+          },
+          {
+            name: 'layout',
+            type: 'blocks',
+            blocks: [
+              {
+                slug: 'a',
+                fields: [
+                  {
+                    name: 'text',
+                    type: 'text',
+                    required: true,
+                    admin: {
+                      condition: (_: any, __: any, { blockData }: any) =>
+                        blockData?.blockType === 'a' && blockData.show === true,
+                    },
+                  },
+                  { name: 'show', type: 'checkbox' },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'throwing',
+            type: 'text',
+            admin: {
+              condition: (data: any) => (data.kind === 'throw' ? data.missing.deep : true),
+            },
+          },
+        ],
+      },
+      {
         // unnamed groups (test/versions' `Drafts` has one) and radio fields
         slug: 'grouped',
         fields: [

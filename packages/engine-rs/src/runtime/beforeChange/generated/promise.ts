@@ -146,15 +146,27 @@ export const promise = async ({
   const schemaPathSegments = schemaPath ? schemaPath.split('.') : []
   const indexPathSegments = indexPath ? indexPath.split('-').filter(Boolean)?.map(Number) : []
 
-  const passesCondition = field.admin?.condition
+  // `field.admin.condition(...)` through `callUserFunction`: the call-site guard of compiled user
+  // functions sees the call
+  const admin = field.admin
+  const passesCondition = admin?.condition
     ? (foreignCodeRan(),
       Boolean(
-        field.admin.condition(data, siblingData, {
-          blockData: blockData!,
-          operation,
-          path: pathSegments,
-          user: req.user,
-        }),
+        callUserFunction(
+          admin.condition,
+          admin,
+          [
+            data,
+            siblingData,
+            {
+              blockData: blockData!,
+              operation,
+              path: pathSegments,
+              user: req.user,
+            },
+          ],
+          'field.admin.condition',
+        ),
       ))
     : true
   const isOutsideSubmittedFieldScope =

@@ -121,6 +121,20 @@ fn promise<'r, 'e: 'r>(s: S<'r, 'e>, field: &'r Field, level: Level) -> Task<'r,
     let path = if field.affects_data() { join_path(&level.parent_path, name) } else { level.parent_path.clone() };
     let localized_here = run.plan.localized_here(field, level.parent_is_localized);
     let mut skip_validation = level.skip_validation;
+    // `skipValidationFromHere = skipValidation || ... || !passesCondition`
+    if let Some(condition) = &field.condition {
+      let call = user_fn::FieldCall {
+        block_data: Some(&level.block_data),
+        name,
+        path: &path,
+        sibling_data: &level.data,
+        sibling_doc: &level.doc,
+      };
+      match user_fn::condition(run, condition, &level_root(&s), &call) {
+        Ok(passes) => skip_validation = skip_validation || !passes,
+        Err(bail) => return run.fail(bail),
+      }
+    }
     if field.affects_data() {
       if let Some(localization) = &run.plan.localization {
         let operation_locale = run.locale.as_deref().unwrap_or(&localization.default_locale);

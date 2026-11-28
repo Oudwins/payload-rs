@@ -261,6 +261,9 @@ pub struct Field {
   /// A relationship's `filterOptions` is a function (`validateFilterOptions` calls it for a
   /// truthy value: the prepare bails there).
   pub filter_options_fn: bool,
+  /// `field.admin.condition`, compiled: `keys` are the keys it reads of its third argument
+  /// (`{ blockData, operation, path, user }`).
+  pub condition: Option<UserFn>,
 }
 
 impl Field {
@@ -621,6 +624,7 @@ fn decode_field(json: &Json) -> Result<Field, String> {
   };
   Ok(Field {
     access: json.get("access").and_then(Json::as_u64).map(|i| i as usize),
+    condition: json.get("cond").map(UserFn::decode).transpose()?,
     before_change: decode_hooks(hooks.and_then(|h| h.get("beforeChange")))?,
     before_validate: decode_hooks(hooks.and_then(|h| h.get("beforeValidate")))?,
     default,

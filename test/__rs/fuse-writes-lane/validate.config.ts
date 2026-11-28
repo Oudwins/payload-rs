@@ -91,6 +91,25 @@ export default buildConfigWithDefaults({
         ],
       },
       {
+        // compiled `admin.condition`: a falsy result skips the field's validation
+        slug: 'conditional',
+        fields: [
+          { name: 'kind', type: 'text' },
+          {
+            name: 'detail',
+            type: 'text',
+            required: true,
+            admin: { condition: (data: any) => data.kind === 'detailed' },
+          },
+          {
+            name: 'signed',
+            type: 'text',
+            required: true,
+            admin: { condition: (_: unknown, __: unknown, { user }: any) => Boolean(user) },
+          },
+        ],
+      },
+      {
         slug: 'optedOut',
         fields: [
           {

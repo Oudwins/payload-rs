@@ -129,6 +129,71 @@ test.suite('fuse-writes compiled validators', { config: './validate.config.ts' }
     expect(updated).toMatchObject({ slug: 'given', title: 'y' })
   })
 
+  test('should skip the validation of fields whose condition fails', async ({ payload }) => {
+    const user = await payload.create({
+      collection: 'users',
+      data: { email: 'conditional@fuse.test', password: 'secret' },
+      overrideAccess: true,
+    })
+    const hitsBefore = fuseWriteStats()?.hits.create ?? 0
+
+    for (let i = 0; i < warmCalls; i++) {
+      const doc = await payload.create({
+        collection: 'conditional',
+        data: i % 2 ? { kind: 'detailed', detail: `d${i}` } : { kind: `plain ${i}` },
+        overrideAccess: true,
+        ...(i % 4 === 3 ? { data: { kind: 'plain', signed: 's' }, user } : {}),
+      })
+
+      expect(doc.kind).toBeDefined()
+    }
+
+    await expect(
+      payload.create({
+        collection: 'conditional',
+        data: { kind: 'detailed' },
+        overrideAccess: true,
+      }),
+    ).rejects.toThrow('The following field is invalid: Detail')
+    await expect(
+      payload.create({
+        collection: 'conditional',
+        data: { kind: 'plain' },
+        overrideAccess: true,
+        user,
+      }),
+    ).rejects.toThrow('The following field is invalid: Signed')
+
+    const doc = await payload.create({
+      collection: 'conditional',
+      data: { kind: 'plain' },
+      overrideAccess: true,
+    })
+
+    await expect(
+      payload.update({
+        id: doc.id,
+        collection: 'conditional',
+        data: { kind: 'detailed' },
+        overrideAccess: true,
+      }),
+    ).rejects.toThrow('The following field is invalid: Detail')
+
+    const updated = await payload.update({
+      id: doc.id,
+      collection: 'conditional',
+      data: { detail: 'now', kind: 'detailed' },
+      overrideAccess: true,
+    })
+
+    expect(updated).toMatchObject({ detail: 'now', kind: 'detailed' })
+
+    if (process.env.PAYLOAD_RS_FUSE_WRITES !== 'off' && process.env.PAYLOAD_ENGINE !== 'ts') {
+      expect(fuseWriteStats()?.ineligible['field:condition']).toBeUndefined()
+      expect(fuseWriteStats()?.hits.create ?? 0).toBeGreaterThan(hitsBefore)
+    }
+  })
+
   test('should keep an opted-out validator on the exact lane', async ({ payload }) => {
     const before = fuseWriteStats()?.ineligible['field:validate'] ?? 0
 

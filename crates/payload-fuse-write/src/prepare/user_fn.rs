@@ -178,6 +178,47 @@ pub fn validate(run: &Run<'_>, user: &UserFn, value: &V, call: &FieldCall<'_>) -
   })
 }
 
+/// `Boolean(field.admin.condition(data, siblingData, { blockData, operation, path, user: req.user
+/// }))` (fields/hooks/beforeChange/promise.ts, `passesCondition`): `data` the traversal's top-level
+/// data, the call's value as it is (not awaited: a promise passes). The options object holds only
+/// the keys the function reads (`user.keys`; reading another one bails).
+pub fn condition(run: &Run<'_>, user: &UserFn, data: &V, call: &FieldCall<'_>) -> Result<bool, Bail> {
+  run.user_fn_lane_call(user.id)?;
+  let mut heap = HeapArgs { heap: run.heap.borrow(), memo: HashMap::new(), values: Vec::new() };
+  let data_slot = heap.slot(data);
+  let sibling_slot = heap.slot(call.sibling_data);
+  let mut slots = Vec::new();
+  for key in user.keys.iter().flatten() {
+    let slot = match &**key {
+      "blockData" => heap.slot(block_data(call)?),
+      "operation" => Slot::Own(FnValue::str(run.operation.name())),
+      "path" => Slot::Own(path_segments(call.path)),
+      "user" => Slot::Own(request_user(run)?),
+      _ => return Err(Bail::new("fn:key")),
+    };
+    slots.push((key.clone(), slot));
+  }
+  let (converted, options) = heap.finish(slots)?;
+  let (Slot::Heap(data_index), Slot::Heap(sibling_index)) = (data_slot, sibling_slot) else {
+    return Err(Bail::new("fn:args"));
+  };
+  let args = [
+    converted[data_index].clone(),
+    converted[sibling_index].clone(),
+    if user.keys.is_some() { options } else { FnValue::Undefined },
+  ];
+  let result = payload_fn_ir::evaluate_unawaited(user.id, &args).map_err(|bail| Bail::new(format!("fn:{}", bail.reason())))?;
+  result.truthy().map_err(|bail| Bail::new(format!("fn:{}", bail.reason())))
+}
+
+/// `req.user` of the call's request snapshot.
+fn request_user(run: &Run<'_>) -> Result<FnValue, Bail> {
+  match &run.req {
+    Some(FnValue::Object(req)) => req.get("user").cloned().ok_or_else(|| Bail::new("fn:req:user")),
+    _ => Err(Bail::new("fn:req")),
+  }
+}
+
 /// A field `beforeValidate` / `beforeChange` hook: `hook({ blockData, collection, data, field,
 /// global: null, operation, originalDoc, overrideAccess, path, previousSiblingDoc, previousValue,
 /// req, siblingData, siblingDocWithLocales (beforeChange), skipCompilation, value, ... })`

@@ -41,19 +41,19 @@ const patches = {
   'promise.ts': [
     // user code before the merges: the condition, the field hooks
     [
-      `  const passesCondition = field.admin?.condition
+      `  const passesCondition = admin?.condition
     ? Boolean(`,
-      `  const passesCondition = field.admin?.condition
+      `  const passesCondition = admin?.condition
     ? (foreignCodeRan(),
       Boolean(`,
     ],
     [
-      `          user: req.user,
-        }),
+      `          'field.admin.condition',
+        ),
       )
     : true`,
-      `          user: req.user,
-        }),
+      `          'field.admin.condition',
+        ),
       ))
     : true`,
     ],

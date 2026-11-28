@@ -49,6 +49,10 @@ impl Interp {
     })
   }
 
+  pub(crate) fn call_unawaited(&mut self, installed: &'static registry::Installed, args: &[Value]) -> R<Value> {
+    self.call_installed(installed, args)
+  }
+
   fn call_fn(&mut self, id: FnId, args: &[Value]) -> R<Value> {
     if self.frames.len() >= MAX_DEPTH {
       return Err(Bail::Limit);

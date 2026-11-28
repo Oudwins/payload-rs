@@ -327,8 +327,10 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
   if (field.virtual) {
     return ineligible('field:virtual')
   }
-  if (field.admin?.condition) {
-    return ineligible('field:condition')
+  const admin = watch(builder, field, 'admin')
+  const condition = admin ? watch(builder, admin, 'condition') : undefined
+  if (condition) {
+    out.cond = conditionPlan(builder, condition)
   }
   const label = labelPlan(field.label)
   if (label !== undefined) {
@@ -556,6 +558,39 @@ const hookArgKeys = new Set([
   'skipCompilation',
   'value',
 ])
+
+/** The keys of `field.admin.condition`'s third argument (fields/hooks/beforeChange/promise.ts). */
+const conditionOptionKeys = ['blockData', 'operation', 'path', 'user']
+
+/**
+ * `field.admin.condition(data, siblingData, { blockData, operation, path, user: req.user })`,
+ * compiled (beforeChange's `passesCondition`: a falsy result skips the field's validation and its
+ * subfields'): its `FnId` and the keys it reads of the options object, all of them when it may
+ * read any; reading `user` puts `req` into the prepare request.
+ */
+const conditionPlan = (builder: Builder, fn: Any) => {
+  if (typeof fn !== 'function') {
+    return ineligible('field:condition')
+  }
+  const compiled = compileFunction(fn)
+  if (!compiled.ok) {
+    return ineligible('field:condition:compile')
+  }
+  if (!builder.isInRows) {
+    builder.warmup.hooks.push(compiled.id)
+  }
+  if (compiled.argKeys.length <= 2) {
+    return { fn: compiled.id }
+  }
+  const keys = compiled.argKeys[2] ?? conditionOptionKeys
+  if (keys.some((key) => !conditionOptionKeys.includes(key))) {
+    return ineligible('field:condition:key')
+  }
+  if (keys.includes('user')) {
+    builder.readsReq = true
+  }
+  return { fn: compiled.id, keys }
+}
 
 /** `plan()` with the builder planning the fields of array / block rows. */
 const inRows = <T>(builder: Builder, plan: () => T) => {

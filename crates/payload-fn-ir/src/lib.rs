@@ -89,6 +89,17 @@ pub fn evaluate(id: FnId, args: &[Value]) -> Result<Value, Bail> {
 /// already settled when awaited. Lanes that order work by ticks (the fused `afterRead`) bail on
 /// `false`.
 pub fn evaluate_ticks(id: FnId, args: &[Value]) -> Result<(Value, bool), Bail> {
+  run_top(id, args, true)
+}
+
+/// The value of the call expression `fn(...args)` itself, not awaited: an async function's (or a
+/// returned) promise stays a [`Value::Promise`]. For call sites that use the result as it is
+/// (`Boolean(field.admin.condition(...))`).
+pub fn evaluate_unawaited(id: FnId, args: &[Value]) -> Result<Value, Bail> {
+  run_top(id, args, false).map(|(value, _)| value)
+}
+
+fn run_top(id: FnId, args: &[Value], is_awaited: bool) -> Result<(Value, bool), Bail> {
   let installed = registry::installed(id).ok_or(Bail::NotCompiled)?;
   // One interpreter per thread, reused (its frame and slot stacks keep their capacity).
   // Evaluation never re-enters itself (no JS runs), so the borrow cannot conflict.
@@ -102,7 +113,7 @@ pub fn evaluate_ticks(id: FnId, args: &[Value]) -> Result<(Value, bool), Bail> {
         &mut fresh
       }
     };
-    let result = interp.call_top(installed, args);
+    let result = if is_awaited { interp.call_top(installed, args) } else { interp.call_unawaited(installed, args) };
     let one_tick = interp.extra_ticks == 0;
     interp.reset();
     match result {
