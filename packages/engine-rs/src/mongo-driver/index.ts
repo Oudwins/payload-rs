@@ -20,6 +20,7 @@ import {
   rustTransactionStats,
 } from './rustTxn.js'
 import { verifyMode, verifyStats } from './verify.js'
+import { createVersionsIndexes, isVersionsIndexOn } from './versionsIndex.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- adapter objects are untyped here */
 type Any = any
@@ -198,7 +199,10 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const eager = eagerReason(this, resolveDbMongodbMongoose())
     if (eager) {
       connects[`eager: ${eager}`] = (connects[`eager: ${eager}`] ?? 0) + 1
-      await Promise.all([upstreamConnect.apply(this, args), createLane(this)])
+      const [, eagerLane] = await Promise.all([upstreamConnect.apply(this, args), createLane(this)])
+      if (isVersionsIndexOn && eagerLane) {
+        await createVersionsIndexes({ adapter: this, lane: eagerLane })
+      }
       return
     }
     const lane = await createLane(this)
@@ -208,6 +212,9 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     }
     connects.lazy = (connects.lazy ?? 0) + 1
     await connectLazily({ adapter: this, hotReload, lane })
+    if (isVersionsIndexOn) {
+      await createVersionsIndexes({ adapter: this, lane })
+    }
   }
   const upstreamDestroy = adapter.destroy
   adapter.destroy = async function destroy(this: Any, ...args: unknown[]) {
