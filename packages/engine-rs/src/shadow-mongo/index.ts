@@ -145,7 +145,7 @@ export const NORMALISATIONS = {
   databaseName:
     "In candidate strings (results, errors, database dumps) the candidate's database name is replaced by the reference's (MongoDB error messages name the namespace `<db>.<collection>`).",
   databaseState:
-    'Databases are compared as every non-system collection (sorted by name) with its type, options, indexes (listIndexes without `ns`, sorted by name) and documents (find sorted by _id), read through the native driver of each adapter connection, after awaiting every model init (background index builds). No document reordering beyond the _id sort is applied. Index `partialFilterExpression.globalType` is replaced by a placeholder: the globals discriminators race to create same-named indexes and the winner varies between runs.',
+    'Databases are compared as every non-system collection (sorted by name) with its type, options, indexes (listIndexes without `ns`, sorted by name) and documents (find sorted by _id), read through the native driver of each adapter connection, after awaiting every model init (background index builds). No document reordering beyond the _id sort is applied. Index `partialFilterExpression.globalType` is replaced by a placeholder: the globals discriminators race to create same-named indexes and the winner varies between runs. Payload-created auxiliary indexes (`payload_aux_*`, owner decision D12, the versions index of the Rust engine) are left out: the TS reference has none.',
   errors:
     "Thrown values: primitives as they are; errors by constructor / name / message / data / status plus prototype id, own enumerable properties and `cause` (stack ignored: it names the shadow harness frames, which differ between the halves). A MongoDB driver error's `$clusterTime` / `operationTime`, own and under `errorResponse` (the server's logical clock at that operation, never equal for two operations; MongoServerError copies the response fields onto itself) are left out (TS vs TS 2026-11-16: test/versions `should keep latest true with parallel writes`, write conflicts one increment apart).",
   events:
@@ -364,6 +364,7 @@ export const dumpMongooseDatabase = async ({
       info.type === 'view'
         ? []
         : ((await collection.indexes()) as Record<string, unknown>[])
+            .filter(({ name }) => !String(name).startsWith('payload_aux_'))
             .map(({ ns: _ns, ...index }) => withoutRacedGlobalType(index))
             .sort(byName)
     collections[info.name] = {

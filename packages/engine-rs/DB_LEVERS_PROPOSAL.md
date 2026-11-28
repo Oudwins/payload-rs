@@ -1,14 +1,18 @@
 # Proposal: two database-side levers for MongoDB writes (WP-AG)
 
-Status: **prototyped behind off-by-default switches, measured, not proposed for default.** Both
-switches are internal measurement switches. With them unset nothing changes (bars at the end).
-Lever 2 adds storage, so it needs the owner's approval under the storage rule (RUST_PERF_PLAN.md
-§0). Lever 1 changes what concurrent writers can observe and needs a decision like D1.
+Status: **both approved (owner decisions D11 and D12, RUST_PERF_PLAN.md §0) and on by default
+since WP-AI (2026-11-28).** The switches below now turn them off. Lever 1's post-commit gap is
+closed: a result read that bails after the commit runs upstream's result path on the committed
+documents (FUSED_WRITES.md section 13, "The result read beside the commit"). Lever 2's index is
+built in the background at connect; a failure is logged at debug level. The rest of this
+document is WP-AG's prototype and measurement, as written then (switches `=on`, off by default).
 
-| lever                                                                         | switch                                   | perf engine variant |
-| ----------------------------------------------------------------------------- | ---------------------------------------- | ------------------- |
-| 1. result read (population) outside the transaction, beside the commit        | `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=on` | `rs-overlap-read`   |
-| 2. `{ parent: 1, updatedAt: -1, createdAt: -1 }` on every versions collection | `PAYLOAD_RS_MONGO_VERSIONS_INDEX=on`     | `rs-versions-index` |
+| lever                                                                         | switch (off)                              | perf engine variant     |
+| ----------------------------------------------------------------------------- | ----------------------------------------- | ----------------------- |
+| 1. result read (population) outside the transaction, beside the commit        | `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off` | `rs-overlap-read-off`   |
+| 2. `{ parent: 1, updatedAt: -1, createdAt: -1 }` on every versions collection | `PAYLOAD_RS_MONGO_VERSIONS_INDEX=off`     | `rs-versions-index-off` |
+
+Both off: `rs-levers-off`.
 
 ## Bottom line
 
