@@ -22,6 +22,12 @@ Scope: ideation only, nothing in the repo was changed. Numbers marked "measured 
 - **2026-11-25:**
   - **Parity bulk updates:** `test/__rs/mongo-harness/parity.int.spec.ts` requires, for the bulk-update steps whose documents upstream processes concurrently (`update > updateMany where`, `live > update many over several docs` / `drafts (versions)`), exactly the golden's trace entries in any order. The tracer sorts overlapping calls by content, so the goldens hold no per-document order to check. Every entry (arguments, fingerprints, events) must match; the goldens stay TS-recorded.
   - **D10, auxiliary MongoDB indexes: not built.** `packages/engine-rs/AUX_INDEXES_PROPOSAL.md` has the measurement: within noise at 1k documents, 2.3-5.1x on matched queries at 10k, two query shapes slower, and the same gain would apply to the TS engine.
+- **2026-11-28, database-side levers (`packages/engine-rs/DB_LEVERS_PROPOSAL.md`):**
+  - **D11: approved, a fused write's result read beside the commit.** Population finds run outside the write's transaction, concurrently with the commit.
+    - Accepted change: under concurrent writes, populated related documents come from the latest committed state rather than the write's snapshot.
+    - Must hold: a failed commit returns upstream's error, and a result read that bails after the commit still returns upstream's result, via `afterRead` on the committed document.
+    - Must hold: every upstream test still passes.
+  - **D12: approved, a Payload-created index `{parent: 1, updatedAt: -1, createdAt: -1}` on every versions collection,** created by the Rust engine's connect. About 2% storage. It shows in `listIndexes`, and mongoose `syncIndexes()` would drop it.
 - **2026-11-28:**
   - **Startup time is the least important performance measure.** A startup cost is acceptable when it buys significantly more performance elsewhere.
   - **Model building:** upstream's db-mongodb init builds the mongoose models by default, and the Rust model-building port is opt-in (`PAYLOAD_RS_MONGO_LIVE_INIT=rust`). Our own `test/__rs/mongo-adapter/live.int.spec.ts` asserts that wiring.
