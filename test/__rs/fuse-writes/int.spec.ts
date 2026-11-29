@@ -1228,6 +1228,171 @@ const conditionUpdates = (): Case[] =>
     },
   ].map((c) => ({ ...c, collection: 'conditions' }))
 
+let duplicates = 0
+
+/** A `duplicates` document whose unique values are this seed's own. */
+const duplicatesDoc = (f: Fixtures) => {
+  const n = ++duplicates
+  return {
+    title: `Dup ${n}`,
+    code: `code-${n}`,
+    note: `note ${n}`,
+    email: `dup${n}@example.com`,
+    rank: n,
+    ...(n === 1 ? { ref: f.author, stage: 'a' } : {}),
+    secret: 's',
+    rows: [{ label: 'r1', children: [{ name: 'c1' }, { name: 'c2' }] }, { label: 'r2' }],
+    layout: [{ blockType: 'item', heading: 'h', parts: [{ part: 'p' }] }],
+    meta: { key: `key-${n}`, hidden: 'x' },
+    extra: { handle: `handle-${n}` },
+    flat: `flat-${n}`,
+    inRow: `row-${n}`,
+  }
+}
+
+/** Duplicates (`createOperation({ duplicateFromID })`) of seeded documents. */
+const duplicateCases = (f: Fixtures): Case[] => [
+  { name: 'typical', collection: 'typical', data: {}, seed: { data: typicalDoc(f) } },
+  {
+    name: 'typical with data',
+    collection: 'typical',
+    data: { title: 'other', views: 1 },
+    seed: { data: typicalDoc(f) },
+  },
+  {
+    name: 'typical with new rows',
+    collection: 'typical',
+    data: { tags: [{ tag: 'new' }, { tag: 'newer' }] },
+    seed: { data: typicalDoc(f) },
+  },
+  {
+    name: 'typical with data slug',
+    collection: 'typical',
+    data: { slug: `given-${++slugs}` },
+    seed: { data: typicalDoc(f) },
+  },
+  {
+    name: 'typical as user',
+    collection: 'typical',
+    data: {},
+    seed: { data: typicalDoc(f) },
+    user: true,
+  },
+  { name: 'typical title only', collection: 'typical', data: {}, seed: { data: { title: 't' } } },
+  {
+    name: 'typical blank slug',
+    collection: 'typical',
+    data: { slug: `blank-${++slugs}` },
+    seed: { raw: { title: 't', slug: '   ', tags: [] } },
+  },
+  {
+    name: 'raw: rows without ids, no timestamps',
+    collection: 'typical',
+    data: {},
+    seed: { raw: { title: 'raw', slug: `raw-${++slugs}`, tags: [{ tag: 'a' }, { tag: 'b' }] } },
+  },
+  {
+    name: 'raw: null row (bails)',
+    collection: 'typical',
+    data: {},
+    seed: { raw: { title: 'raw', slug: `raw-${++slugs}`, tags: [null, { tag: 'b' }] } },
+  },
+  {
+    name: 'raw: invalid stored select',
+    collection: 'typical',
+    data: {},
+    seed: { raw: { title: 'raw', slug: `raw-${++slugs}`, stage: 'nope' } },
+  },
+  {
+    name: 'raw: missing required title',
+    collection: 'typical',
+    data: {},
+    seed: { raw: { slug: `raw-${++slugs}` } },
+  },
+  // the copies of unique values `beforeDuplicate` keeps (email, number, select, relationship) are
+  // replaced by `data` (the unique index would reject them)
+  {
+    name: 'every unique kind',
+    collection: 'duplicates',
+    data: { email: 'copy1@example.com', rank: 101, ref: f.author2, stage: 'b' },
+    seed: { data: duplicatesDoc(f) },
+  },
+  {
+    name: 'every unique kind with data',
+    collection: 'duplicates',
+    data: { code: 'given', email: 'copy2@example.com', rank: 102, secret: 'given' },
+    seed: { data: duplicatesDoc(f) },
+  },
+  {
+    name: 'unique values missing',
+    collection: 'duplicates',
+    data: {},
+    seed: { data: { title: 'only' } },
+  },
+  {
+    name: 'raw: unknown block, block without type',
+    collection: 'duplicates',
+    data: {},
+    seed: {
+      raw: {
+        title: 'raw',
+        layout: [{ blockType: 'gone', a: 1 }, { heading: 'h' }, { blockType: 'item', parts: [] }],
+      },
+    },
+  },
+  {
+    name: 'blocks',
+    collection: 'pages',
+    data: {},
+    seed: {
+      data: {
+        layout: [hero('h'), { blockType: 'gallery', items: [{ caption: 'c' }], author: f.author }],
+      },
+    },
+  },
+  {
+    name: 'blocks over the limit',
+    collection: 'pages',
+    data: { layout: [hero('1'), hero('2'), hero('3'), hero('4'), hero('5')] },
+    seed: { data: { layout: [hero('h')] } },
+  },
+  {
+    name: 'kinds',
+    collection: 'kinds',
+    data: {},
+    seed: { data: { rows: [{ label: 'r1', children: [{ name: 'c' }] }], group: { a: 'x' } } },
+  },
+  { name: 'rich text', collection: 'rich', data: {}, seed: { data: { required: richText('r') } } },
+  {
+    name: 'drafts: published',
+    collection: 'drafts',
+    data: {},
+    seed: { data: { _status: 'published', items: [{ label: 'x' }], title: 'p' } },
+  },
+  {
+    name: 'drafts: from the latest draft',
+    collection: 'drafts',
+    data: {},
+    seed: {
+      data: { _status: 'published', items: [{ label: 'x' }], title: 'p' },
+      updates: [{ data: { items: [{ label: 'y' }, { label: 'z' }], title: 'd' }, draft: true }],
+    },
+  },
+  {
+    name: 'drafts: as a draft',
+    collection: 'drafts',
+    data: {},
+    draft: true,
+    seed: { data: { _status: 'published', title: 'p' } },
+  },
+  {
+    name: 'drafts: draft source, published copy fails validation',
+    collection: 'drafts',
+    data: {},
+    seed: { data: { views: 2 }, draft: true },
+  },
+]
+
 test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
   test('compiled conditions: creates', async ({ payload }) => {
     const f = await fixtures(payload)
@@ -1427,6 +1592,26 @@ test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
     const f = await fixtures(payload)
     await runAll(payload, 'rich update', richUpdates(), f)
     finish('rich update')
+  })
+
+  test('duplicates', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(
+      payload,
+      'duplicate',
+      duplicateCases(f).map((c) => ({ ...c, duplicate: true })),
+      f,
+    )
+    finish('duplicate')
+  })
+
+  test("a slug field's beforeDuplicate keeps duplicates on the exact lane", ({ payload }) => {
+    expect(buildWritePlan({ collection: payload.collections.slugs, payload }).duplicate).toBe(
+      'duplicate:slug',
+    )
+    expect(buildWritePlan({ collection: payload.collections.duplicates, payload }).duplicate).toBe(
+      undefined,
+    )
   })
 
   test('slug fields', async ({ payload }) => {

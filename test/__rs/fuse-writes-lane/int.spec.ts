@@ -1192,6 +1192,139 @@ test.suite('fuse-writes', { config: './config.ts' }, () => {
     }
   })
 
+  test('should duplicate documents like upstream', async ({ payload, restClient }) => {
+    const author = await payload.create({
+      collection: 'authors',
+      data: { name: 'Dup' },
+      overrideAccess: true,
+    })
+    const source = await payload.create({
+      collection: 'typical',
+      data: {
+        author: author.id,
+        seo: { title: 't' },
+        slug: 'dup-source',
+        tags: [{ tag: 'a' }, { tag: 'b' }],
+        title: 'source',
+      } as never,
+      overrideAccess: true,
+    })
+    const hitsBefore = { ...fuseWriteStats()?.hits }
+
+    const copy = await payload.duplicate({
+      id: source.id,
+      collection: 'typical',
+      depth: 1,
+      overrideAccess: true,
+    })
+    const second = await payload.duplicate({
+      id: copy.id,
+      collection: 'typical',
+      data: { title: 'second' } as never,
+      depth: 0,
+      overrideAccess: true,
+    })
+    const rows = await payload.create({
+      collection: 'rows',
+      data: { items: [{ label: 'x' }], meta: { note: 'n' }, title: 'r' },
+      overrideAccess: true,
+    })
+    const rowsCopy = await payload.duplicate({
+      id: rows.id,
+      collection: 'rows',
+      overrideAccess: true,
+    })
+    const missing = await payload
+      .duplicate({ id: '000000000000000000000000', collection: 'typical', overrideAccess: true })
+      .catch((error: Error) => error.message)
+    const taken = await payload
+      .duplicate({
+        id: source.id,
+        collection: 'typical',
+        data: { slug: 'dup-source' } as never,
+        overrideAccess: true,
+      })
+      .catch((error: Error) => error.name)
+    const versions = await payload.findVersions({
+      collection: 'typical',
+      overrideAccess: true,
+      where: { parent: { equals: copy.id } },
+    })
+
+    expect(copy).toMatchObject({ slug: 'dup-source - Copy', title: 'source' })
+    expect(copy.author).toMatchObject({ id: author.id, name: 'Dup' })
+    expect(copy.tags.map((row: { tag: string }) => row.tag)).toEqual(['a', 'b'])
+    expect(copy.tags[0].id).not.toBe(source.tags[0].id)
+    expect(copy.id).not.toBe(source.id)
+    expect(second).toMatchObject({ slug: 'dup-source - Copy - Copy', title: 'second' })
+    expect(rowsCopy).toMatchObject({ items: [{ label: 'x' }], meta: { note: 'n' }, title: 'r' })
+    expect(rowsCopy.items[0].id).not.toBe(rows.items[0].id)
+    expect(missing).toBe('Not Found')
+    expect(taken).toBe('ValidationError')
+    expect(versions.docs).toHaveLength(1)
+    const hits = fuseWriteStats()?.hits
+    if (
+      hits &&
+      process.env.PAYLOAD_RS_FUSE_WRITES !== 'off' &&
+      process.env.PAYLOAD_ENGINE !== 'ts'
+    ) {
+      expect(hits.duplicate).toBeGreaterThanOrEqual((hitsBefore.duplicate ?? 0) + 3)
+    }
+
+    // a where-constraint read access, drafts and REST
+    const create = (views: number) =>
+      payload.create({
+        collection: 'duplicable',
+        data: { code: `c${views}`, items: [{ label: 'i' }], title: 'd', views },
+        overrideAccess: true,
+      })
+    const allowed = await create(1)
+    const denied = await create(-1)
+    await payload.update({
+      id: allowed.id,
+      collection: 'duplicable',
+      data: { items: [{ label: 'draft' }], title: 'latest draft' },
+      draft: true,
+      overrideAccess: true,
+    })
+    // past guard sampling (the first 32 checked calls of each compiled access function run the
+    // exact lane)
+    for (let i = 0; i < 40; i++) {
+      await payload.find({ collection: 'duplicable', overrideAccess: false })
+    }
+    const fromDraft = await payload.duplicate({
+      id: allowed.id,
+      collection: 'duplicable',
+      overrideAccess: false,
+    })
+    const asDraft = await payload.duplicate({
+      id: allowed.id,
+      collection: 'duplicable',
+      data: { code: 'draft copy' },
+      draft: true,
+      overrideAccess: false,
+    })
+    const forbidden = await payload
+      .duplicate({ id: denied.id, collection: 'duplicable', overrideAccess: false })
+      .catch((error: Error) => error.message)
+    const rest = await restClient.POST(`/duplicable/${allowed.id}/duplicate`, {
+      body: JSON.stringify({ code: 'rest copy', title: 'rest' }),
+    })
+    const restJson = await rest.json()
+
+    // the copy keeps the source's status (`data` has none)
+    expect(fromDraft).toMatchObject({
+      _status: 'draft',
+      code: 'c1 - Copy',
+      items: [{ label: 'draft' }],
+      title: 'latest draft',
+    })
+    expect(asDraft).toMatchObject({ _status: 'draft', code: 'draft copy' })
+    expect(forbidden).toBe('You are not allowed to perform this action.')
+    expect(rest.status).toBe(200)
+    expect(restJson.doc).toMatchObject({ _status: 'draft', code: 'rest copy', title: 'rest' })
+  })
+
   test('should have served writes without lane differences', async () => {
     const stats = fuseWriteStats()
 
@@ -1204,6 +1337,7 @@ test.suite('fuse-writes', { config: './config.ts' }, () => {
     expect(stats?.hits.deleteByID).toBeGreaterThan(0)
     expect(stats?.hits.updateMany).toBeGreaterThan(0)
     expect(stats?.hits.deleteMany).toBeGreaterThan(0)
+    expect(stats?.hits.duplicate).toBeGreaterThan(0)
     expect(stats?.diffs).toBe(0)
   })
 })

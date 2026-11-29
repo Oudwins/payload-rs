@@ -14,6 +14,8 @@ export type Case = {
   data: Record<string, unknown>
   /** The operation's `draft` argument. */
   draft?: boolean
+  /** A duplicate of the seeded document (`createOperation({ duplicateFromID })`). */
+  duplicate?: boolean
   locale?: string
   name: string
   /**
@@ -115,6 +117,7 @@ export const runAll = async (payload: Payload, group: string, cases: Case[], f: 
       collection: c.collection,
       data: c.data,
       draft: c.draft,
+      duplicate: c.duplicate,
       id,
       locale: c.locale,
       payload,

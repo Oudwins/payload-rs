@@ -278,6 +278,22 @@ export default buildConfigWithDefaults({
         ],
       },
       {
+        // duplicates: a where-constraint read access (combined into the source read), drafts
+        // (the source's latest version), rows and a unique value
+        slug: 'duplicable',
+        access: {
+          create: () => true,
+          read: () => ({ views: { greater_than_equal: 0 } }),
+        },
+        fields: [
+          { name: 'title', type: 'text' },
+          { name: 'code', type: 'text', unique: true },
+          { name: 'views', type: 'number', defaultValue: 0 },
+          { name: 'items', type: 'array', fields: [{ name: 'label', type: 'text' }] },
+        ],
+        versions: { drafts: true },
+      },
+      {
         // update / delete access returning a where constraint (the perf suite's complex posts):
         // combined into the stored-document read and the bulk writes' find
         slug: 'constrained',

@@ -447,6 +447,82 @@ const pairs = (): Case[] =>
     { name: 'create publish with a unique compound index', data: { a: 'x', b: 'y' }, locale: 'en' },
   ].map((c) => ({ ...c, collection: 'pairs' }))
 
+/** Duplicates of localized documents: locale-keyed rows, groups and blocks, localized unique values. */
+const duplicates = (f: Fixtures): Case[] => [
+  { name: 'posts en', collection: 'posts', data: {}, locale: 'en', seed: { data: full(f) } },
+  { name: 'posts de', collection: 'posts', data: {}, locale: 'de', seed: { data: full(f) } },
+  {
+    name: 'posts with layout',
+    collection: 'posts',
+    data: {},
+    locale: 'en',
+    seed: {
+      data: {
+        ...full(f),
+        layout: [
+          { blockType: 'hero', heading: 'h' },
+          { blockType: 'quote', text: 'q' },
+        ],
+      },
+    },
+  },
+  {
+    name: 'raw: every locale filled',
+    collection: 'posts',
+    data: {},
+    locale: 'fr',
+    seed: { raw: stored(f) },
+  },
+  {
+    name: 'raw: localized fields missing',
+    collection: 'posts',
+    data: { title: 'given' },
+    locale: 'en',
+    seed: { raw: { views: 2, rows: [] } },
+  },
+  {
+    name: 'raw: localized rows as an array',
+    collection: 'posts',
+    data: { title: 'given' },
+    locale: 'en',
+    seed: { raw: { tags: [{ tag: 'x' }], title: { en: 't' } } },
+  },
+  {
+    name: 'raw: unknown localized block (bails)',
+    collection: 'posts',
+    data: {},
+    locale: 'en',
+    seed: { raw: { title: { en: 't' }, layout: { en: [{ blockType: 'gone' }] } } },
+  },
+  {
+    name: 'draftPosts: localized unique title',
+    collection: 'draftPosts',
+    data: {},
+    draft: true,
+    locale: 'en',
+    seed: { data: { ...draftPost, title: 'dup1' }, draft: true },
+  },
+  {
+    name: 'draftPosts: unique title in two locales',
+    collection: 'draftPosts',
+    data: {},
+    draft: true,
+    locale: 'de',
+    seed: {
+      data: { ...draftPost, title: 'dup2' },
+      draft: true,
+      updates: [{ data: { title: 'zwei' }, draft: true }],
+    },
+  },
+  {
+    name: 'codes: publish',
+    collection: 'codes',
+    data: { meta: { rank: 8 } },
+    locale: 'en',
+    seed: { data: { code: 'dupcode', meta: { rank: 7 } } },
+  },
+]
+
 test.suite('fused writes: localized write-side corpus', { config: './config.ts' }, () => {
   test('localized publishes of unique values', async ({ payload }) => {
     const f = await fixtures(payload)
@@ -529,6 +605,17 @@ test.suite('fused writes: localized write-side corpus', { config: './config.ts' 
     ]
     await runAll(payload, 'localized drafts', cases, f)
     finish('localized drafts')
+  })
+
+  test('localized duplicates', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(
+      payload,
+      'localized duplicate',
+      duplicates(f).map((c) => ({ ...c, duplicate: true })),
+      f,
+    )
+    finish('localized duplicate')
   })
 
   test('localized creates', async ({ payload }) => {

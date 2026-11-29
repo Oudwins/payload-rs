@@ -17,13 +17,14 @@ import {
 } from '../../../packages/engine-rs/src/compile/snapshot.js'
 import { buildWritePlan } from '../../../packages/engine-rs/src/fuse-write/writePlan.js'
 import { deserializeFromEngine } from '../../../packages/engine-rs/src/serialize.js'
+import { getDuplicateDocumentData } from '../../../packages/payload/src/duplicateDocument/index.js'
 import { afterRead } from '../../../packages/payload/src/fields/hooks/afterRead/index.js'
 import { deepCopyObjectSimple } from '../../../packages/payload/src/utilities/deepCopyObject.js'
 import { getLatestCollectionVersion } from '../../../packages/payload/src/versions/getLatestCollectionVersion.js'
 
 /**
  * The differential harness of the write-side library (packages/engine-rs/FUSED_WRITES.md section
- * 12): runs one upstream `create` / `update` on the TS engine with the clock and the row ids
+ * 12): runs one upstream `create` / `update` / duplicate on the TS engine with the clock and the row ids
  * recorded, replays the same readings into `fuseWritePrepare`, and compares the BSON mongoose
  * sends (insert / findAndModify, the version insert, the latest flip), the stored document after
  * the update, the caller's `data` after the operation, `req.context`, and the validation error.
@@ -243,6 +244,8 @@ type CaseArgs = {
   data: Record<string, unknown>
   /** The operation's `draft` argument. */
   draft?: boolean
+  /** A duplicate of the document `id` (`createOperation({ duplicateFromID: id })`). */
+  duplicate?: boolean
   id?: number | string
   /** `req.locale` (localized configs). */
   locale?: string
@@ -266,6 +269,7 @@ export const runCase = async ({
   collection,
   data,
   draft,
+  duplicate,
   id,
   locale,
   overrideAccess = true,
@@ -273,13 +277,41 @@ export const runCase = async ({
   user,
 }: CaseArgs): Promise<CaseResult> => {
   const plan = planOf(payload, collection)
-  const op = id === undefined ? 'create' : 'update'
+  const op = id === undefined ? 'create' : duplicate ? 'duplicate' : 'update'
+  const isCreate = op !== 'update'
   const req = await makeReq({ locale, payload, user })
   const callerData = data
   const inputData = deepCopyObjectSimple(data)
   let stored: Buffer | undefined
   let docWithLocales: unknown
   let originalDoc: unknown
+  let duplicatedFrom: Awaited<ReturnType<typeof getDuplicateDocumentData>> | undefined
+  if (op === 'duplicate') {
+    const config = payload.collections[collection]!.config
+    // getDuplicateDocumentData's source read, then (its row ids are the recording's first ones,
+    // as in the operation's) its beforeDuplicate and afterRead
+    docWithLocales = await getLatestCollectionVersion({
+      id: id!,
+      config,
+      payload,
+      query: { collection, locale: locale!, where: { and: [{ id: { equals: id } }] } },
+    })
+    const sourceReq = await makeReq({ locale, payload, user })
+    const pre = await recording(() =>
+      getDuplicateDocumentData({
+        id: id!,
+        collectionConfig: config,
+        draftArg: Boolean(draft && config.versions?.drafts),
+        overrideAccess,
+        req: sourceReq,
+      }),
+    )
+    if ('error' in pre.value) {
+      return { diffs: [`getDuplicateDocumentData threw ${String(pre.value.error)}`], kind: 'diff' }
+    }
+    duplicatedFrom = pre.value.result
+    originalDoc = duplicatedFrom.duplicatedFromDoc
+  }
   if (op === 'update') {
     const raw = await payload.db.connection
       .collection(payload.db.collections[collection]!.collection.name)
@@ -326,11 +358,12 @@ export const runCase = async ({
   const { recorded, value } = await recording(() =>
     captureCommands(payload, () =>
       // the operations themselves: the Local API would hand them a copy of `data`
-      op === 'create'
+      isCreate
         ? createOperation({
             collection: payload.collections[collection]!,
             data: callerData as any,
             draft,
+            duplicateFromID: op === 'duplicate' ? id : undefined,
             overrideAccess,
             req,
           })
@@ -350,7 +383,7 @@ export const runCase = async ({
   const slugCollection = payload.db.collections[collection]!.collection.name
   const versionCollection = payload.db.versions[collection]?.collection.name
   const main = commands.find(
-    (c) => c.name === `${op === 'create' ? 'insert' : 'findAndModify'} ${slugCollection}`,
+    (c) => c.name === `${isCreate ? 'insert' : 'findAndModify'} ${slugCollection}`,
   )
   const versionInsert = commands.find((c) => c.name === `insert ${versionCollection}`)
   const flip = commands.find((c) => c.name === `update ${versionCollection}`)
@@ -361,14 +394,14 @@ export const runCase = async ({
     value.error instanceof ValidationError &&
     lookups.some(({ conflict }) => conflict)
   const ids: [string, string][] = recorded.rows.map((row) => ['row', row])
-  if (op === 'create' && main) {
+  if (isCreate && main) {
     ids.push(['document', String(main.command.documents[0]._id)])
   }
   if (versionInsert) {
     ids.push(['version', String(versionInsert.command.documents[0]._id)])
   }
   if (isInvalid) {
-    if (op === 'create') {
+    if (isCreate) {
       ids.push(['document', new BSON.ObjectId().toHexString()])
     }
     ids.push(['version', new BSON.ObjectId().toHexString()])
@@ -378,8 +411,9 @@ export const runCase = async ({
       ? [...recorded.clock, ...[1, 2, 3, 4].map((n) => recorded.clock.length + n)]
       : recorded.clock,
     context: encode(contextBefore),
+    copy: op === 'duplicate' ? req.t('general:copy') : undefined,
     data: encode(inputData),
-    docWithLocales: op === 'update' ? encode(docWithLocales) : undefined,
+    docWithLocales: isCreate && op !== 'duplicate' ? undefined : encode(docWithLocales),
     draft: Boolean(draft),
     fallbackLanguage: req.i18n.fallbackLanguage,
     id: op === 'update' ? encode(id) : undefined,
@@ -387,7 +421,7 @@ export const runCase = async ({
     language: req.i18n.language,
     locale: req.locale ?? undefined,
     op,
-    originalDoc: op === 'update' ? encode(originalDoc) : undefined,
+    originalDoc: isCreate && op !== 'duplicate' ? undefined : encode(originalDoc),
     overrideAccess,
     req: encodeSnapshot(snapshotRequest(req)),
     translations: req.i18n.translations,
@@ -420,8 +454,15 @@ export const runCase = async ({
       diffs.push(`${what}:\n  upstream ${String(expected)}\n  rust     ${String(actual)}`)
     }
   }
-  if (op === 'create') {
+  if (isCreate) {
     check('callerData', canon(callerData), canon(deserializeFromEngine(out.callerData, [])))
+  }
+  if (duplicatedFrom) {
+    check(
+      'duplicatedFromDocWithLocales',
+      canon(duplicatedFrom.duplicatedFromDocWithLocales),
+      canon(deserializeFromEngine(out.duplicatedFrom, [])),
+    )
   }
   const contextAfter: Record<string, unknown> = {}
   for (const [key, val] of Object.entries(req.context)) {
@@ -456,7 +497,7 @@ export const runCase = async ({
     check('errors', canon(error.data.errors), canon(out.invalid.errors))
     const rebuilt = new ValidationError(
       {
-        id,
+        id: isCreate ? undefined : id,
         collection: out.invalid.collection,
         errors: out.invalid.errors,
         global: undefined,
@@ -480,7 +521,7 @@ export const runCase = async ({
   } else if (!main) {
     diffs.push('no main statement captured')
     return { diffs, kind: 'diff' }
-  } else if (op === 'create') {
+  } else if (isCreate) {
     check('insert', canonOf(main.command.documents[0]), canonHex(out.doc))
     check('insert bytes', hex(main.command.documents[0]), out.doc)
   } else {

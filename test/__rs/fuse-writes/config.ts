@@ -126,6 +126,58 @@ export default buildConfigWithDefaults({
         ],
       },
       {
+        // duplicate: setDefaultBeforeDuplicate's defaults on every unique kind, `disableDuplicate`,
+        // row ids in nested rows and blocks
+        slug: 'duplicates',
+        fields: [
+          { name: 'title', type: 'text', required: true },
+          { name: 'code', type: 'text', unique: true },
+          { name: 'note', type: 'textarea', unique: true },
+          { name: 'email', type: 'email', unique: true },
+          { name: 'rank', type: 'number', unique: true },
+          { name: 'stage', type: 'select', options: ['a', 'b'], unique: true },
+          { name: 'ref', type: 'relationship', relationTo: 'authors', unique: true },
+          { name: 'secret', type: 'text', disableDuplicate: true },
+          {
+            name: 'rows',
+            type: 'array',
+            fields: [
+              { name: 'label', type: 'text' },
+              { name: 'children', type: 'array', fields: [{ name: 'name', type: 'text' }] },
+            ],
+          },
+          {
+            name: 'layout',
+            type: 'blocks',
+            blocks: [
+              {
+                slug: 'item',
+                fields: [
+                  { name: 'heading', type: 'text' },
+                  { name: 'parts', type: 'array', fields: [{ name: 'part', type: 'text' }] },
+                ],
+              },
+            ],
+          },
+          {
+            name: 'meta',
+            type: 'group',
+            fields: [
+              { name: 'key', type: 'text', unique: true },
+              { name: 'hidden', type: 'text', disableDuplicate: true },
+            ],
+          },
+          {
+            type: 'tabs',
+            tabs: [
+              { name: 'extra', fields: [{ name: 'handle', type: 'text', unique: true }] },
+              { label: 'Plain', fields: [{ name: 'flat', type: 'text', unique: true }] },
+            ],
+          },
+          { type: 'row', fields: [{ name: 'inRow', type: 'text', unique: true }] },
+        ],
+      },
+      {
         slug: 'pages',
         fields: [
           { name: 'title', type: 'text' },
