@@ -87,9 +87,10 @@ export type FusedWriteTarget = {
   ) => Promise<PreparedCreate | string>
   /**
    * Prepares an `updateGlobal` of `args` (FUSED_WRITES.md section 14), like `prepareByID`'s
-   * update: the readings upstream would take, the cast filters of its statements.
+   * update: the readings upstream would take, the cast filters of its statements; `unserved` as
+   * for `prepareByID`.
    */
-  prepareGlobalUpdate: (args: Any) => Promise<PreparedByID | string>
+  prepareGlobalUpdate: (args: Any, unserved?: string[]) => Promise<PreparedByID | string>
   /** The touched collections' state outside any transaction (shadow, after the exact lane). */
   readState: (state: Uint8Array) => Promise<string>
   /** payload's `bson-objectid` class (array / block row ids; shadow replay). */

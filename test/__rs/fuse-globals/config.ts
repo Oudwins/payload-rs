@@ -11,7 +11,8 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
  * Globals in the fused lanes (FUSE_CONTRACT.md section 10, FUSED_WRITES.md section 14), shaped
  * like the perf suite's `settings` global: `settings` has versions (`max: 3`) and a relationship to
  * `posts`; `site` has no versions, defaults, a group and an array, a hidden field and compiled
- * read / update access; `hooked` has a global hook (ineligible: the exact lane).
+ * read / update access; `linked` relates to `notes`, whose hook the fused population does not
+ * serve; `hooked` has a global hook (ineligible: the exact lane).
  */
 export const collections: CollectionConfig[] = [
   {
@@ -24,6 +25,12 @@ export const collections: CollectionConfig[] = [
   {
     slug: 'authors',
     fields: [{ name: 'name', type: 'text' }],
+  },
+  {
+    // a collection hook: the fused reads do not serve it (a global's population of it bails)
+    slug: 'notes',
+    fields: [{ name: 'text', type: 'text' }],
+    hooks: { afterRead: [({ doc }) => ({ ...doc, text: `${doc.text ?? ''}?` })] },
   },
 ]
 
@@ -63,6 +70,11 @@ export const globals: GlobalConfig[] = [
       },
       { name: 'tags', type: 'select', hasMany: true, options: ['a', 'b', 'c'] },
     ],
+  },
+  {
+    slug: 'linked',
+    fields: [{ name: 'note', type: 'relationship', relationTo: 'notes' }],
+    versions: { max: 2 },
   },
   {
     slug: 'hooked',

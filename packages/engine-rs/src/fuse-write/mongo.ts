@@ -201,7 +201,7 @@ export const registerFusedMongoWriteTarget = ({
         isTSPrepare
           ? prepareCreateTS(lane, args, data, context)
           : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID, requestText)),
-      prepareGlobalUpdate: (args) => prepareGlobalUpdate(lane, args),
+      prepareGlobalUpdate: (args, unserved) => prepareGlobalUpdate(lane, args, unserved),
       readState: (state) => busyPoll(fuseWriteMongoState(lane.clientID, state)),
       rowIdClass: rowIdClass(),
       run: ({ op, read, state }) => {
@@ -1729,7 +1729,7 @@ const buildGlobalTemplate = async (lane: DriverLane, globalConfig: Any) => {
  * order: row ids, `dataToUpdate`'s `now`, mongoose's `now` of the `findOneAndUpdate`, with
  * versions `saveVersion`'s `now` and the version's `_id`).
  */
-const prepareGlobalUpdate = async (lane: DriverLane, args: Any) => {
+const prepareGlobalUpdate = async (lane: DriverLane, args: Any, unserved?: string[]) => {
   const { globalConfig, req } = args
   const slug = globalConfig.slug
   const adapter = lane.view
@@ -1790,6 +1790,9 @@ const prepareGlobalUpdate = async (lane: DriverLane, args: Any) => {
   }
   if (VersionModel) {
     request.vc = VersionModel.collection.collectionName
+  }
+  if (unserved?.length) {
+    request.up = unservedPaths(globalConfig.fields, unserved)
   }
   try {
     const user = req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined

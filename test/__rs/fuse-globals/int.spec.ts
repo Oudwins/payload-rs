@@ -323,6 +323,33 @@ test.suite('fuse-globals writes', { config: './config.ts' }, () => {
     expect(read.siteName).toBe('perf')
   })
 
+  test('should populate a collection the fused reads do not serve', async ({ payload }) => {
+    const note = await payload.create({
+      collection: 'notes',
+      data: { text: 'n' },
+      overrideAccess: true,
+    })
+    await payload.updateGlobal({ slug: 'linked', data: {}, overrideAccess: true })
+
+    const linked = await payload.updateGlobal({
+      slug: 'linked',
+      data: { note: note.id },
+      depth: 1,
+      overrideAccess: true,
+    })
+    const again = await payload.updateGlobal({
+      slug: 'linked',
+      data: {},
+      depth: 1,
+      overrideAccess: true,
+    })
+    const read = await payload.findGlobal({ slug: 'linked', depth: 1, overrideAccess: true })
+
+    expect(linked.note).toMatchObject({ id: note.id, text: 'n?' })
+    expect(again.note).toMatchObject({ id: note.id, text: 'n?' })
+    expect(read.note).toMatchObject({ id: note.id, text: 'n?' })
+  })
+
   test('should run the update hooks of a global with hooks', async ({ payload }) => {
     await payload.updateGlobal({ slug: 'hooked', data: { value: 'a' }, overrideAccess: true })
     const hitsBefore = updateGlobalHits()

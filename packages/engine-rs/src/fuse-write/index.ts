@@ -1919,6 +1919,12 @@ const checkGlobalUpdate = (args: Any) => {
   if (!read) {
     return guard('read')
   }
+  // the result read would load a collection its population does not serve: it bails after the
+  // statements (a stored value of such a relationship bails before them, `up`)
+  const unserved = read.population?.unserved
+  if (unserved?.length && referencesCollections(globalConfig.fields, data, unserved)) {
+    return guard('populate:unserved')
+  }
   return { payload, read, target }
 }
 
@@ -1935,7 +1941,7 @@ const fusedGlobalUpdate = async (
   if (!read) {
     return { bail: 'read' }
   }
-  const prepared = await target.prepareGlobalUpdate(args)
+  const prepared = await target.prepareGlobalUpdate(args, read.population?.unserved)
   if (typeof prepared === 'string') {
     return { bail: prepared }
   }
