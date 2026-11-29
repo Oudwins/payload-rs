@@ -216,6 +216,55 @@ test.suite('fuse-populate drafts', { config: './drafts.config.ts' }, () => {
     }
   })
 
+  test('should read drafts without overrideAccess', async ({ payload, restClient }) => {
+    const { articles } = await seed(payload)
+    const created = await payload.create({
+      collection: 'users',
+      data: { email: 'drafts@reads.test', password: 'secret' },
+      overrideAccess: true,
+    })
+    const user = { ...created, collection: 'users' }
+    const hitsBefore = total(fuseStats.hits)
+
+    // past guard sampling's first calls of the access functions
+    const byID = []
+    const found = []
+    for (let i = 0; i < 40; i++) {
+      byID.push(
+        await payload.findByID({
+          id: articles[i % 2 === 0 ? 0 : 1]!.id,
+          collection: 'articles',
+          depth: 0,
+          draft: true,
+          overrideAccess: false,
+          user,
+        }),
+      )
+      found.push(
+        await payload.find({
+          collection: 'articles',
+          depth: 0,
+          draft: true,
+          overrideAccess: false,
+          user,
+          where: i % 2 === 0 ? { id: { in: [articles[0]!.id, articles[3]!.id] } } : undefined,
+        }),
+      )
+    }
+    const anonymous = await restClient.GET(`/articles/${String(articles[0]!.id)}?draft=true`)
+
+    expect(byID[0]).toMatchObject({ _status: 'draft', rank: 10, title: 'draft 0' })
+    expect(byID[1]).toMatchObject({ _status: 'published', title: 'article 1' })
+    expect(byID.at(-2)).toStrictEqual(byID[0])
+    expect(titles(found[0]!.docs).sort()).toStrictEqual(['draft 0', 'draft 3'])
+    expect(found[1]!.totalDocs).toBe(5)
+    expect(found.at(-2)).toStrictEqual(found[0])
+    expect(anonymous.status).toBe(403)
+    if (isFused()) {
+      expect(total(fuseStats.hits) - hitsBefore).toBeGreaterThanOrEqual(40)
+    }
+  })
+
   test('should read the document by id when it has no versions', async ({ payload }) => {
     const { articles } = await seed(payload)
 

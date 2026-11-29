@@ -27,7 +27,7 @@ import { getQueryDraftsSort } from '../../../payload/src/versions/drafts/getQuer
 import { laneRequestSpec, requestSnapshotText } from '../compile/index.js'
 import { getNativeEngine } from '../native.js'
 import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
-import { compiledAccess, laneFieldAccess } from './access.js'
+import { compiledAccess, draftReadPermissions, laneFieldAccess } from './access.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
 import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan, isUploadsOff } from './plan.js'
@@ -217,6 +217,27 @@ const hasOwnDataProperties = (object: object, keys: readonly string[]): boolean 
   }
   return true
 }
+
+/** `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`: draft reads without `overrideAccess` run the exact lane. */
+const isDraftAccessFused = process.env.PAYLOAD_RS_FUSE_DRAFT_ACCESS !== 'off'
+
+/**
+ * A draft read without `overrideAccess` whose `validateQueryPaths` computes the collection's read
+ * permissions: the guard reason, or `undefined` (`draftReadPermissions`; the lanes accept `id`
+ * paths only without `overrideAccess`).
+ */
+const draftAccess = (config: Any, plan: { fieldAccess: Any[] }, req: Any) =>
+  isDraftAccessFused ? draftReadPermissions(config, plan.fieldAccess, req) : 'draft:access'
+
+/** Whether `validateQueryPaths` of `where` validates a path (`and` / `or` lists descended). */
+const hasQueryPath = (where: unknown): boolean =>
+  typeof where === 'object' &&
+  where !== null &&
+  Object.entries(where).some(([key, value]) =>
+    ['and', 'or'].includes(key.toLowerCase()) && Array.isArray(value)
+      ? value.some(hasQueryPath)
+      : true,
+  )
 
 const guard = (reason: string): undefined => {
   count(stats.guards, reason)
@@ -502,13 +523,15 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     return guard('includeLockStatus')
   }
   const isDrafts = Boolean(draft) && hasDraftsEnabled(config)
-  // without `overrideAccess` the draft read's `validateQueryPaths` of the version paths reads the
-  // collection's permissions (`getEntityPermissions`: every read access function)
-  if (isDrafts && !overrideAccess) {
-    return guard('draft:access')
-  }
   if (isDrafts && isHooked) {
     return guard('hooked:draft')
+  }
+  // without `overrideAccess` the draft read's `validateQueryPaths` of the version paths reads the
+  // collection's permissions (`getEntityPermissions`: every read access function) for a query path
+  const draftDenied =
+    isDrafts && !overrideAccess && hasQueryPath(where) ? draftAccess(config, plan, req) : undefined
+  if (draftDenied) {
+    return guard(draftDenied)
   }
   if (
     !isOptionalBoolean(showHiddenFields) ||
@@ -748,13 +771,14 @@ const buildFindByIDRequest = (
   // a write operation's own `afterRead` runs on the document it wrote: `draft` only reaches the
   // population (and the stored-document read of the fused writes never passes it)
   const isDrafts = Boolean(replaceWithVersion) && hasDraftsEnabled(config) && !isOperationResult
-  // `validateQueryPaths` of the version paths: see `buildFindRequest`
-  if (isDrafts && !overrideAccess) {
-    return guard('draft:access')
-  }
   // also upstream's `replaceWithDraftIfAvailable` (the hooked lane runs the operation in JS)
   if (isHooked && replaceWithVersion && hasDraftsEnabled(config)) {
     return guard('hooked:draft')
+  }
+  // `validateQueryPaths` of the version paths (here always `parent`): see `buildFindRequest`
+  const draftDenied = isDrafts && !overrideAccess ? draftAccess(config, plan, req) : undefined
+  if (draftDenied) {
+    return guard(draftDenied)
   }
   const isValidID =
     (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && Number.isFinite(id))

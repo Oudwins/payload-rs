@@ -135,7 +135,9 @@ for (const category of options.categories) {
  * creates and deletes on the exact lane, `PAYLOAD_RS_FUSE_UPLOADS=off`), `rs-overlap-read-off` /
  * `rs-versions-index-off` / `rs-levers-off` (owner decisions D11 / D12 / both turned off:
  * `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off`, `PAYLOAD_RS_MONGO_VERSIONS_INDEX=off`,
- * packages/engine-rs/DB_LEVERS_PROPOSAL.md), `rs-threads-<n>` (the default
+ * packages/engine-rs/DB_LEVERS_PROPOSAL.md), `rs-restore-off` / `rs-draft-access-off` /
+ * `rs-wpal-off` (the fused restores, the draft reads without `overrideAccess`, both: off,
+ * `PAYLOAD_RS_FUSE_RESTORE=off`, `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`), `rs-threads-<n>` (the default
  * selection with `PAYLOAD_MONGO_DRIVER_THREADS=<n>`, the MongoDB driver runtime's workers). Only ts
  * and rs cells are paired for the fingerprint checks and the report.
  */
@@ -164,6 +166,9 @@ const engineVariants = {
     PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ: 'off',
     PAYLOAD_RS_MONGO_VERSIONS_INDEX: 'off',
   },
+  'rs-restore-off': { PAYLOAD_RS_FUSE_RESTORE: 'off' },
+  'rs-draft-access-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off' },
+  'rs-wpal-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off', PAYLOAD_RS_FUSE_RESTORE: 'off' },
   rs: {},
   ts: { PAYLOAD_ENGINE: 'ts' },
 }

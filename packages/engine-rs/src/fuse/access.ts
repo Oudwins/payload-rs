@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- sanitized config and request shapes */
 import type { RequestText } from '../compile/index.js'
 
+import { getAccessOperationRequest } from '../../../payload/src/utilities/getAccessOperationRequest.js'
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
 import { getCompiledFunction } from '../compile/compileFunction.js'
 import { evaluateOnLane, laneFunction } from '../compile/index.js'
+import { requestTextMemo } from '../compile/snapshot.js'
 import { isInertTree } from './inert.js'
 import { noteAccessWhere } from './joins.js'
 
@@ -14,6 +16,62 @@ type Any = any
  * through `evaluateOnLane`, shared by the reads (index.ts), their population (populate.ts) and
  * the fused writes (src/fuse-write).
  */
+
+/**
+ * A draft read's `validateQueryPaths` of the version paths without `overrideAccess` (find.ts,
+ * findByID.ts): a query path makes `validateSearchParam` compute `getEntityPermissions({ entity:
+ * collectionConfig, fetchData: false, operations: ['read'] })`, which calls the collection's
+ * `access.read` (`{ id, slug, data, req, skipCompilation }`, no document) and the field
+ * `access.read` functions (`{ id, collection, data, doc, req }`, no document), each with
+ * `getAccessOperationRequest({ operation: 'read', req })`. The lanes accept `id` paths only
+ * without `overrideAccess`, whose version path `parent` reads none of the permissions (its
+ * segments are empty): the read then only depends on these calls settling without throwing.
+ * Each function compiled and evaluated on the lane (`evaluateOnLane`, guard sampling: a sampled
+ * call runs the exact lane), the field functions the read plan's (`fieldAccess`). `undefined`: the
+ * read may run on the lane; a string: the guard reason.
+ */
+export const draftReadPermissions = (collectionConfig: Any, fieldAccess: Any[], req: Any) => {
+  const operationReq = getAccessOperationRequest({ operation: 'read', req })
+  const requestText = requestTextMemo()
+  const read = collectionConfig.access?.read
+  if (typeof read === 'function') {
+    const evaluated = evaluateOnLane(
+      read,
+      [
+        {
+          id: undefined,
+          slug: collectionConfig.slug,
+          data: undefined,
+          req: operationReq,
+          skipCompilation,
+        },
+      ],
+      requestText,
+    )
+    if (!evaluated.ok) {
+      return `draft:access:${evaluated.reason}`
+    }
+  }
+  for (const fn of fieldAccess) {
+    const evaluated = evaluateOnLane(
+      fn,
+      [
+        {
+          id: undefined,
+          collection: collectionConfig,
+          data: undefined,
+          doc: undefined,
+          req: operationReq,
+        },
+      ],
+      requestText,
+    )
+    if (!evaluated.ok) {
+      return `draft:access:field:${evaluated.reason}`
+    }
+  }
+  return undefined
+}
 
 /**
  * `executeAccess({ id, slug, req }, collectionConfig.access.read)` by the function compiler

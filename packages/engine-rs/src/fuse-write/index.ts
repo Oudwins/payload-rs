@@ -86,6 +86,9 @@ const mode: Mode =
       ? 'shadow'
       : 'on'
 
+/** `PAYLOAD_RS_FUSE_RESTORE=off`: restores run the exact lane (a measurement switch). */
+const isRestoreFused = process.env.PAYLOAD_RS_FUSE_RESTORE !== 'off'
+
 type Exact = () => Promise<Any>
 
 /** Keys of the `create` operation args (all must be data properties). */
@@ -178,7 +181,7 @@ export const fuseWrite = (name: string, args: Any, exact: Exact, asBytes = false
     return isDuplicateOff ? undefined : fuseDuplicate(args, exact)
   }
   if (name === 'restoreVersion') {
-    return fuseRestore(args, exact)
+    return isRestoreFused ? fuseRestore(args, exact) : undefined
   }
   if (name !== 'create') {
     return undefined
