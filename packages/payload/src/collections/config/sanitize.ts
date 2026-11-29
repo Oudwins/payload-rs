@@ -19,6 +19,7 @@ import {
   createUpdatedByField,
   sanitizeAuthorship,
 } from '../../fields/baseFields/authorship/index.js'
+import { registerPayloadOwnFunction } from '../../fields/config/payloadOwnFunctions.js'
 import { sanitizeFields } from '../../fields/config/sanitize.js'
 import { fieldAffectsData } from '../../fields/config/types.js'
 import { mergeBaseFields } from '../../fields/mergeBaseFields.js'
@@ -398,7 +399,10 @@ export const sanitizeCollection = (
     sanitized.hooks = {
       ...sanitized.hooks,
       beforeRead: [
-        ({ doc, req }) => withLegacyCloudUploadFileData({ collection: sanitized, doc, req }),
+        registerPayloadOwnFunction(
+          ({ doc, req }) => withLegacyCloudUploadFileData({ collection: sanitized, doc, req }),
+          { kind: 'uploadLegacyFileDataBeforeRead' },
+        ),
         ...(sanitized.hooks?.beforeRead || []),
       ],
     }

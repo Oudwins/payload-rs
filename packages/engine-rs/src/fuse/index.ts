@@ -262,6 +262,11 @@ const prepare = (op: Op, args: Any, isOperationResult = false): Prepared | undef
     count(stats.ineligible, plan.reason)
     return undefined
   }
+  if (plan.beforeRead && !isOperationResult && op !== 'count') {
+    // find / findByID run the collection's `beforeRead` hooks
+    count(stats.ineligible, 'hooks:beforeRead')
+    return undefined
+  }
   const overrideAccess = Boolean(args.overrideAccess)
   let accessResult: unknown
   if (isOperationResult) {

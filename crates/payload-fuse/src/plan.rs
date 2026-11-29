@@ -17,8 +17,12 @@
 //!   "r": "slug" | [..],   // relationTo / join collection
 //!   "m": 1,               // hasMany
 //!   "md": 2,              // maxDepth
-//!   "lx": [..] }          // rich text: lexical node types with afterRead work (bail when present)
+//!   "lx": [..],           // rich text: lexical node types with afterRead work (bail when present)
+//!   "uh": "url" | "original.url" | "null", // an upload collection's own afterRead URL hook
+//!   "uu": ["<before>", "<after>"] }       // its URL around the encoded filename
 //! ```
+//!
+//! Collection JSON adds `"su"`: `req.payload.config.serverURL` when a field has a URL hook.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -81,6 +85,19 @@ pub struct Field {
   /// `field.access.read` (without `overrideAccess`): its index in the request's `fieldAccess`
   /// (FUSE_CONTRACT.md "Compiled user functions")
   pub read_access: Option<usize>,
+  /// An upload collection's own `afterRead` hook of this field.
+  pub upload_hook: Option<UploadHook>,
+}
+
+/// The upload collections' own field `afterRead` hooks (uploads/getBaseFields.ts).
+#[derive(Debug)]
+pub enum UploadHook {
+  /// `url` / `original.url`: `generateFilePathOrURL({ filename: data?.filename ||
+  /// originalDoc?.filename, relative: false, ... })` (`original`: of `original.filename`), its
+  /// URL of a filename the text around `encodeURIComponent(filename)`.
+  Url { original: bool, before: String, after: String },
+  /// `thumbnailURL` without `adminThumbnail`: `null`.
+  Null,
 }
 
 #[derive(Debug)]
@@ -93,6 +110,8 @@ pub struct CollectionPlan {
   pub collections: HashSet<String>,
   /// Collections with `trash` enabled (population of trashed documents)
   pub trash_collections: HashSet<String>,
+  /// `req.payload.config.serverURL` as the upload URL hooks read it (`""` / absent: none).
+  pub server_url: Option<String>,
 }
 
 fn flag(json: &Json, key: &str) -> bool {
@@ -143,6 +162,18 @@ fn decode_field(json: &Json) -> Result<Field, String> {
     Some(Json::Array(items)) => RelationTo::Many(items.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()),
     _ => RelationTo::None,
   };
+  let upload_hook = match json.get("uh").and_then(Json::as_str) {
+    None => None,
+    Some("null") => Some(UploadHook::Null),
+    Some(path @ ("url" | "original.url")) => {
+      let parts = json.get("uu").and_then(Json::as_array).ok_or("upload hook without uu")?;
+      let [Json::String(before), Json::String(after)] = parts.as_slice() else {
+        return Err("upload hook uu".into());
+      };
+      Some(UploadHook::Url { original: path == "original.url", before: before.clone(), after: after.clone() })
+    }
+    Some(_) => return Err("upload hook".into()),
+  };
   let lexical_active = json
     .get("lx")
     .and_then(Json::as_array)
@@ -164,6 +195,7 @@ fn decode_field(json: &Json) -> Result<Field, String> {
     max_depth: json.get("md").and_then(Json::as_f64),
     lexical_active,
     read_access: json.get("ra").and_then(Json::as_u64).map(|i| i as usize),
+    upload_hook,
   })
 }
 
@@ -178,6 +210,7 @@ pub fn decode_plan(json: &Json) -> Result<CollectionPlan, String> {
     global_blocks: decode_blocks(json.get("globalBlocks"))?.into_iter().collect(),
     collections: strings("collections"),
     trash_collections: strings("trashCollections"),
+    server_url: json.get("su").and_then(Json::as_str).filter(|url| !url.is_empty()).map(str::to_string),
   })
 }
 

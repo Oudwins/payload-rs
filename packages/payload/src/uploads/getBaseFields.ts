@@ -3,6 +3,7 @@ import type { Config } from '../config/types.js'
 import type { Field } from '../fields/config/types.js'
 import type { SanitizedUploadConfig } from './types.js'
 
+import { registerPayloadOwnFunction } from '../fields/config/payloadOwnFunctions.js'
 import { generateFilePathOrURL } from './generateFilePathOrURL.js'
 import { mimeTypeValidator } from './mimeTypeValidator.js'
 import { validateUploadFilename } from './validateUploadFilename.js'
@@ -48,29 +49,32 @@ export const getBaseUploadFields = ({ collection, config }: Options): Field[] =>
     },
     hooks: {
       afterRead: [
-        ({ originalDoc, req }) => {
-          const adminThumbnail =
-            typeof collection.upload !== 'boolean' ? collection.upload?.adminThumbnail : undefined
+        registerPayloadOwnFunction(
+          ({ originalDoc, req }) => {
+            const adminThumbnail =
+              typeof collection.upload !== 'boolean' ? collection.upload?.adminThumbnail : undefined
 
-          if (typeof adminThumbnail === 'function') {
-            return adminThumbnail({ doc: originalDoc })
-          }
+            if (typeof adminThumbnail === 'function') {
+              return adminThumbnail({ doc: originalDoc })
+            }
 
-          return generateFilePathOrURL({
-            collectionSlug: collection.slug,
-            config,
-            filename:
-              typeof adminThumbnail === 'string'
-                ? (originalDoc.variants?.[adminThumbnail]?.filename as string)
-                : undefined,
-            relative: false,
-            serverURL: req.payload.config.serverURL,
-            urlOrPath:
-              typeof adminThumbnail === 'string'
-                ? (originalDoc.variants?.[adminThumbnail]?.url as string)
-                : undefined,
-          })
-        },
+            return generateFilePathOrURL({
+              collectionSlug: collection.slug,
+              config,
+              filename:
+                typeof adminThumbnail === 'string'
+                  ? (originalDoc.variants?.[adminThumbnail]?.filename as string)
+                  : undefined,
+              relative: false,
+              serverURL: req.payload.config.serverURL,
+              urlOrPath:
+                typeof adminThumbnail === 'string'
+                  ? (originalDoc.variants?.[adminThumbnail]?.url as string)
+                  : undefined,
+            })
+          },
+          { kind: 'uploadThumbnailURLAfterRead' },
+        ),
       ],
     },
     label: 'Thumbnail URL',
@@ -142,26 +146,32 @@ export const getBaseUploadFields = ({ collection, config }: Options): Field[] =>
       ...url,
       hooks: {
         afterRead: [
-          ({ data, originalDoc, req, value }) =>
-            generateFilePathOrURL({
-              collectionSlug: collection.slug,
-              config,
-              filename: data?.filename || originalDoc?.filename,
-              relative: false,
-              serverURL: req.payload.config.serverURL,
-              urlOrPath: value,
-            }),
+          registerPayloadOwnFunction(
+            ({ data, originalDoc, req, value }) =>
+              generateFilePathOrURL({
+                collectionSlug: collection.slug,
+                config,
+                filename: data?.filename || originalDoc?.filename,
+                relative: false,
+                serverURL: req.payload.config.serverURL,
+                urlOrPath: value,
+              }),
+            { kind: 'uploadURLAfterRead', path: 'url' },
+          ),
         ],
         beforeChange: [
-          ({ collection, data, originalDoc, req, value }) =>
-            generateFilePathOrURL({
-              collectionSlug: collection?.slug as string,
-              config,
-              filename: data?.filename || originalDoc?.filename,
-              relative: true,
-              serverURL: req.payload.config.serverURL,
-              urlOrPath: value,
-            }),
+          registerPayloadOwnFunction(
+            ({ collection, data, originalDoc, req, value }) =>
+              generateFilePathOrURL({
+                collectionSlug: collection?.slug as string,
+                config,
+                filename: data?.filename || originalDoc?.filename,
+                relative: true,
+                serverURL: req.payload.config.serverURL,
+                urlOrPath: value,
+              }),
+            { kind: 'uploadURLBeforeChange', path: 'url' },
+          ),
         ],
       },
     },
@@ -184,28 +194,34 @@ export const getBaseUploadFields = ({ collection, config }: Options): Field[] =>
           ...url,
           hooks: {
             afterRead: [
-              ({ data, originalDoc, req, value }) => {
-                return generateFilePathOrURL({
-                  collectionSlug: collection.slug,
-                  config,
-                  filename: data?.original?.filename || originalDoc?.original?.filename,
-                  relative: false,
-                  serverURL: req.payload.config.serverURL,
-                  urlOrPath: value,
-                })
-              },
+              registerPayloadOwnFunction(
+                ({ data, originalDoc, req, value }) => {
+                  return generateFilePathOrURL({
+                    collectionSlug: collection.slug,
+                    config,
+                    filename: data?.original?.filename || originalDoc?.original?.filename,
+                    relative: false,
+                    serverURL: req.payload.config.serverURL,
+                    urlOrPath: value,
+                  })
+                },
+                { kind: 'uploadURLAfterRead', path: 'original.url' },
+              ),
             ],
             beforeChange: [
-              ({ data, originalDoc, req, value }) => {
-                return generateFilePathOrURL({
-                  collectionSlug: collection.slug,
-                  config,
-                  filename: data?.original?.filename || originalDoc?.original?.filename,
-                  relative: true,
-                  serverURL: req.payload.config.serverURL,
-                  urlOrPath: value,
-                })
-              },
+              registerPayloadOwnFunction(
+                ({ data, originalDoc, req, value }) => {
+                  return generateFilePathOrURL({
+                    collectionSlug: collection.slug,
+                    config,
+                    filename: data?.original?.filename || originalDoc?.original?.filename,
+                    relative: true,
+                    serverURL: req.payload.config.serverURL,
+                    urlOrPath: value,
+                  })
+                },
+                { kind: 'uploadURLBeforeChange', path: 'original.url' },
+              ),
             ],
           },
         },

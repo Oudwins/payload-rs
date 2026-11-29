@@ -196,6 +196,10 @@ fn promise<'r, 'e: 'r>(s: S<'r, 'e>, field: &'r Field, level: Level) -> Task<'r,
             }
             Err(bail) => return run.fail(bail),
           },
+          Hook::Own(OwnHook::UploadUrlBeforeChange { original }) => match upload_url(&s, *original, name, &level) {
+            Ok(value) => value,
+            Err(bail) => return run.fail(bail),
+          },
         };
         // `await callUserFunction(hook)` of a synchronous hook (a compiled one settles at once)
         tick().await;
@@ -491,6 +495,79 @@ fn authorship_before_change(s: &S<'_, '_>, which: Authorship, level: &Level) -> 
 }
 
 /// The authorship fields are top-level (sanitization appends them to `collection.fields`).
+/// The upload URL hook (uploads/getBaseFields.ts): `generateFilePathOrURL({ filename:
+/// data?.filename || originalDoc?.filename, relative: true, serverURL:
+/// req.payload.config.serverURL, urlOrPath: value })` (`original`: `data?.original?.filename ||
+/// originalDoc?.original?.filename`), `data` the top-level data, `originalDoc` the operation's.
+/// The relative URL of a filename is the probed text around `encodeURIComponent(filename)`.
+fn upload_url(s: &S<'_, '_>, original: bool, name: &str, level: &Level) -> Result<V, Bail> {
+  let run = s.run;
+  let upload = run.plan.upload_url.as_ref().ok_or_else(|| Bail::new("uploadURL:plan"))?;
+  let value = run.get(&level.data, name);
+  if value.truthy() {
+    let Some(url) = value.as_str() else {
+      // `urlOrPath.startsWith` of a non-string throws
+      return Err(Bail::new("uploadURL:value"));
+    };
+    let server_url = upload.server_url.as_deref().filter(|url| !url.is_empty());
+    if !url.starts_with('/') && server_url.is_none_or(|server_url| !url.starts_with(server_url)) {
+      // an external URL
+      return Ok(value);
+    }
+  }
+  let filename_of = |doc: &V| {
+    let heap = run.heap.borrow();
+    let holder = if original { heap.get(doc, "original") } else { doc.clone() };
+    heap.get(&holder, "filename")
+  };
+  let from_data = filename_of(&level_root(s));
+  let filename = if from_data.truthy() { from_data } else { filename_of(&run.root_doc.borrow()) };
+  if !filename.truthy() {
+    return Ok(V::Null);
+  }
+  let Some(filename) = filename.as_str() else {
+    // `encodeURIComponent` of a non-string (its `toString`)
+    return Err(Bail::new("uploadURL:filename"));
+  };
+  let (before, after) = if original { upload.original.as_ref() } else { upload.url.as_ref() }.ok_or_else(|| Bail::new("uploadURL:plan"))?;
+  Ok(V::str(&format!("{before}{}{after}", encode_uri_component(filename))))
+}
+
+/// JS `encodeURIComponent` of a well-formed string: UTF-8 percent-encoding of everything but
+/// `A-Z a-z 0-9 - _ . ! ~ * ' ( )`.
+fn encode_uri_component(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  for byte in text.bytes() {
+    if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+      out.push(byte as char);
+    } else {
+      out.push_str(&format!("%{byte:02X}"));
+    }
+  }
+  out
+}
+
+/// `validateUploadFilename` (uploads/validateUploadFilename.ts): `Invalid filename` for absolute
+/// paths (posix, or win32 on the raw value) and paths with a `..` segment.
+fn validate_upload_filename(value: &V) -> Result<Option<String>, Bail> {
+  if !value.truthy() {
+    return Ok(None);
+  }
+  let Some(value) = value.as_str() else {
+    // `value.replaceAll` of a non-string
+    return Err(Bail::new("uploadFilename:value"));
+  };
+  let normalized = value.replace('\\', "/");
+  let bytes = value.as_bytes();
+  // path.win32.isAbsolute: a leading separator, or a drive letter, `:` and a separator
+  let is_win32_absolute = matches!(bytes.first(), Some(b'/' | b'\\'))
+    || (bytes.len() > 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\'));
+  if normalized.starts_with('/') || is_win32_absolute || normalized.split('/').any(|segment| segment == "..") {
+    return Ok(Some("Invalid filename".to_string()));
+  }
+  Ok(None)
+}
+
 fn level_root(s: &S<'_, '_>) -> V {
   V::Ref(s.run.root_data.get().unwrap_or_default())
 }
@@ -617,6 +694,18 @@ async fn validate(s: &S<'_, '_>, field: &Field, value: &V, path: &str, level: &L
     Validate::True => {
       tick().await;
       Some(None)
+    }
+    Validate::UploadFilename => {
+      let result = match validate_upload_filename(value) {
+        Ok(result) => result,
+        Err(bail) => {
+          run.fail(bail);
+          return None;
+        }
+      };
+      // `await validate(...)` of a synchronous validator
+      tick().await;
+      Some(result)
     }
     Validate::Default(_, _) if field.filter_options_fn && value.truthy() => {
       // `validateFilterOptions` awaits the user's `filterOptions` and reads the database

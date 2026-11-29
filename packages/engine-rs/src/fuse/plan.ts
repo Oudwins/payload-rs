@@ -1,3 +1,4 @@
+import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
 import { isInertTree } from './inert.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- sanitized config shapes */
@@ -20,6 +21,11 @@ export type CollectionPlan =
       /** Reads of the collection's read access (only reached without `overrideAccess`). */
       access: unknown
       auth: boolean
+      /**
+       * An upload collection's own `beforeRead` hook (`withLegacyCloudUploadFileData`), which the
+       * find operations run and the lanes do not: only a write operation's result read is fused.
+       */
+      beforeRead: boolean
       eligible: true
       /**
        * The fields' `access.read` functions (once each): a field's `ra` is its index, the
@@ -53,6 +59,10 @@ type Builder = {
   hasRelations: boolean
   payload: Any
   relations: Set<string>
+  /** `config.upload` of an upload collection (its URL hooks read it). */
+  upload: Any
+  /** The upload URL hooks' `req.payload.config.serverURL` (`su`), when a field has one. */
+  uploadServerURL?: { value: unknown }
   volatile: Volatile[]
 }
 
@@ -80,6 +90,60 @@ const watchEmptyHooks = (builder: Builder, owner: Any, names: readonly string[])
       ineligible(`hooks:${name}`)
     }
   }
+}
+
+const uploadURLSentinel = 'payloadUploadSentinel'
+
+/**
+ * A field's `afterRead` hooks: none, or one of an upload collection's own URL hooks (`uh`): `url`
+ * / `original.url` (`generateFilePathOrURL`, `relative: false`; `uu`: what it returns around the
+ * encoded filename, probed here: the closure's config and `NEXT_BASE_PATH` /
+ * `NEXT_TRAILING_SLASH`, read per call, are watched), or `null` for `thumbnailURL` without
+ * `adminThumbnail` (it then always returns `null`).
+ */
+const afterReadHookPlan = (builder: Builder, field: Any, out: Record<string, unknown>) => {
+  const hooks = watch(builder, field, 'hooks') as Any
+  if (hooks === undefined || hooks === null) {
+    return
+  }
+  if (typeof hooks !== 'object') {
+    ineligible('hooks:shape')
+  }
+  const list = watch(builder, hooks, 'afterRead') as Any
+  if (list === undefined || list === null || (Array.isArray(list) && list.length === 0)) {
+    return
+  }
+  const own =
+    Array.isArray(list) && list.length === 1 ? payloadOwnFunctions.get(list[0]) : undefined
+  if (own?.kind === 'uploadThumbnailURLAfterRead' && builder.upload) {
+    if (watch(builder, builder.upload, 'adminThumbnail') !== undefined) {
+      ineligible('hooks:afterRead:adminThumbnail')
+    }
+    out.uh = 'null'
+    return
+  }
+  if (own?.kind !== 'uploadURLAfterRead' || !builder.upload || field.type !== 'text') {
+    return ineligible('hooks:afterRead')
+  }
+  for (const key of ['NEXT_BASE_PATH', 'NEXT_TRAILING_SLASH']) {
+    builder.volatile.push([process.env, key, process.env[key]])
+  }
+  const serverURL = watch(builder, builder.payload.config, 'serverURL')
+  builder.uploadServerURL = { value: serverURL }
+  const filename = uploadURLSentinel
+  const data = own.path === 'url' ? { filename } : { original: { filename } }
+  const result = list[0]({
+    data,
+    originalDoc: data,
+    req: { payload: { config: { serverURL } } },
+    value: undefined,
+  })
+  const parts = typeof result === 'string' ? result.split(uploadURLSentinel) : []
+  if (parts.length !== 2) {
+    ineligible('hooks:afterRead:probe')
+  }
+  out.uh = own.path
+  out.uu = parts
 }
 
 const richTextPlan = (builder: Builder, field: Any): string[] => {
@@ -161,7 +225,7 @@ const fieldPlan = (builder: Builder, field: Any): Record<string, unknown> => {
     out.l = 1
   }
   if (out.ad) {
-    watchEmptyHooks(builder, field, ['afterRead'])
+    afterReadHookPlan(builder, field, out)
     const access = watch(builder, field, 'access') as Any
     if (access !== undefined && access !== null) {
       const read = watch(builder, access, 'read')
@@ -317,13 +381,38 @@ const buildPlan = (config: Any, payload: Any): CollectionPlan => {
     hasRelations: false,
     payload,
     relations: new Set(),
+    upload: config?.upload,
     volatile: [],
   }
   try {
     if (!payload) {
       ineligible('payload')
     }
-    watchEmptyHooks(builder, config, readHooks)
+    watchEmptyHooks(
+      builder,
+      config,
+      readHooks.filter((name) => name !== 'beforeRead'),
+    )
+    const hooks = watch(builder, config, 'hooks') as Any
+    const beforeReadHooks = hooks ? (watch(builder, hooks, 'beforeRead') as Any) : undefined
+    let beforeRead = false
+    if (Array.isArray(beforeReadHooks) && beforeReadHooks.length > 0) {
+      if (
+        beforeReadHooks.length !== 1 ||
+        payloadOwnFunctions.get(beforeReadHooks[0])?.kind !== 'uploadLegacyFileDataBeforeRead' ||
+        !builder.upload ||
+        watch(builder, builder.upload, 'fileOperations')
+      ) {
+        ineligible('hooks:beforeRead')
+      }
+      beforeRead = true
+    } else if (
+      beforeReadHooks !== undefined &&
+      beforeReadHooks !== null &&
+      !Array.isArray(beforeReadHooks)
+    ) {
+      ineligible('hooks:beforeRead')
+    }
     if (typeof watch(builder, config, 'select') === 'function') {
       ineligible('select:function')
     }
@@ -346,11 +435,13 @@ const buildPlan = (config: Any, payload: Any): CollectionPlan => {
       collections,
       fields,
       globalBlocks: Object.fromEntries(builder.blocks),
+      su: builder.uploadServerURL ? (builder.uploadServerURL.value ?? null) : undefined,
       trashCollections: collections.filter((slug) => payload.collections[slug]?.config?.trash),
     })
     return {
       access,
       auth: Boolean(config.auth),
+      beforeRead,
       eligible: true,
       fieldAccess: builder.fieldAccess,
       hasRelations: builder.hasRelations,

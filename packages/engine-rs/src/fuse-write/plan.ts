@@ -7,11 +7,12 @@
  * Eligible: no collection hooks on the write paths and no root `afterError` hooks; every field
  * function on the path is Payload's own (`payloadOwnFunctions`, `defaultFieldValidators`) or a
  * compiled user `validate`; no
- * upload / auth collection, no joins, no custom ID (localization and drafts: WP-I's prepare and
+ * auth collection (upload collections: updates without a file only, `isUpload`), no joins, no custom ID (localization and drafts: WP-I's prepare and
  * WP-A's read plan decide; deletes guard scheduled publish).
  */
 import { defaultFieldValidators } from '../../../payload/src/fields/config/defaultFieldValidators.js'
 import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
+import { getBaseUploadFields } from '../../../payload/src/uploads/getBaseFields.js'
 import { laneFunction } from '../compile/index.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- sanitized configs are untyped here */
@@ -27,6 +28,11 @@ export type WritePlan =
       /** `versions.drafts.schedulePublish`: deletes also delete the scheduled publish jobs. */
       hasScheduledPublish: boolean
       slug: string
+      /**
+       * An upload collection: only updates without a file are fused, whose `data` holds none of
+       * these keys (the upload fields, `prefix`, `_objectKey`).
+       */
+      uploadKeys: null | Set<string>
       volatile: Volatile[]
     }
   | { eligible: false; reason: string; volatile: Volatile[] }
@@ -192,14 +198,41 @@ export const buildWritePlan = (collection: Any, payload: Any): WritePlan => {
   const builder: Builder = { volatile: [] }
   const config = collection.config
   try {
-    watchEmptyHooks(builder, config, writeHooks)
+    watchEmptyHooks(
+      builder,
+      config,
+      writeHooks.filter((name) => name !== 'beforeRead'),
+    )
+    // upload collections' own `beforeRead` (`withLegacyCloudUploadFileData`): only the find
+    // operations run collection `beforeRead` hooks, the writes' result reads do not
+    const beforeRead = config.hooks ? watch(builder, config.hooks, 'beforeRead') : undefined
+    if (
+      !isEmptyList(beforeRead) &&
+      !(
+        Array.isArray(beforeRead) &&
+        beforeRead.length === 1 &&
+        payloadOwnFunctions.get(beforeRead[0])?.kind === 'uploadLegacyFileDataBeforeRead'
+      )
+    ) {
+      ineligible('hooks:beforeRead')
+    }
     const rootHooks = watch(builder, payload.config, 'hooks')
     if (rootHooks && !isEmptyList(watch(builder, rootHooks, 'afterError'))) {
       ineligible('hooks:root:afterError')
     }
-    if (watch(builder, config, 'upload')) {
-      ineligible('upload')
+    const upload = watch(builder, config, 'upload')
+    if (upload && watch(builder, upload, 'fileOperations')) {
+      ineligible('upload:fileOperations')
     }
+    const uploadKeys = upload
+      ? new Set([
+          '_objectKey',
+          'prefix',
+          ...getBaseUploadFields({ collection: config, config: payload.config }).map((field) =>
+            'name' in field ? field.name : '',
+          ),
+        ])
+      : null
     if (watch(builder, config, 'auth')) {
       ineligible('auth')
     }
@@ -231,6 +264,7 @@ export const buildWritePlan = (collection: Any, payload: Any): WritePlan => {
       access,
       eligible: true,
       hasScheduledPublish,
+      uploadKeys,
       volatile: builder.volatile,
     }
   } catch (error) {

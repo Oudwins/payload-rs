@@ -119,6 +119,12 @@ type Builder = {
   payload: Any
   readsReq: boolean
   relations: Set<string>
+  slug: string
+  /**
+   * The upload URL hooks' `generateFilePathOrURL` results around the encoded filename, per hook
+   * path (`url`, `original.url`), as probed when the plan is built.
+   */
+  uploadURL: Record<string, [string, string]>
   volatile: Volatile[]
   warmup: { hooks: number[]; validators: number[] }
 }
@@ -143,12 +149,14 @@ export const buildWritePlan = ({
   payload: Any
 }) => {
   const builder: Builder = {
+    slug: collection.config.slug,
     fieldAccess: [],
     isGlobal: Boolean(global),
     isInRows: false,
     payload,
     readsReq: false,
     relations: new Set(),
+    uploadURL: {},
     volatile: [],
     warmup: { hooks: [], validators: [] },
   }
@@ -160,8 +168,9 @@ export const buildWritePlan = ({
     if (config.auth) {
       ineligible('auth')
     }
-    if (config.upload) {
-      ineligible('upload')
+    // upload collections: only updates without a file reach the lane (plan.ts, index.ts)
+    if (config.upload && watch(builder, config.upload, 'fileOperations')) {
+      ineligible('upload:fileOperations')
     }
     const drafts =
       config.versions && typeof config.versions === 'object' ? config.versions.drafts : undefined
@@ -240,6 +249,11 @@ export const buildWritePlan = ({
       schema: schemaPlan(Model.schema),
       // globals always have timestamps (their sanitization adds `createdAt` / `updatedAt`)
       timestamps: global ? true : config.timestamps !== false,
+      // the upload URL hooks (`uploadURLBeforeChange`): `req.payload.config.serverURL` and the
+      // relative URLs around the encoded filename
+      uploadURL: Object.keys(builder.uploadURL).length
+        ? { ...builder.uploadURL, serverURL: watch(builder, payload.config, 'serverURL') ?? null }
+        : undefined,
       // a unique compound index: the all-locales publish validation would read the database
       uniqueIndexes: (config.sanitizedIndexes ?? []).some((index: Any) => index.unique),
       v: 1,
@@ -299,10 +313,17 @@ const portedKinds = new Set([
   'rowIdDefaultValue',
 ])
 
-const ownKind = (fn: unknown, field?: Any) => {
+const ownKind = (fn: unknown, field?: Any, builder?: Builder) => {
   const own = typeof fn === 'function' ? payloadOwnFunctions.get(fn) : undefined
   if (!own) {
     return ineligible('field:userFunction')
+  }
+  if (own.kind === 'uploadURLBeforeChange') {
+    if (!builder || field?.name !== 'url' || field.type !== 'text') {
+      return ineligible('field:uploadURL:hook')
+    }
+    builder.uploadURL[own.path] = probeUploadURL(builder, fn as Any, own.path)
+    return own.path === 'url' ? 'uploadURLBeforeChange' : 'uploadURLBeforeChange:original'
   }
   if (own.kind === 'slugBeforeChange') {
     // the field's own `generateSlug` (`name` and `localized` as sanitization passed them)
@@ -318,6 +339,33 @@ const ownKind = (fn: unknown, field?: Any) => {
   }
   const kind = 'field' in own ? `${own.kind}:${own.field}` : own.kind
   return portedKinds.has(kind) ? kind : ineligible(`field:${own.kind}`)
+}
+
+const uploadURLSentinel = 'payloadUploadSentinel'
+
+/**
+ * What the upload URL hook returns around the encoded filename: `generateFilePathOrURL` with
+ * `relative: true` is `formatAdminURL` of `/<slug>/file/<encodeURIComponent(filename)>`, which
+ * depends on the closure's `config.routes.api` and on `NEXT_BASE_PATH` / `NEXT_TRAILING_SLASH`
+ * (read per call: watched).
+ */
+const probeUploadURL = (builder: Builder, hook: Any, path: string): [string, string] => {
+  for (const key of ['NEXT_BASE_PATH', 'NEXT_TRAILING_SLASH']) {
+    builder.volatile.push([process.env, key, process.env[key]])
+  }
+  const filename = uploadURLSentinel
+  const result = hook({
+    collection: { slug: builder.slug },
+    data: path === 'url' ? { filename } : { original: { filename } },
+    originalDoc: undefined,
+    req: { payload: { config: { serverURL: undefined } } },
+    value: undefined,
+  })
+  const parts = typeof result === 'string' ? result.split(uploadURLSentinel) : []
+  if (parts.length !== 2) {
+    return ineligible('field:uploadURL:probe')
+  }
+  return [parts[0]!, parts[1]!]
 }
 
 /**
@@ -383,7 +431,7 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
               ? userFunctionPlan(builder, hook, 0, hookArgKeys, 'field:hooks', (key) =>
                   key === 'field' ? (tab ? { ...field, type: 'tab' } : field) : undefined,
                 )
-              : ownKind(hook, field),
+              : ownKind(hook, field, builder),
           )
         }
       }
@@ -414,7 +462,12 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
     }
     const validate = watch(builder, field, 'validate')
     const known = typeof validate === 'function' ? defaultFieldValidators.get(validate) : undefined
-    if (!validate) {
+    if (
+      typeof validate === 'function' &&
+      payloadOwnFunctions.get(validate)?.kind === 'uploadFilenameValidate'
+    ) {
+      out.val = 'uploadFilename'
+    } else if (!validate) {
       // fields sanitization never saw (the timestamps): upstream validates nothing
     } else if (!known) {
       // a user function: compiled (FN_COMPILE_CONTRACT.md), evaluated by the prepare

@@ -319,6 +319,11 @@ const checkCreate = (args: Any) => {
     count(stats.ineligible, plan.reason)
     return undefined
   }
+  if (plan.uploadKeys) {
+    // generateFileData and the file writes of an upload create stay upstream's
+    count(stats.ineligible, 'upload:create')
+    return undefined
+  }
   const readPlan = getCollectionPlan(collection, payload)
   if (!readPlan.eligible) {
     count(stats.ineligible, `read:${readPlan.reason}`)
@@ -931,6 +936,34 @@ const serializedPerDocument = <T>(key: string, run: () => Promise<T>): Promise<T
  * `overrideAccess` a compiled update / delete access that grants (`true`, or a where constraint,
  * which the stored-document read combines with the id as upstream's does).
  */
+/**
+ * Why an upload collection's updateByID stays on the exact lane, if it does. Without a file,
+ * `overrideAccess` (no `sanitizeUploadData` / `mergeUploadDataWithDocument`), no `uploadEdits` in
+ * `req.query` and none of the upload fields in `data`, upstream's file steps change nothing:
+ * `generateFileData` returns `data` and no files (no reupload: no crop, resize or focal point
+ * edit), `deleteAssociatedFiles` / `uploadFiles` get no files, `runLocalFileUpdate` finds no local
+ * file change (the next document keeps the stored file fields) and `unlinkTempFiles` has no temp
+ * files.
+ */
+const uploadUpdateGuard = (args: Any, uploadKeys: Set<string>) => {
+  const { data, req } = args
+  if (!args.overrideAccess) {
+    return 'upload:access'
+  }
+  if (req.query?.uploadEdits) {
+    return 'upload:edits'
+  }
+  if (req.files !== undefined && req.files !== null && Object.keys(req.files).length > 0) {
+    return 'file'
+  }
+  for (const key of Object.keys(data)) {
+    if (uploadKeys.has(key)) {
+      return 'upload:data'
+    }
+  }
+  return undefined
+}
+
 const checkByID = (name: ByIDName, args: Any) => {
   const isUpdate = name === 'updateByID'
   if (!hasDataProperties(args, isUpdate ? updateArgKeys : deleteArgKeys)) {
@@ -980,6 +1013,17 @@ const checkByID = (name: ByIDName, args: Any) => {
   if (!plan.eligible) {
     count(stats.ineligible, plan.reason)
     return undefined
+  }
+  if (plan.uploadKeys) {
+    const reason = isUpdate ? uploadUpdateGuard(args, plan.uploadKeys) : 'upload:delete'
+    if (reason !== undefined) {
+      if (!isUpdate) {
+        // deleteByID deletes the files
+        count(stats.ineligible, reason)
+        return undefined
+      }
+      return guard(reason)
+    }
   }
   if (!isUpdate && plan.hasScheduledPublish) {
     // deleteByID's deleteScheduledPublishJobs (the jobs collection)
@@ -1410,6 +1454,10 @@ const checkBulk = (name: BulkName, args: Any) => {
   const plan = getWritePlan(collection, payload)
   if (!plan.eligible) {
     count(stats.ineligible, plan.reason)
+    return undefined
+  }
+  if (plan.uploadKeys) {
+    count(stats.ineligible, isUpdate ? 'upload:updateMany' : 'upload:delete')
     return undefined
   }
   if (!isUpdate && plan.hasScheduledPublish) {

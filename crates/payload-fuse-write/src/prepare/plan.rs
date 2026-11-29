@@ -114,6 +114,9 @@ pub enum OwnHook {
   AuthorshipBeforeChange(Authorship),
   /// A `slug` field's `generateSlug` (`custom`: the field has its own `slugify`).
   SlugBeforeChange { custom: bool },
+  /// An upload collection's `url` / `original.url` hook (`generateFilePathOrURL`, relative;
+  /// `original`: the `original` group's, which reads `original.filename`).
+  UploadUrlBeforeChange { original: bool },
 }
 
 impl OwnHook {
@@ -122,6 +125,8 @@ impl OwnHook {
       "rowIdBeforeChange" => OwnHook::RowIdBeforeChange,
       "slugBeforeChange" => OwnHook::SlugBeforeChange { custom: false },
       "slugBeforeChange:custom" => OwnHook::SlugBeforeChange { custom: true },
+      "uploadURLBeforeChange" => OwnHook::UploadUrlBeforeChange { original: false },
+      "uploadURLBeforeChange:original" => OwnHook::UploadUrlBeforeChange { original: true },
       "authorshipBeforeValidate:createdBy" => OwnHook::AuthorshipBeforeValidate(Authorship::CreatedBy),
       "authorshipBeforeValidate:updatedBy" => OwnHook::AuthorshipBeforeValidate(Authorship::UpdatedBy),
       "authorshipBeforeChange:createdBy" => OwnHook::AuthorshipBeforeChange(Authorship::CreatedBy),
@@ -156,6 +161,8 @@ pub enum Validate {
   Default(Validator, JsVal),
   /// A compiled user function (FN_COMPILE_CONTRACT.md), evaluated in Rust.
   User(UserFn),
+  /// An upload collection's `filename` validator (`validateUploadFilename`).
+  UploadFilename,
 }
 
 /// A user function of the write path compiled by the function compiler (writePlan.ts
@@ -415,6 +422,39 @@ pub struct WritePlan {
   /// `collection.sanitizedIndexes` has a unique compound index (`validateUniqueConstraints`
   /// reads the database for it).
   pub unique_indexes: bool,
+  /// An upload collection's URL hooks (`OwnHook::UploadUrlBeforeChange`).
+  pub upload_url: Option<UploadUrl>,
+}
+
+/// What the upload URL hooks need (writePlan.ts `probeUploadURL`): the relative URL around the
+/// encoded filename per hook (`url`, `original.url`) and `req.payload.config.serverURL`.
+#[derive(Clone, Debug, Default)]
+pub struct UploadUrl {
+  pub url: Option<(String, String)>,
+  pub original: Option<(String, String)>,
+  pub server_url: Option<String>,
+}
+
+fn decode_upload_url(json: Option<&Json>) -> Result<Option<UploadUrl>, String> {
+  let Some(json) = json else {
+    return Ok(None);
+  };
+  let around = |key: &str| -> Result<Option<(String, String)>, String> {
+    match json.get(key) {
+      None => Ok(None),
+      Some(Json::Array(parts)) => match parts.as_slice() {
+        [Json::String(before), Json::String(after)] => Ok(Some((before.clone(), after.clone()))),
+        _ => Err(bad("uploadURL")),
+      },
+      Some(_) => Err(bad("uploadURL")),
+    }
+  };
+  let server_url = match json.get("serverURL") {
+    None | Some(Json::Null) => None,
+    Some(Json::String(url)) => Some(url.clone()),
+    Some(_) => return Err(bad("uploadURL.serverURL")),
+  };
+  Ok(Some(UploadUrl { url: around("url")?, original: around("original.url")?, server_url }))
 }
 
 fn bad(what: &str) -> String {
@@ -491,6 +531,7 @@ pub fn decode(text: &str) -> Result<WritePlan, String> {
     slug,
     timestamps: flag("timestamps"),
     unique_indexes: flag("uniqueIndexes"),
+    upload_url: decode_upload_url(json.get("uploadURL"))?,
     validate_collections: JsVal::obj(collections),
     validate_config: JsVal::obj(config),
     versions,
@@ -554,6 +595,7 @@ fn decode_field(json: &Json) -> Result<Field, String> {
   let validate = match json.get("val") {
     None => Validate::None,
     Some(Json::Bool(true)) => Validate::True,
+    Some(Json::String(name)) if name == "uploadFilename" => Validate::UploadFilename,
     Some(Json::String(name)) => {
       let validator = Validator::from_name(name).ok_or_else(|| bad("field.val"))?;
       Validate::Default(validator, json.get("vo").map(JsVal::from_json).unwrap_or_else(|| JsVal::obj(JsObj::new())))

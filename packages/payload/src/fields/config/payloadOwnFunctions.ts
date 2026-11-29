@@ -49,6 +49,42 @@ export type PayloadOwnFunction =
       editorConfig: unknown
       kind: 'lexicalValidate'
     }
+  | UploadOwnFunction
+
+/** Payload's own functions of upload collections (uploads/getBaseFields.ts, collections/config/sanitize.ts). */
+type UploadOwnFunction =
+  | {
+      /**
+       * An upload collection's `beforeRead` hook (collections/config/sanitize.ts):
+       * `withLegacyCloudUploadFileData`.
+       */
+      kind: 'uploadLegacyFileDataBeforeRead'
+    }
+  | {
+      /**
+       * An upload collection's `url` (`path: 'url'`) or `original.url` (`path: 'original.url'`)
+       * field `beforeChange` hook (uploads/getBaseFields.ts): `generateFilePathOrURL` with
+       * `relative: true`.
+       */
+      kind: 'uploadURLBeforeChange'
+      path: 'original.url' | 'url'
+    }
+  | {
+      /**
+       * An upload collection's `url` / `original.url` field `afterRead` hook:
+       * `generateFilePathOrURL` with `relative: false`.
+       */
+      kind: 'uploadURLAfterRead'
+      path: 'original.url' | 'url'
+    }
+  | {
+      /** An upload collection's `filename` field `validate` (`validateUploadFilename`). */
+      kind: 'uploadFilenameValidate'
+    }
+  | {
+      /** An upload collection's `thumbnailURL` field `afterRead` hook. */
+      kind: 'uploadThumbnailURLAfterRead'
+    }
 
 /**
  * Functions Payload itself installs in sanitized configs (field hooks and default values), by

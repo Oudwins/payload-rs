@@ -22,7 +22,7 @@ use payload_fn_ir::{FnId, Value as FnValue, guard, lanes};
 
 use crate::backend::{Bail, FuseResult};
 use crate::populate::{DocLoads, PopRun};
-use crate::plan::{CollectionPlan, DefaultValue, Field, Kind, RelationTo};
+use crate::plan::{CollectionPlan, DefaultValue, Field, Kind, RelationTo, UploadHook};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectMode {
@@ -103,6 +103,8 @@ enum Job<'a> {
   Default { path: Vec<Seg>, key: String, value: JsVal },
   /// a field's `promise()` after `await field.access.read(...)`
   Rest(Rest<'a>),
+  /// a field's `promise()` after `siblingDoc[key] = await hook(...)` (`value`: its result)
+  Hooked { rest: Rest<'a>, key: String, value: JsVal },
 }
 
 struct Rest<'a> {
@@ -328,7 +330,46 @@ impl<'a> Walk<'a, '_, '_, '_> {
         self.block = rest.block;
         self.rest(rest.field, root, rest.at_root, rest.parent_localized, rest.select.as_ref(), rest.select_mode, rest.state)
       }
+      Job::Hooked { rest, key, value } => {
+        if !matches!(value, JsVal::Undefined) {
+          let target = resolve(root, &rest.path).ok_or_else(|| Bail::new("hook:target"))?;
+          obj_mut(target).ok_or_else(|| Bail::new("hook:target"))?.insert(key, value);
+        }
+        self.path = rest.path;
+        self.block = rest.block;
+        self.rest(rest.field, root, rest.at_root, rest.parent_localized, rest.select.as_ref(), rest.select_mode, rest.state)
+      }
     }
+  }
+
+  /// An upload collection's own `afterRead` hook of `field` on the current sibling document,
+  /// called with `data` and `originalDoc` the document (`root`).
+  fn upload_hook(&self, hook: &UploadHook, name: &str, root: &JsVal) -> FuseResult<JsVal> {
+    let UploadHook::Url { original, before, after } = hook else {
+      return Ok(JsVal::Null);
+    };
+    let value = resolve_ref(root, &self.path).and_then(|doc| get(Some(doc), name)).cloned().unwrap_or(JsVal::Undefined);
+    if value.truthy() {
+      let Some(url) = value.as_str() else {
+        // `urlOrPath.startsWith` of a non-string throws
+        return Err(Bail::new("uploadURL:value"));
+      };
+      let server_url = self.args.plan.server_url.as_deref();
+      if !url.starts_with('/') && server_url.is_none_or(|server_url| !url.starts_with(server_url)) {
+        // an external URL
+        return Ok(value);
+      }
+    }
+    let holder = if *original { get(Some(root), "original") } else { Some(root) };
+    let filename = get(holder, "filename").cloned().unwrap_or(JsVal::Undefined);
+    if !filename.truthy() {
+      return Ok(JsVal::Null);
+    }
+    let Some(filename) = filename.as_str() else {
+      // `encodeURIComponent` of a non-string (its `toString`)
+      return Err(Bail::new("uploadURL:filename"));
+    };
+    Ok(JsVal::str(format!("{before}{}{after}", encode_uri_component(filename))))
   }
 
   /// `promise()` of one field up to its access call (the rest: [`Walk::rest`]).
@@ -434,7 +475,26 @@ impl<'a> Walk<'a, '_, '_, '_> {
       _ => {}
     }
 
-    // field hooks: none on a fused path; virtual: none
+    // field hooks: an upload collection's own URL hooks only (`await callUserFunction(hook)` of a
+    // synchronous hook: the rest of the field resumes one tick later); virtual: none
+    if let (true, Some(hook)) = (ad, &field.upload_hook) {
+      if removed || should_localize || (field.read_access.is_some() && args.field_access.is_some()) {
+        return Err(Bail::new("hook:uploadURL"));
+      }
+      let value = self.upload_hook(hook, name, root)?;
+      let rest = Rest {
+        path: self.path.clone(),
+        block: self.block.clone(),
+        field,
+        at_root,
+        parent_localized,
+        select: select.cloned(),
+        select_mode,
+        state: FieldState { removed, hoist, should_localize, can_read: true },
+      };
+      self.enqueue(1, Job::Hooked { rest, key: name.to_string(), value });
+      return Ok(());
+    }
     let mut state = FieldState { removed, hoist, should_localize, can_read: true };
     if let (true, Some(index), Some(_)) = (ad, field.read_access, &args.field_access) {
       // `overrideAccess ? true : await field.access.read(...)`: called now, the rest of the field
@@ -1124,4 +1184,18 @@ fn lexical_nodes(children: Option<&JsVal>, active: &std::collections::HashSet<St
     }
   }
   Ok(())
+}
+
+/// JS `encodeURIComponent` of a well-formed string: UTF-8 percent-encoding of everything but
+/// `A-Z a-z 0-9 - _ . ! ~ * ' ( )`.
+fn encode_uri_component(text: &str) -> String {
+  let mut out = String::with_capacity(text.len());
+  for byte in text.bytes() {
+    if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+      out.push(byte as char);
+    } else {
+      out.push_str(&format!("%{byte:02X}"));
+    }
+  }
+  out
 }

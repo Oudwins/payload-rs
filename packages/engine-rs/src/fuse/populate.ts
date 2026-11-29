@@ -291,7 +291,8 @@ const relatedEntry = ({
     return undefined
   }
   const plan = getCollectionPlan(collection, payload)
-  if (!plan.eligible) {
+  // population's finds run the collection's `beforeRead` hooks
+  if (!plan.eligible || plan.beforeRead) {
     return undefined
   }
   const config = collection.config

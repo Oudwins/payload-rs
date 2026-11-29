@@ -1192,6 +1192,9 @@ impl Reader<'_> {
       if field.localized {
         return Err(Unsupported("localized").into());
       }
+      if field.upload_hook.is_some() {
+        return Err(Unsupported("upload hook").into());
+      }
       match field.kind {
         Kind::Group => {
           if matches!(obj.get(name), None | Some(Out::Undefined)) {
