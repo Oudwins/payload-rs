@@ -1954,6 +1954,71 @@ driver lane 4/4, glue 33/33, HTTP lanes 18/18, fn-compile 40/40, corpus 39/39, l
 104/104 (default and shadow), packaging OK; SQLite `--fuse shadow` with no test worse than the
 baseline by name.
 
+**Draft reads, code and ui fields (WP-AK, 2026-11-29)**.
+
+- **Fused draft reads** (FUSE_CONTRACT.md sections 3, 8 and 9): `find` / `findByID` with `draft`
+  on a collection with drafts read db-mongodb's `queryDrafts` on the fused lane (versions
+  collection, `latest: true`, the version → document reshape natively); findByID runs upstream's
+  three reads as far as upstream does. Joins of drafts collections read with `draft` join the
+  latest versions, and population's nested finds with `draft` read `queryDrafts` too. With
+  `overrideAccess` only: without it the draft read's `validateQueryPaths` of the version paths
+  calls `getEntityPermissions` (guard `draft:access`; such nested finds stay unserved).
+- **Effect on the writes**: the result read of a draft save, a create as draft and a publish
+  populates `author`, whose `posts` join is on a drafts collection read with `draft`; it was
+  `populate:related` (bail and backoff) and is now served, so these writes are fused.
+- **code and ui fields** in the write plan and prepare (section 12.6): `code` is a String path
+  with the `code` validator; `ui` holds no data (`fieldAffectsData` false), only its
+  `admin.condition` runs. Corpus groups `code create` / `code update` (11 cases, all equal).
+- **Not built: a fused restore.** `restoreVersion` is not updateByID: it reads the version by its
+  own id (`findVersions` with `locale: 'all'`), authorizes each restored status with `data: {
+  _status }`, reads the parent with `locale: 'all'` and `getLatestCollectionVersion`, hoists both
+  to the validation locale (two `afterRead`s), runs beforeValidate on the version's data with an
+  isolated `req` (`locale` = the default locale, `fallbackLocale: null`) and `isRestoringVersion`,
+  beforeChange with `docWithLocales` = the version's data, then sets `updatedAt` to an ISO string
+  and `_status` before `updateOne` and `saveVersion('restoreVersion')`. The prepare's
+  `prepare_update` takes the caller's data against the stored document; a restore needs a new
+  prepare entry (version data as `data`, the hoisted docs, the validation locale) and a driver
+  whose document read depends on the version read, each corpus-proven first. Its perf scenarios
+  stay at 0.97-0.99x of TS (`restoreGlobalVersion` 0.88-0.96x).
+
+Measured (MongoDB, complex, 1k posts, release addon, CPUs 16-31, categories versions and create,
+4 interleaved rounds of `ts` and `rs` per run; before: rust-engine-port e0580cdc; two runs of each
+tree, alternating before / after / before / after; `ts/rs`, 95% interval over the rounds; typical
+has no versions or drafts):
+
+| scenario                      | before (two runs)                  | after (two runs)                   |
+| ----------------------------- | ---------------------------------- | ---------------------------------- |
+| versions category             | 1.31 [1.28-1.34], 1.32 [1.28-1.36] | 1.50 [1.44-1.57], 1.49 [1.41-1.57] |
+| create category               | 1.75 [1.66-1.84], 1.73 [1.64-1.82] | 2.01 [1.84-2.19], 2.08 [2.01-2.15] |
+| save draft (local)            | 0.97 [0.92-1.03], 0.98 [0.93-1.02] | 2.15 [1.51-3.04], 1.84 [1.46-2.32] |
+| `PATCH /posts/:id?draft=true` | 0.94 [0.87-1.02], 0.94 [0.86-1.03] | 2.22 [2.09-2.36], 2.12 [1.52-2.96] |
+| create as draft               | 1.01 [0.96-1.06], 0.98 [0.92-1.04] | 2.86 [2.65-3.08], 2.69 [2.26-3.21] |
+| findByID draft                | 1.46 [1.39-1.53], 1.50 [1.42-1.60] | 2.46 [2.30-2.63], 2.48 [2.41-2.56] |
+| find drafts                   | 1.09 [1.02-1.16], 1.09 [1.03-1.16] | 1.16 [1.12-1.19], 1.14 [1.12-1.16] |
+| publish                       | 1.82 [1.56-2.11], 2.05 [1.52-2.76] | 2.34 [1.58-3.47], 2.22 [1.51-3.28] |
+| restoreVersion                | 0.97 [0.93-1.02], 1.03 [0.87-1.21] | 0.99 [0.96-1.02], 0.98 [0.95-1.02] |
+
+rs medians: save draft 13.5-14.0 → 5.5-7.3 ms, REST save draft 16.5-17.2 → 6.9-7.1 ms, create as
+draft 13.4-13.8 → 4.9-5.0 ms, findByID draft 0.76 → 0.45 ms. The other versions reads are
+unchanged within the spread (they read versions, not drafts). `find drafts` uses more CPU than TS
+(3.7 against 2.6 ms per call): busy polling during its nested reads.
+
+Counters, full MongoDB harness (round 29's runs `v29_m` / `v29_mf` → WP-AK's `wpak_m` /
+`wpak_mf`): the read guard `draft` 154 → 0 (`draft:access` 3), read hits 3492 → 3571 (default)
+and 3531 → 3632 compared (shadow); write bails `plan:field:ui` 38 → 0 and `plan:field:code` 33 → 0;
+fused writes served 4419 creates, 578 updateByID, 6 update-many, 240 deleteByID, 216 delete-many
+(round 29: 4370 / 561 / 6 / 240 / 216).
+
+Bars on the final tree (release addon, mongod 8.2 rs0 on :27058, CPUs 16-31): the MongoDB harness
+`--engine default` and `--fuse shadow --fuse-writes shadow` 3330 / 164 / 422, equal to
+`.rs-baseline/mongodb-all.json` (test/cli differs by the worktree path; emulators and hmr absent),
+0 lane-shadow and 0 fused-write differences; the 8 shadow files 971 / 0 / 46, 0 divergences;
+parity 503/503 twice; driver lane 4/4, glue 33/33, HTTP lanes 18/18, fn-compile 40/40, corpus
+41/41, lane suites 112/112 (default and shadow; new: `fuse-populate/drafts.int.spec.ts`, 7 cases,
+also passing on the TS engine, and a code / ui write case), default-path check OK, packaging OK.
+SQLite was not rerun: `payload-fuse` is unchanged (the changes are in `payload-fuse-mongo`, the
+write prepare and src/fuse's MongoDB target).
+
 Perf suite (WP-K, 2026-11-25, test/__rs/perf, MongoDB 1k posts, release addon, packed install
 verified against the builds: engine-rs dist, payload and db-mongodb dist files and the addon
 byte-identical; `ts/rs` ratios, per scenario the median of 3 processes per variant, geometric
