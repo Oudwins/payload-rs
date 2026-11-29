@@ -250,6 +250,25 @@ export default buildConfigWithDefaults({
         fields: [{ name: 'title', type: 'text' }],
       },
       {
+        // code and ui fields: a code field is a String path with the `code` validator, a ui field
+        // holds no data
+        slug: 'snippets',
+        fields: [
+          { name: 'title', type: 'text' },
+          { name: 'source', type: 'code', admin: { language: 'ts' }, required: true },
+          { name: 'help', type: 'ui' },
+          {
+            name: 'lines',
+            type: 'array',
+            fields: [
+              { name: 'line', type: 'code' },
+              { name: 'marker', type: 'ui' },
+            ],
+          },
+        ],
+        versions: true,
+      },
+      {
         // slug fields: updates keeping the stored slug are fused, everything that looks one up
         // runs the exact lane
         slug: 'slugged',

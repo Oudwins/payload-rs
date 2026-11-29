@@ -1157,6 +1157,41 @@ test.suite('fuse-writes', { config: './config.ts' }, () => {
     }
   })
 
+  test('should write code and ui fields', async ({ payload }) => {
+    const hitsBefore = { ...fuseWriteStats()?.hits }
+
+    const created = await payload.create({
+      collection: 'snippets',
+      data: { help: 'dropped', lines: [{ line: 'a()' }, { marker: 1 }], source: 'let x = 1' },
+      depth: 0,
+      overrideAccess: true,
+    })
+    const updated = await payload.update({
+      id: created.id,
+      collection: 'snippets',
+      data: { source: 'let y = 2' },
+      depth: 0,
+      overrideAccess: true,
+    })
+    const invalid = await payload
+      .create({ collection: 'snippets', data: { title: 'no source' }, overrideAccess: true })
+      .catch((error: Error) => error.name)
+
+    expect(created).toMatchObject({ lines: [{ line: 'a()' }, {}], source: 'let x = 1' })
+    expect(Object.keys(created)).not.toContain('help')
+    expect(updated.source).toBe('let y = 2')
+    expect(invalid).toBe('ValidationError')
+    const hits = fuseWriteStats()?.hits
+    if (
+      hits &&
+      process.env.PAYLOAD_RS_FUSE_WRITES !== 'off' &&
+      process.env.PAYLOAD_ENGINE !== 'ts'
+    ) {
+      expect(hits.create).toBeGreaterThanOrEqual((hitsBefore.create ?? 0) + 1)
+      expect(hits.updateByID).toBeGreaterThanOrEqual((hitsBefore.updateByID ?? 0) + 1)
+    }
+  })
+
   test('should have served writes without lane differences', async () => {
     const stats = fuseWriteStats()
 
