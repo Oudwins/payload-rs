@@ -35,6 +35,11 @@ export type PopulationContext = {
    * upstream populates a write's result inside the operation's transaction, src/fuse-write).
    */
   loadTransactionID?: unknown
+  /**
+   * the `fallbackLocale` of the operation's own `afterRead` when it is not `req.fallbackLocale`
+   * (its loads' keys; a global update's: `null`)
+   */
+  ownFallbackLocale?: unknown
   /** the `overrideAccess` the operation's own `afterRead` gets (its loads' keys) */
   ownOverrideAccess: Any
   payload: Any
@@ -419,7 +424,8 @@ const cacheKey = (
     depth,
     docID,
     draft: draft as boolean,
-    fallbackLocale: req.fallbackLocale,
+    fallbackLocale:
+      isOwn && 'ownFallbackLocale' in context ? context.ownFallbackLocale : req.fallbackLocale,
     locale: req.locale,
     overrideAccess: isOwn ? context.ownOverrideAccess : Boolean(args.overrideAccess),
     populate: args.populate,

@@ -18,6 +18,7 @@ import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { getSelectMode } from '../../../payload/src/utilities/getSelectMode.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { sanitizeFallbackLocale } from '../../../payload/src/utilities/sanitizeFallbackLocale.js'
 import { sanitizeSelect } from '../../../payload/src/utilities/sanitizeSelect.js'
 import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
 import { getQueryDraftsSelect } from '../../../payload/src/versions/drafts/getQueryDraftsSelect.js'
@@ -1013,6 +1014,20 @@ const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | u
       : undefined
   if (typeof population === 'string') {
     return guard(population)
+  }
+  if (population && isOperationResult) {
+    // a global update's `afterRead` gets `fallbackLocale: null`: its loads' keys hold `null`, and
+    // their nested finds' `createPayloadRequest` sanitizes it, which must give the request's
+    const localization = payload.config.localization
+    if (
+      localization &&
+      JSON.stringify([
+        sanitizeFallbackLocale({ fallbackLocale: null, locale: req.locale, localization }),
+      ]) !== JSON.stringify([req.fallbackLocale])
+    ) {
+      return guard('global:populate:fallbackLocale')
+    }
+    population.context.ownFallbackLocale = null
   }
   const db = encodeDb(
     target,

@@ -2117,6 +2117,14 @@ by the `globalUpdate` drop-in of src/ops-global), target `prepareGlobalUpdate`
 - **Population**: data relating to a collection the result read's population does not serve
   guards `populate:unserved`; a stored value of such a relationship bails after the stored read,
   before any write (`up`, as updateByID's).
+- **Population** of the result (`afterRead` with `fallbackLocale: null`): its own loads' dataloader
+  keys hold `null` (`ownFallbackLocale`); their nested finds' `createPayloadRequest` sanitizes it,
+  so with localization the call is fused only when that gives `req.fallbackLocale`
+  (`global:populate:fallbackLocale`).
+- **Adapter methods**: a replaced `createGlobal`, `createGlobalVersion`, `findGlobal`,
+  `findGlobalVersions` or `updateGlobal` (e.g. a spy) keeps the update on the exact lane
+  (`mongo:adapter-methods:global`), a replaced `findGlobal` the reads
+  (`mongo:adapter-methods:findGlobal`).
 - **Shadow**: as updateByID's, with the state reads of the global's document, its versions and its
   locks, and the fused `caller_data` replayed onto the data before the call compared with what the
   exact lane left in `args.data`.
