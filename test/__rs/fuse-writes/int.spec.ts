@@ -751,6 +751,50 @@ const uploadUpdates = (): Case[] => {
   ].map((c) => ({ ...c, collection: 'media' }))
 }
 
+/**
+ * Creates of an upload collection with a file, from the data `generateFileData` gives the Rust
+ * prepare (the split prepare of src/fuse-write/upload.ts): the file's name, type and size, its
+ * original, focal point and dimensions (`fileData` creates without a file, where upstream's
+ * `generateFileData` returns the data as it is).
+ */
+const uploadFileCreates = (): Case[] => {
+  const fileData = (filename: string, extra: Record<string, unknown> = {}) => ({
+    alt: 'a',
+    filename,
+    filesize: 10,
+    focalX: 50,
+    focalY: 50,
+    mimeType: 'text/plain',
+    original: {
+      _objectKey: undefined,
+      filename,
+      filesize: 10,
+      mimeType: 'text/plain',
+      prefix: undefined,
+      url: `/api/fileData/file/${encodeURIComponent(filename)}`,
+    },
+    ...extra,
+  })
+  return [
+    { name: 'text file', data: fileData('a-original.txt') },
+    { name: 'encoded filename', data: fileData("a b#?%ü€'(x)-original.txt") },
+    {
+      name: 'image dimensions',
+      data: fileData('i-original.png', {
+        height: 20,
+        mimeType: 'image/png',
+        width: 10,
+      }),
+    },
+    { name: 'no focal point', data: { ...fileData('f-original.txt'), focalX: undefined } },
+    { name: 'prefix', data: fileData('p-original.txt', { prefix: 'folder' }) },
+    { name: 'no original', data: { ...fileData('n-original.txt'), original: undefined } },
+    { name: 'no file', data: { alt: 'only metadata' } },
+    { name: 'refused filename', data: fileData('../a.txt') },
+    { name: 'windows absolute filename', data: fileData('C:\\a.txt') },
+  ].map((c) => ({ ...c, collection: 'fileData' }))
+}
+
 const jsonCases = (): Case[] =>
   [
     { name: 'object', data: { data: { a: 1, b: [true, null, 'x'] }, required: { r: 1 } } },
@@ -1440,6 +1484,12 @@ test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
     const f = await fixtures(payload)
     await runAll(payload, 'upload update', uploadUpdates(), f)
     finish('upload update')
+  })
+
+  test('upload collection creates with a file', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'upload file create', uploadFileCreates(), f)
+    finish('upload file create')
   })
 
   test('json creates', async ({ payload }) => {

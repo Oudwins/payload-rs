@@ -305,6 +305,12 @@ export default buildConfigWithDefaults({
         upload: { staticDir: path.resolve(dirname, 'media') },
       },
       {
+        // upload creates whose data is `generateFileData`'s output (no file: it returns the data)
+        slug: 'fileData',
+        fields: [{ name: 'alt', type: 'text' }],
+        upload: { filesRequiredOnCreate: false, staticDir: path.resolve(dirname, 'file-data') },
+      },
+      {
         slug: 'withUploads',
         fields: [
           { name: 'image', type: 'upload', relationTo: 'media' },
