@@ -13,6 +13,7 @@ mod fuse;
 mod fuse_write;
 mod fuse_write_prepare;
 mod runtime;
+mod settle;
 mod mongo_live;
 mod mongo_live_write;
 mod mongo_schema;

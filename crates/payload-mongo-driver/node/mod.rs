@@ -2,7 +2,7 @@
 //! payload-node with `#[path]`. Contract: packages/engine-rs/MONGO_DRIVER_CONTRACT.md "napi surface".
 //!
 //! Every lane call returns a promise settled from the driver runtime through a deferred (one
-//! threadsafe-function wakeup on the JS thread). A lane call never rejects: it resolves with the
+//! wake-up of the JS thread, crate::settle). A lane call never rejects: it resolves with the
 //! result JSON text, or with `"!<reason>"` when it must be re-run on the mongoose lane (JSON text
 //! never starts with `!`).
 
@@ -12,8 +12,6 @@ use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
 use payload_mongo_driver::{ConnectSpec, LaneError, ReadTarget};
-
-type Resolver<T> = Box<dyn FnOnce(Env) -> Result<T> + Send>;
 
 /// The driver lane API version (MONGO_DRIVER_CONTRACT.md); the glue requires it.
 const API_VERSION: u32 = 2;
@@ -38,7 +36,7 @@ fn spawn_lane<'env>(
   job: impl std::future::Future<Output = std::result::Result<String, LaneError>> + Send + 'static,
 ) -> Result<Object<'env>> {
   CALLS.fetch_add(1, Ordering::Relaxed);
-  let (deferred, promise) = env.create_deferred::<String, Resolver<String>>()?;
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match job.await {
       Ok(text) => {
@@ -83,7 +81,7 @@ pub fn mongo_driver_connect<'env>(env: &'env Env, url: String, spec_json: String
     replica_set: string("replicaSet"),
     server_selection_timeout_ms: number("serverSelectionTimeoutMS"),
   };
-  let (deferred, promise) = env.create_deferred::<String, Resolver<String>>()?;
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     match payload_mongo_driver::connect(&url, connect_spec).await {
       Ok(info) => {
@@ -103,7 +101,7 @@ pub fn mongo_driver_connect<'env>(env: &'env Env, url: String, spec_json: String
 
 #[napi]
 pub fn mongo_driver_close<'env>(env: &'env Env, client: u32) -> Result<Object<'env>> {
-  let (deferred, promise) = env.create_deferred::<(), Resolver<()>>()?;
+  let (deferred, promise) = crate::settle::create::<()>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     payload_mongo_driver::close(client).await;
     deferred.resolve(Box::new(|_| Ok(())));
@@ -174,7 +172,7 @@ pub fn mongo_driver_aggregate<'env>(env: &'env Env, client: u32, plan: u32, args
 #[napi]
 pub fn mongo_driver_aggregate_raw<'env>(env: &'env Env, client: u32, args: BufferSlice) -> Result<Object<'env>> {
   let decoded = read_args(&args);
-  let (deferred, promise) = env.create_deferred::<Buffer, Resolver<Buffer>>()?;
+  let (deferred, promise) = crate::settle::create::<Buffer>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let result = async {
       let mut args = decoded?;
@@ -202,7 +200,7 @@ pub fn mongo_driver_command<'env>(
   command: BufferSlice,
 ) -> Result<Object<'env>> {
   let command = payload_mongo_driver::mongodb::bson::Document::from_reader(&*command).map_err(|e| Error::new(Status::InvalidArg, e.to_string()))?;
-  let (deferred, promise) = env.create_deferred::<Buffer, Resolver<Buffer>>()?;
+  let (deferred, promise) = crate::settle::create::<Buffer>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     match payload_mongo_driver::command(client, database, command).await {
       Ok(reply) => {
@@ -241,7 +239,7 @@ pub fn mongo_driver_write<'env>(
     _ => return Err(Error::new(Status::InvalidArg, "unknown write result")),
   };
   let flags = payload_mongo_driver::Flags { allow_additional_keys };
-  let (deferred, promise) = env.create_deferred::<String, Resolver<String>>()?;
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match payload_mongo_driver::write(client, database, command, plan, flags, result).await {
       Ok(text) => text,
@@ -263,7 +261,7 @@ pub fn mongo_driver_txn_begin(client: u32) -> u32 {
 /// `{ message, code?, codeName?, errorLabels? }` JSON.
 #[napi]
 pub fn mongo_driver_txn_end<'env>(env: &'env Env, txn: u32, commit: bool) -> Result<Object<'env>> {
-  let (deferred, promise) = env.create_deferred::<String, Resolver<String>>()?;
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = payload_mongo_driver::txn_end(txn, commit).await.err().unwrap_or_default();
     deferred.resolve(Box::new(move |_| Ok(text)));
@@ -281,7 +279,7 @@ pub fn mongo_driver_txn_command<'env>(
   command: BufferSlice,
 ) -> Result<Object<'env>> {
   let command = payload_mongo_driver::mongodb::bson::Document::from_reader(&*command).map_err(|e| Error::new(Status::InvalidArg, e.to_string()))?;
-  let (deferred, promise) = env.create_deferred::<Buffer, Resolver<Buffer>>()?;
+  let (deferred, promise) = crate::settle::create::<Buffer>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     match payload_mongo_driver::txn_command(txn, database, command).await {
       Ok(reply) => {

@@ -57,8 +57,6 @@ pub fn fuse_run_sqlite(
   payload_fuse::run(&backend, conn_id, &request_json)
 }
 
-type Resolver = Box<dyn FnOnce(Env) -> Result<Either<String, Buffer>> + Send>;
-
 #[napi]
 pub fn fuse_run_mongo<'env>(
   env: &'env Env,
@@ -70,7 +68,7 @@ pub fn fuse_run_mongo<'env>(
 ) -> Result<Object<'env>> {
   // decoded on the runtime: the JS thread only copies the bytes
   let reads = reads.to_vec();
-  let (deferred, promise) = env.create_deferred::<Either<String, Buffer>, Resolver>()?;
+  let (deferred, promise) = crate::settle::create::<Either<String, Buffer>>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match MongoReads::decode(&reads) {
       Ok(reads) => payload_fuse_mongo::run(client, transform_plan, reads, request_json).await,

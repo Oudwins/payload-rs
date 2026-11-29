@@ -7,10 +7,6 @@ use napi_derive::napi;
 use payload_fuse_mongo::MongoReads;
 use payload_fuse_write::{ResultRead, decode_statements, exec};
 
-type Resolver = Box<dyn FnOnce(Env) -> Result<String> + Send>;
-type ListResolver = Box<dyn FnOnce(Env) -> Result<Vec<String>> + Send>;
-type OpResolver = Box<dyn FnOnce(Env) -> Result<Vec<Either<String, Buffer>>> + Send>;
-
 /// `fuseWriteMongoOp(client, txn, op, plan?, requestJson?, reads?, state?)`: one fused write
 /// operation (crates/payload-fuse-write `ops`: the request names the operation and carries its
 /// prepared documents, or the Rust prepare's input), its result read and the commit in the
@@ -44,7 +40,7 @@ pub fn fuse_write_mongo_op<'env>(
 ) -> Result<Object<'env>> {
   // decoded on the runtime: the JS thread only copies the bytes
   let (op, reads, state) = (op.to_vec(), reads.map(|reads| reads.to_vec()), state.map(|state| state.to_vec()));
-  let (deferred, promise) = env.create_deferred::<Vec<Either<String, Buffer>>, OpResolver>()?;
+  let (deferred, promise) = crate::settle::create::<Vec<Either<String, Buffer>>>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let raw = payload_mongo_driver::mongodb::bson::RawDocument::from_bytes(&op);
     if let Ok(doc) = raw {
@@ -183,7 +179,7 @@ pub fn fuse_write_mongo_version<'env>(
   database: Option<String>,
 ) -> Result<Object<'env>> {
   let filter = filter.to_vec();
-  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  let (deferred, promise) = crate::settle::create::<Vec<String>>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let outcome = payload_fuse_write::by_id::restored_version(client, txn, database, collection, &filter).await;
     deferred.resolve(Box::new(move |_| Ok(outcome)));
@@ -206,7 +202,7 @@ pub fn fuse_write_mongo_find<'env>(
   reads: BufferSlice,
 ) -> Result<Object<'env>> {
   let reads = reads.to_vec();
-  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  let (deferred, promise) = crate::settle::create::<Vec<String>>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let outcome = match MongoReads::decode(&reads) {
       Ok(reads) => payload_fuse_write::bulk::find(client, txn, &ResultRead { plan, reads, request_json, functions: Vec::new() }).await,
@@ -288,7 +284,7 @@ pub fn fuse_write_mongo_duplicate_source<'env>(
   reads: BufferSlice,
 ) -> Result<Object<'env>> {
   let (op, reads) = (op.to_vec(), reads.to_vec());
-  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  let (deferred, promise) = crate::settle::create::<Vec<String>>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let outcome = match (payload_fuse_write::duplicate::decode(&op), MongoReads::decode(&reads)) {
       (Ok(request), Ok(reads)) => {
@@ -312,7 +308,7 @@ pub fn fuse_write_mongo_duplicate_source<'env>(
 #[napi]
 pub fn fuse_write_mongo_state<'env>(env: &'env Env, client: u32, state: BufferSlice, txn: Option<u32>) -> Result<Object<'env>> {
   let reads = payload_fuse_write::state::decode_state_reads(&state);
-  let (deferred, promise) = env.create_deferred::<String, Resolver>()?;
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match reads {
       Ok((database, reads)) => payload_fuse_write::state::read_state(client, database.as_deref(), txn, &reads)
@@ -345,7 +341,7 @@ pub fn fuse_write_mongo<'env>(
     (Some(plan), Some(request_json), Some(reads)) => Some(MongoReads::decode(&reads).map(|reads| ResultRead { plan, reads, request_json, functions: Vec::new() })),
     _ => None,
   };
-  let (deferred, promise) = env.create_deferred::<String, Resolver>()?;
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match (statements, read) {
       (Ok(statements), None) => exec(client, txn, statements, None).await,

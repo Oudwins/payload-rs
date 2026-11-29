@@ -157,6 +157,7 @@ const engineVariants = {
   'rs-fused-writes': { PAYLOAD_RS_FUSE_WRITES: 'on' },
   'rs-merge-off': { PAYLOAD_RS_FUSE_WRITES_MERGE: 'off' },
   'rs-busy-poll-off': { PAYLOAD_RS_BUSY_POLL_US: '0' },
+  'rs-settle-port-off': { PAYLOAD_RS_SETTLE_PORT: 'off' },
   'rs-driver-writes-off': { PAYLOAD_MONGO_DRIVER_WRITES: 'off' },
   'rs-due-flags-off': { PAYLOAD_RS_FN_DUE_FLAGS: 'off' },
   'rs-wpaq-off': { PAYLOAD_MONGO_DRIVER_WRITES: 'off', PAYLOAD_RS_FN_DUE_FLAGS: 'off' },

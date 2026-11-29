@@ -35,6 +35,7 @@ payload-mongo-live-transform = { path = "../payload-mongo-live-transform" }
 payload-mongo-driver = { path = "../payload-mongo-driver" }
 payload-sql-engine = { path = "../payload-sql-engine" }
 payload-sqlite = { path = "../payload-sqlite" }
+libloading = "0.9"
 serde_json.workspace = true
 
 [build-dependencies]
