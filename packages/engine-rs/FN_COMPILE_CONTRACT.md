@@ -30,6 +30,20 @@ const compiled = compileFunction(collection.config.access.read, 'collections.pos
   compiled (until compiled itself). Guard mode never touches the config (section 3).
 - `id` is the `FnId` Rust evaluates. `argKeys[i]`: the top-level keys the function reads of
   argument `i` (`['req']` for `({ req: { user } }) => ...`), `null` when it may read any.
+- `reqReads[i]` (WP-AM): what the function reads of argument `i`'s `req`, as a capture spec
+  (`compile::req_capture`, `Analysis::req_reads`): the analysis follows the parameter through
+  destructuring, locals bound to its members and static member chains; a use as a whole value
+  (passed on, spread, compared, returned, a rest element, a computed member) reads all of it, a
+  test of its truthiness (`if`, `?:`, `!`, `Boolean(...)`, the left of `&&`) reads only its
+  presence. `{}` for `() => true`, `{ user: {} }` for `({ req: { user } }) => Boolean(user)`,
+  `{ user: { id: true } }` for `({ doc, req: { user } }) => user?.id === doc?.id`, every captured
+  part when a parameter has a default. Below a captured leaf a spec object is a partial snapshot of
+  a plain object's own data properties (any other value is copied whole). Lanes snapshot only
+  this part of `req` (`argsSnapshotText(..., reqReads)`, `laneRequestSpec` for the fused
+  `afterRead`'s shared `accessReq`; a `withBaseAccess` wrapper reads `payload.config.baseAccess`
+  plus its access function's part). Exactness does not rest on the analysis: the snapshot is
+  partial, so a read of anything it leaves out bails (the corpus checks every case evaluates on
+  its part exactly as on the whole snapshot).
 - Collection / global access in a sanitized config is Payload's `withBaseAccess` wrapper (async,
   reads `req.payload.config.baseAccess`); it compiles together with the user's function it wraps.
   Inherited `readVersions` wrappers (`createInheritedReadVersionsAccess`) do not compile (`delete`

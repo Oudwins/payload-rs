@@ -156,6 +156,89 @@ pub struct Analysis {
   /// Top-level keys of the first parameter's object pattern, when it is one without a rest
   /// element: the only properties of the args object the function reads. `None`: it may read any.
   pub arg_keys: Vec<Option<Vec<String>>>,
+  /// Per parameter, what the function reads of the argument's `req` member (`args.req`): `None`
+  /// when it may read anything of it (it uses `req`, or the argument itself, as a whole value),
+  /// else the paths below `req` it reads (no `req` node: it never reads `req`). See
+  /// [`req_capture`]: a snapshot holding the captured part of these paths is enough, and since a
+  /// partial snapshot bails on any other read, it stays exact even if this were incomplete.
+  pub req_reads: Vec<Option<ReadTrie>>,
+}
+
+/// Paths read of a value. A node is a member that is read (it must be present); `whole`: the
+/// value is used as a whole (any part of it may be read), else only through `members`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadTrie {
+  pub whole: bool,
+  pub members: BTreeMap<String, ReadTrie>,
+}
+
+impl ReadTrie {
+  /// Records a read of the member at `path` (the member itself, not its own members).
+  fn touch(&mut self, path: &[String]) -> &mut ReadTrie {
+    let mut node = self;
+    for key in path {
+      node = node.members.entry(key.clone()).or_default();
+    }
+    node
+  }
+
+  /// Records a use of the value at `path` as a whole.
+  fn record(&mut self, path: &[String]) {
+    let node = self.touch(path);
+    node.whole = true;
+    node.members.clear();
+  }
+
+  /// The reads of the argument's `req` member (see [`Analysis::req_reads`]).
+  fn req(&self) -> Option<ReadTrie> {
+    if self.whole {
+      return None;
+    }
+    match self.members.get("req") {
+      None => Some(ReadTrie::default()),
+      Some(req) if req.whole => None,
+      Some(req) => Some(req.clone()),
+    }
+  }
+}
+
+/// The part of [`CAPTURED_REQUEST`] a function's `req` reads reach (`Analysis::req_reads`), as the
+/// JS snapshot's capture spec (`compile/snapshot.ts` `capturedRequest`): `true` for a value
+/// copied whole, an object for a partial snapshot of the listed members (below a captured leaf
+/// too: `{ user: { id: true } }` for a function that reads only `req.user.id`, `{ user: {} }` for
+/// one that only tests it); `None` reads: the whole capture.
+pub fn req_capture(reads: &Option<ReadTrie>) -> serde_json::Value {
+  fn whole(cap: &Captured) -> serde_json::Value {
+    match cap {
+      Captured::Leaf => serde_json::Value::Bool(true),
+      Captured::Node(list) => serde_json::Value::Object(list.iter().map(|(k, c)| (k.to_string(), whole(c))).collect()),
+    }
+  }
+  /// Below a captured leaf: the members read (`__proto__` is left out: reading it bails).
+  fn below(reads: &ReadTrie) -> serde_json::Value {
+    if reads.whole {
+      return serde_json::Value::Bool(true);
+    }
+    serde_json::Value::Object(
+      reads.members.iter().filter(|(k, _)| k.as_str() != "__proto__").map(|(k, r)| (k.clone(), below(r))).collect(),
+    )
+  }
+  fn part(cap: &Captured, reads: &ReadTrie) -> serde_json::Value {
+    match cap {
+      Captured::Leaf => below(reads),
+      _ if reads.whole => whole(cap),
+      Captured::Node(list) => serde_json::Value::Object(
+        list
+          .iter()
+          .filter_map(|(k, c)| reads.members.get(*k).map(|r| (k.to_string(), part(c, r))))
+          .collect(),
+      ),
+    }
+  }
+  match reads {
+    None => whole(&CAPTURED_REQUEST),
+    Some(reads) => part(&CAPTURED_REQUEST, reads),
+  }
 }
 
 /// How the JS side resolved a free identifier (or a member of a resolved namespace).
@@ -183,6 +266,7 @@ pub fn analyze(source: &str) -> R<Analysis> {
       is_async: func.is_async(),
       params: func.params().items.len(),
       arg_keys,
+      req_reads: walker.reads.iter().map(ReadTrie::req).collect(),
     })
   })
 }
@@ -193,6 +277,15 @@ pub fn compile(source: &str, resolutions: &HashMap<String, Resolution>) -> R<FnD
     let mut walker = Walker::new(Mode::Compile(resolutions));
     walker.function(func)
   })
+}
+
+fn has_default(pattern: &BindingPattern) -> bool {
+  match pattern {
+    BindingPattern::AssignmentPattern(_) => true,
+    BindingPattern::ObjectPattern(o) => o.properties.iter().any(|p| has_default(&p.value)),
+    BindingPattern::ArrayPattern(a) => a.elements.iter().flatten().any(has_default),
+    BindingPattern::BindingIdentifier(_) => false,
+  }
 }
 
 fn top_level_keys(pattern: &BindingPattern) -> Option<Vec<String>> {
@@ -285,6 +378,14 @@ struct Walker<'r> {
   /// Inside a `switch` (where `break` is accepted).
   switch_depth: u32,
   is_async: bool,
+  /// Locals bound to a value read from a parameter of the function itself (not of a closure):
+  /// slot -> (parameter, path below it). A reassigned local keeps its entry (its reads then
+  /// count for the parameter too: more than it reads, never less).
+  tracked: HashMap<u32, (usize, Vec<String>)>,
+  /// Per parameter of the function itself: what is read of it.
+  reads: Vec<ReadTrie>,
+  /// Compiling the member chain of a tracked local whose read is recorded already.
+  is_tracked_spine: bool,
 }
 
 /// An expression whose value is still a compile-time resolution (a namespace being read through
@@ -305,6 +406,9 @@ impl<'r> Walker<'r> {
       closure_depth: 0,
       switch_depth: 0,
       is_async: false,
+      tracked: HashMap::new(),
+      reads: vec![],
+      is_tracked_spine: false,
     }
   }
 
@@ -318,7 +422,18 @@ impl<'r> Walker<'r> {
     }
     self.is_async = is_async;
     self.scopes.push(HashMap::new());
-    let params = self.params(params)?;
+    let compiled_params = self.params(params)?;
+    self.reads = vec![ReadTrie::default(); params.items.len()];
+    // defaults are compiled before the parameters are tracked: what they read is not recorded
+    let has_default = params.items.iter().any(|p| p.initializer.is_some() || has_default(&p.pattern));
+    for (i, p) in params.items.iter().enumerate() {
+      if has_default {
+        self.reads[i].record(&[]);
+      } else {
+        self.track_pattern(&p.pattern, i, vec![]);
+      }
+    }
+    let params = compiled_params;
     let body = self.body(&body)?;
     self.scopes.pop();
     let closures = self.closures.drain(..).map(|c| c.expect("closure compiled")).collect();
@@ -480,7 +595,7 @@ impl<'r> Walker<'r> {
         Stmt::Block(body)
       }
       Statement::IfStatement(i) => {
-        let test = self.expr(&i.test)?;
+        let test = self.test_expr(&i.test)?;
         let consequent = self.block(&i.consequent)?;
         let alternate = match &i.alternate {
           Some(a) => self.block(a)?,
@@ -528,7 +643,15 @@ impl<'r> Walker<'r> {
           }
           let pattern = self.pattern(&decl.id, kind)?;
           let init = match &decl.init {
-            Some(e) => Some(self.expr(e)?),
+            // `const { user } = req`: the bindings are tracked, their reads are recorded
+            Some(e) => match self.tracked_chain(e) {
+              Some((param, path)) => {
+                self.reads[param].touch(&path);
+                self.track_pattern(&decl.id, param, path);
+                Some(self.tracked_spine(e)?)
+              }
+              None => Some(self.expr(e)?),
+            },
             None => None,
           };
           decls.push(Stmt::Decl(pattern, init));
@@ -644,6 +767,111 @@ impl<'r> Walker<'r> {
   }
 
   fn compiled(&mut self, e: &Expression) -> R<Compiled<'r>> {
+    if !self.is_tracked_spine
+      && let Some((param, path)) = self.tracked_chain(e)
+    {
+      self.reads[param].record(&path);
+      return Ok(Compiled::Expr(self.tracked_spine(e)?));
+    }
+    self.compiled_untracked(e)
+  }
+
+  /// `e` where only its truthiness is used (an `if` / conditional test, `!`, `Boolean(...)`, the
+  /// left of `&&`): a tracked chain there is read for its presence, not as a whole value (a
+  /// partial snapshot of an object is truthy like the object).
+  fn test_expr(&mut self, e: &Expression) -> R<Expr> {
+    if !self.is_tracked_spine
+      && let Some((param, path)) = self.tracked_chain(e)
+    {
+      self.reads[param].touch(&path);
+      return self.tracked_spine(e);
+    }
+    if let Expression::LogicalExpression(l) = e.without_parentheses() {
+      let op = match l.operator {
+        LogicalOperator::And => ir::LogicalOp::And,
+        LogicalOperator::Or => ir::LogicalOp::Or,
+        LogicalOperator::Coalesce => ir::LogicalOp::Coalesce,
+      };
+      return Ok(Expr::Logical(op, Box::new(self.test_expr(&l.left)?), Box::new(self.test_expr(&l.right)?)));
+    }
+    self.expr(e)
+  }
+
+  /// `e`, a tracked chain whose read is recorded already: its inner members are not reads of
+  /// their own.
+  fn tracked_spine(&mut self, e: &Expression) -> R<Expr> {
+    self.is_tracked_spine = true;
+    let out = self.expr(e);
+    self.is_tracked_spine = false;
+    out
+  }
+
+  /// `local.a.b` (static members, string-literal keys, optional members, parentheses) of a local
+  /// tracked as a read of a parameter: the parameter and the whole path.
+  fn tracked_chain(&self, e: &Expression) -> Option<(usize, Vec<String>)> {
+    let mut keys = vec![];
+    let mut cur = e;
+    loop {
+      match cur {
+        Expression::StaticMemberExpression(m) => {
+          keys.push(m.property.name.to_string());
+          cur = &m.object;
+        }
+        Expression::ComputedMemberExpression(m) => match &m.expression {
+          Expression::StringLiteral(s) => {
+            keys.push(s.value.to_string());
+            cur = &m.object;
+          }
+          _ => return None,
+        },
+        Expression::ParenthesizedExpression(p) => cur = &p.expression,
+        Expression::ChainExpression(c) => cur = c.expression.as_member_expression()?.as_expression_ref(),
+        Expression::Identifier(id) => {
+          let (slot, _) = self.lookup(id.name.as_str())?;
+          let (param, base) = self.tracked.get(&slot)?;
+          keys.reverse();
+          let mut path = base.clone();
+          path.extend(keys);
+          return Some((*param, path));
+        }
+        _ => return None,
+      }
+    }
+  }
+
+  /// Tracks the locals `pattern` binds, which destructures the value at `path` of parameter
+  /// `param`, and records the members the destructuring reads (a rest element, an array
+  /// pattern or a computed key reads the value as a whole).
+  fn track_pattern(&mut self, pattern: &BindingPattern, param: usize, path: Vec<String>) {
+    match pattern {
+      BindingPattern::BindingIdentifier(id) => {
+        self.reads[param].touch(&path);
+        if let Some((slot, _)) = self.lookup(id.name.as_str()) {
+          self.tracked.insert(slot, (param, path));
+        }
+      }
+      BindingPattern::ObjectPattern(o) => {
+        self.reads[param].touch(&path);
+        if o.rest.is_some() {
+          self.reads[param].record(&path);
+        }
+        for p in &o.properties {
+          match if p.computed { None } else { p.key.static_name() } {
+            Some(key) => {
+              let mut sub = path.clone();
+              sub.push(key.to_string());
+              self.track_pattern(&p.value, param, sub);
+            }
+            None => self.reads[param].record(&path),
+          }
+        }
+      }
+      BindingPattern::ArrayPattern(_) => self.reads[param].record(&path),
+      BindingPattern::AssignmentPattern(a) => self.track_pattern(&a.left, param, path),
+    }
+  }
+
+  fn compiled_untracked(&mut self, e: &Expression) -> R<Compiled<'r>> {
     Ok(Compiled::Expr(match e {
       Expression::BooleanLiteral(b) => Expr::Const(Value::Bool(b.value)),
       Expression::NullLiteral(_) => Expr::Const(Value::Null),
@@ -734,7 +962,8 @@ impl<'r> Walker<'r> {
           UnaryOperator::Delete => return Err(Reject::new("delete")),
           UnaryOperator::BitwiseNot => return Err(Reject::new("bitwise operator")),
         };
-        Expr::Unary(op, Box::new(self.expr(&u.argument)?))
+        let argument = if op == ir::UnaryOp::Not { self.test_expr(&u.argument)? } else { self.expr(&u.argument)? };
+        Expr::Unary(op, Box::new(argument))
       }
       Expression::BinaryExpression(b) => {
         let op = match b.operator {
@@ -763,10 +992,12 @@ impl<'r> Walker<'r> {
           LogicalOperator::Or => ir::LogicalOp::Or,
           LogicalOperator::Coalesce => ir::LogicalOp::Coalesce,
         };
-        Expr::Logical(op, Box::new(self.expr(&l.left)?), Box::new(self.expr(&l.right)?))
+        // `a && b` is `b` whenever `a` is an object: only `a`'s truthiness is used
+        let left = if op == ir::LogicalOp::And { self.test_expr(&l.left)? } else { self.expr(&l.left)? };
+        Expr::Logical(op, Box::new(left), Box::new(self.expr(&l.right)?))
       }
       Expression::ConditionalExpression(c) => Expr::Conditional(
-        Box::new(self.expr(&c.test)?),
+        Box::new(self.test_expr(&c.test)?),
         Box::new(self.expr(&c.consequent)?),
         Box::new(self.expr(&c.alternate)?),
       ),
@@ -864,6 +1095,11 @@ impl<'r> Walker<'r> {
     if kind == BindingKind::Const {
       return Err(Reject::new("assignment to const"));
     }
+    if a.operator != AssignmentOperator::Assign
+      && let Some((param, path)) = self.tracked.get(&slot).cloned()
+    {
+      self.reads[param].record(&path);
+    }
     let right = self.expr(&a.right)?;
     let binary = |op, right| Expr::Assign(slot, Box::new(Expr::Binary(op, Box::new(Expr::Local(slot)), Box::new(right))));
     let logical =
@@ -910,7 +1146,14 @@ impl<'r> Walker<'r> {
         // Record the callee path as a value use; the JS side decides whether it is a function
         // (namespace member) or a method of a snapshot value.
         self.free_reference(name, &path, true)?;
-        let args = self.args(&call.arguments)?;
+        let args = match call.arguments.as_slice() {
+          // `Boolean(x)`: only `x`'s truthiness (were `Boolean` another function, a read of `x`
+          // it makes outside the snapshot bails)
+          [arg] if name == "Boolean" && path.is_empty() && !matches!(arg, Argument::SpreadElement(_)) => {
+            vec![Arg::Value(self.test_expr(arg.as_expression().expect("expression"))?)]
+          }
+          _ => self.args(&call.arguments)?,
+        };
         return Ok(Expr::Call { callee: Box::new(Expr::Const(Value::Undefined)), args, optional: call.optional });
       }
       if let Some((last, base)) = path.split_last() {

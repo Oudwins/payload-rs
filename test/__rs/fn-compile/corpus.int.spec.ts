@@ -7,7 +7,6 @@
  */
 import { expect } from 'vitest'
 
-import { test } from '../../__helpers/int/vitest.js'
 import {
   compileFunction,
   evaluateCompiled,
@@ -16,12 +15,16 @@ import {
 import { getFnIr } from '../../../packages/engine-rs/src/compile/native.js'
 import {
   argsSnapshotText,
+  capturedRequest,
+  emptyCaptureSpec,
   encodeSnapshot,
+  internCaptureSpec,
   requestSnapshotText,
   snapshotArgs,
   snapshotRequest,
 } from '../../../packages/engine-rs/src/compile/snapshot.js'
 import { callUserFunction } from '../../../packages/payload/src/utilities/callUserFunction.js'
+import { test } from '../../__helpers/int/vitest.js'
 import * as helpers from './helpers.js'
 import { asyncIsAdmin, checkRole, isAdmin, roles, slugify, tenantField } from './helpers.js'
 
@@ -58,7 +61,7 @@ const webpackNamespace = (() => {
   Object.defineProperty(ns, 'checkRole', { enumerable: true, get: () => checkRole })
   return ns
 })()
-// eslint-disable-next-line no-new-func
+// oxlint-disable-next-line typescript/no-implied-eval
 const bundledAccess = new Function(
   '_access_checkRole__WEBPACK_IMPORTED_MODULE_0__',
   `return ({ req: { user } }) => { if (user) return (0, _access_checkRole__WEBPACK_IMPORTED_MODULE_0__.checkRole)(['admin'], user); return false }`,
@@ -71,13 +74,13 @@ const turbopackNamespace = (() => {
   Object.defineProperty(ns, 'roles', { enumerable: true, get: () => roles })
   return ns
 })()
-// eslint-disable-next-line no-new-func
+// oxlint-disable-next-line typescript/no-implied-eval
 const turbopackAccess = new Function(
   '__TURBOPACK__imported__module__access__',
   `return ({ req }) => (0, __TURBOPACK__imported__module__access__["checkRole"])([__TURBOPACK__imported__module__access__["roles"].editor], req.user)`,
 )(turbopackNamespace) as Function
 // esbuild / rollup scope hoisting: helpers are plain variables of the bundle's scope.
-// eslint-disable-next-line no-new-func
+// oxlint-disable-next-line typescript/no-implied-eval
 const hoistedAccess = new Function(`
   function checkRole2(allRoles = [], user) {
     return Boolean(user && allRoles.some((role) => user.roles?.includes(role)))
@@ -376,7 +379,7 @@ const cases: Case[] = [
   {
     name: 'this',
     compiles: 'this',
-    fn: function (this: any) {
+    fn(this: any) {
       return this?.x
     },
     args: [[]],
@@ -386,7 +389,9 @@ const cases: Case[] = [
     compiles: 'loop',
     fn: (a: any[]) => {
       for (const x of a) {
-        if (x) return x
+        if (x) {
+          return x
+        }
       }
       return null
     },
@@ -495,6 +500,35 @@ test.suite('fn-compile corpus', {}, () => {
     }
   })
 
+  test('should evaluate on the part of req the compiler reports as on the whole snapshot', () => {
+    const fnIr = getFnIr()
+    let reduced = 0
+    for (const c of cases) {
+      const compiled = compileFunction(c.fn, c.name)
+      if (!compiled.ok) {
+        continue
+      }
+      for (const args of c.args) {
+        const whole = fnIr.fnIrEvaluate(compiled.id, snapshotArgs(args, compiled.argKeys))
+        const part = fnIr.fnIrEvaluate(
+          compiled.id,
+          snapshotArgs(args, compiled.argKeys, compiled.reqReads),
+        )
+        const describe = (result: unknown) => (typeof result === 'string' ? result : 'a value')
+        expect(typeof part, `${c.name}: ${describe(part)} / ${describe(whole)}`).toBe(typeof whole)
+        if (typeof whole !== 'string' && typeof part !== 'string') {
+          expect(strictEqual(fnIr.fnIrResultToJs(part), fnIr.fnIrResultToJs(whole)), c.name).toBe(
+            true,
+          )
+        }
+      }
+      if (compiled.reqReads.some((spec) => spec !== capturedRequest)) {
+        reduced++
+      }
+    }
+    expect(reduced).toBeGreaterThan(10)
+  })
+
   test('should de-optimise a function whose captured binding was reassigned (guard mode)', async () => {
     const read = () => helpers.readsMutable() === 1
     const config = {
@@ -586,8 +620,23 @@ test.suite('fn-compile corpus', {}, () => {
       }),
       ...values.map((value) => ({ context: value, query: value, user: value })),
     ]
+    const specs = [
+      capturedRequest,
+      emptyCaptureSpec,
+      internCaptureSpec({ user: true }),
+      internCaptureSpec({ payload: {} }),
+      internCaptureSpec({ payload: { config: { baseAccess: true } } }),
+      internCaptureSpec({ headers: true, locale: true, query: true }),
+      internCaptureSpec({ user: {} }),
+      internCaptureSpec({ user: { id: true, missing: true, roles: true } }),
+      internCaptureSpec({ context: { a: true, f: {} }, query: { where: { a: {} } } }),
+    ]
     for (const req of requests) {
-      expect(requestSnapshotText(req)).toBe(JSON.stringify(encodeSnapshot(snapshotRequest(req))))
+      for (const spec of specs) {
+        expect(requestSnapshotText(req, spec)).toBe(
+          JSON.stringify(encodeSnapshot(snapshotRequest(req, spec))),
+        )
+      }
     }
     const argKeys: (null | string[])[][] = [
       [],
@@ -611,6 +660,10 @@ test.suite('fn-compile corpus', {}, () => {
       for (const list of args) {
         expect(argsSnapshotText(list, keys)).toBe(
           JSON.stringify(encodeSnapshot(snapshotArgs(list, keys))),
+        )
+        const reqReads = [specs[2]!, specs[4]!]
+        expect(argsSnapshotText(list, keys, undefined, reqReads)).toBe(
+          JSON.stringify(encodeSnapshot(snapshotArgs(list, keys, reqReads))),
         )
       }
     }

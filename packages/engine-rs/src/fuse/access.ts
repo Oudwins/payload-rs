@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- sanitized config and request shapes */
+import type { RequestText } from '../compile/index.js'
+
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
 import { getCompiledFunction } from '../compile/compileFunction.js'
 import { evaluateOnLane, laneFunction } from '../compile/index.js'
@@ -26,7 +28,7 @@ export const compiledAccess = (
   collectionConfig: Any,
   req: Any,
   data?: unknown,
-  requestText?: (req: unknown) => string,
+  requestText?: RequestText,
 ): { reason: string; value?: undefined } | { reason?: undefined; value: unknown } => {
   if (typeof access !== 'function') {
     return { reason: 'access:none' }
@@ -70,7 +72,7 @@ export const compiledAccess = (
 export const evaluateRequestOnlyAccess = (
   fn: Any,
   req: Any,
-  requestText?: (req: unknown) => string,
+  requestText?: RequestText,
 ): boolean | string => {
   if (typeof fn !== 'function') {
     return 'access:field:shape'

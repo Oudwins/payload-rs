@@ -15,23 +15,34 @@ import type { FunctionKind } from './configFunctions.js'
  * `skipCompilation` in the arguments of access functions, hooks and validators, so
  * `args.skipCompilation?.()` keeps that function in JS.
  */
-import type { AnyFunction } from './snapshot.js'
+import type { AnyFunction, CaptureSpec, RequestText } from './snapshot.js'
 
 import { compileFunction, getCompiledFunction } from './compileFunction.js'
 import { configFunctions } from './configFunctions.js'
 import { compileGuardsInstalled } from './guard.js'
 import { getFnIr } from './native.js'
-import { argsSnapshotText, readDataProperty, snapshotArgs } from './snapshot.js'
+import {
+  argsSnapshotText,
+  capturedRequest,
+  emptyCaptureSpec,
+  internCaptureSpec,
+  readDataProperty,
+  snapshotArgs,
+  unionCaptureSpecs,
+} from './snapshot.js'
 
 export type { CompiledFunction } from './compileFunction.js'
 export { compileFunction, getCompiledFunction } from './compileFunction.js'
 export { configFunctions } from './configFunctions.js'
 export { compileGuardsInstalled, guardStats, installCompileGuards } from './guard.js'
+export type { CaptureSpec, RequestText } from './snapshot.js'
 export {
   capturedRequest,
+  emptyCaptureSpec,
   encodeSnapshot,
   requestSnapshotText,
   snapshotRequest,
+  unionCaptureSpecs,
 } from './snapshot.js'
 
 /** Whether `fn` was compiled and is still active (not de-optimised by guard mode). */
@@ -84,7 +95,7 @@ export const evaluateCompiled = (
 export const evaluateOnLane = (
   fn: AnyFunction,
   args: unknown[],
-  requestText?: (req: unknown) => string,
+  requestText?: RequestText,
 ): { ok: false; reason: string } | { ok: true; value: unknown } => {
   if (!compileGuardsInstalled()) {
     return { ok: false, reason: 'no-guards' }
@@ -95,13 +106,14 @@ export const evaluateOnLane = (
   }
   const fnIr = getFnIr()
   const unwrapped = unwrapBaseAccess(fn, entry.id, args)
-  const target = unwrapped ?? { args, entry }
+  const target = unwrapped ?? { args, entry, reqReads: requestReads(fn, entry) }
   // one crossing: the activity and guard checks of `fn`, then the evaluation on the snapshot as
-  // one JSON text (far fewer Node-API calls than its objects)
+  // one JSON text (far fewer Node-API calls than its objects); `req` holds what the function
+  // reads of it (the compiler's report: reading anything else of the partial snapshot bails)
   const outcome = fnIr.fnIrLaneEvaluateText(
     entry.id,
     target.entry.id,
-    argsSnapshotText(target.args, target.entry.argKeys, requestText),
+    argsSnapshotText(target.args, target.entry.argKeys, requestText, target.reqReads),
   )
   if (outcome === null) {
     return { ok: false, reason: 'deoptimized' }
@@ -115,7 +127,7 @@ export const evaluateOnLane = (
   if (outcome === true) {
     const result = fnIr.fnIrEvaluate(
       target.entry.id,
-      snapshotArgs(target.args, target.entry.argKeys),
+      snapshotArgs(target.args, target.entry.argKeys, target.reqReads),
     )
     return typeof result === 'string'
       ? { ok: false, reason: `bail:${result}` }
@@ -180,9 +192,59 @@ const unwrapBaseAccess = (fn: AnyFunction, id: number, args: unknown[]) => {
     accessArgs[key] = read.value
   }
   accessArgs.slug = wrapped.slug
-  return { args: [accessArgs], entry }
+  return { args: [accessArgs], entry, reqReads: entry.reqReads }
 }
 
+/** What a `withBaseAccess` wrapper reads of `req` itself. */
+const baseAccessReads = internCaptureSpec({ payload: { config: { baseAccess: true } } })
+
+const wrapperReads = new WeakMap<AnyFunction, CaptureSpec[]>()
+
+/**
+ * `entry.reqReads` (compiled `fn`'s), except for a `withBaseAccess` wrapper: the compiler sees it
+ * pass its whole argument on (`{ ...args, slug }`), so its report is every captured part of
+ * `req`. The wrapper reads `req.payload.config.baseAccess`, then calls the access function it
+ * wraps (or a `baseAccess` function, opaque in a snapshot: calling it bails) with the same `req`:
+ * it reads that and what the wrapped function reads. A read outside the snapshot bails either
+ * way, so this only decides how much is copied.
+ */
+const requestReads = (fn: AnyFunction, entry: { reqReads: CaptureSpec[] }) => {
+  const wrapped = baseAccessWrappers.get(fn)
+  if (!wrapped) {
+    return entry.reqReads
+  }
+  let reads = wrapperReads.get(fn)
+  if (!reads) {
+    const documentAccess = getCompiledFunction(wrapped.documentAccess)
+    reads = documentAccess?.ok
+      ? [unionCaptureSpecs(baseAccessReads, documentAccess.reqReads[0] ?? emptyCaptureSpec)]
+      : entry.reqReads
+    wrapperReads.set(fn, reads)
+  }
+  return reads
+}
+
+/**
+ * What a lane that evaluates `functions` in Rust on one shared `req` snapshot (the fused
+ * `afterRead`'s `accessReq`: field read access, population's access) must capture of `req`:
+ * what each reads of its first argument's `req` (`requestReads`; nothing for a function without
+ * parameters, everything for one that is not compiled).
+ */
+export const laneRequestSpec = (functions: Iterable<unknown>) => {
+  let spec = emptyCaptureSpec
+  for (const fn of functions) {
+    const entry = isFunction(fn) ? getCompiledFunction(fn) : undefined
+    spec = unionCaptureSpecs(
+      spec,
+      isFunction(fn) && entry?.ok
+        ? (requestReads(fn, entry)[0] ?? emptyCaptureSpec)
+        : capturedRequest,
+    )
+  }
+  return spec
+}
+
+const isFunction = (value: unknown): value is AnyFunction => typeof value === 'function'
 const isObjectRead = (
   read: { found: boolean; value?: unknown } | undefined,
 ): read is { found: true; value: object } =>

@@ -1,3 +1,5 @@
+import type { CaptureSpec } from './snapshot.js'
+
 import { getNativeEngine } from '../native.js'
 import {
   createNullProto,
@@ -18,6 +20,11 @@ export type Analysis =
       free: Record<string, PathTrie>
       isAsync: boolean
       params: number
+      /**
+       * Per parameter, the part of `capturedRequest` the function can read of the argument's
+       * `req` (`compile::req_capture`): a capture spec for `snapshotRequest`.
+       */
+      reqReads: CaptureSpec[]
     }
   | { reject: string }
 

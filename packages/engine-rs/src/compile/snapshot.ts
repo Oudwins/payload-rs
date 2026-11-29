@@ -83,7 +83,70 @@ export const capturedRequest = {
   user: true,
 } as const
 
-type CaptureSpec = { readonly [key: string]: CaptureSpec | true }
+/** What a snapshot of `req` holds: `true` leaves whole, objects as partial snapshots. */
+export type CaptureSpec = { readonly [key: string]: CaptureSpec | true }
+
+const captureSpecs = new Map<string, CaptureSpec>([
+  [JSON.stringify(capturedRequest), capturedRequest],
+])
+
+/**
+ * One object per distinct capture spec (the compiler's `reqReads` of every function), so specs
+ * compare by identity (the request text memos are keyed by them); the whole capture is
+ * `capturedRequest` itself.
+ */
+export const internCaptureSpec = (spec: CaptureSpec) => {
+  const key = JSON.stringify(spec)
+  let interned = captureSpecs.get(key)
+  if (!interned) {
+    interned = spec
+    captureSpecs.set(key, spec)
+  }
+  return interned
+}
+
+const unions = new WeakMap<CaptureSpec, WeakMap<CaptureSpec, CaptureSpec>>()
+
+/** The capture spec holding everything `a` and `b` hold (interned specs in, interned out). */
+export const unionCaptureSpecs = (a: CaptureSpec, b: CaptureSpec) => {
+  if (a === b || b === emptyCaptureSpec) {
+    return a
+  }
+  if (a === emptyCaptureSpec) {
+    return b
+  }
+  if (a === capturedRequest || b === capturedRequest) {
+    return capturedRequest
+  }
+  let byB = unions.get(a)
+  if (!byB) {
+    byB = new WeakMap()
+    unions.set(a, byB)
+  }
+  let union = byB.get(b)
+  if (!union) {
+    union = internCaptureSpec(mergeCaptureSpecs(a, b))
+    byB.set(b, union)
+  }
+  return union
+}
+
+const mergeCaptureSpecs = (a: CaptureSpec, b: CaptureSpec): CaptureSpec => {
+  const out: Record<string, CaptureSpec | true> = { ...a }
+  for (const [key, sub] of Object.entries(b)) {
+    const existing = out[key]
+    out[key] =
+      existing === undefined
+        ? sub
+        : existing === true || sub === true
+          ? true
+          : mergeCaptureSpecs(existing, sub)
+  }
+  return out
+}
+
+/** A function that reads nothing of `req`. */
+export const emptyCaptureSpec = internCaptureSpec({})
 
 const maxNodes = 20_000
 
@@ -212,8 +275,12 @@ const readRequestGetter = (
   return undefined
 }
 
-/** `req` as a partial snapshot of the properties compiled functions may read. */
-export const snapshotRequest = (req: unknown): unknown => capture(req, capturedRequest)
+/**
+ * `req` as a partial snapshot of the properties compiled functions may read (`spec`: of those,
+ * the ones a function's `reqReads` reach).
+ */
+export const snapshotRequest = (req: unknown, spec: CaptureSpec = capturedRequest): unknown =>
+  capture(req, spec)
 
 /** What payload's `isolateObjectProperty` recorded for each proxy it created. */
 const isolatedObjects = ((globalThis as Record<symbol, unknown>)[
@@ -238,13 +305,37 @@ const readRequestProperty = (
   return readDataProperty(object, key) ?? readRequestGetter(object, key)
 }
 
-const capture = (value: unknown, spec: CaptureSpec): unknown => {
-  if (typeof value !== 'object' || value === null) {
+/**
+ * An object `capture(value, spec, cap)` copies whole. `cap`: where `value` is in
+ * `capturedRequest` (`true`: at or below one of its leaves, where a spec object is a partial
+ * snapshot of a plain object's own data properties, `req.user`'s for `{ user: { id: true } }`;
+ * any other object is copied whole there, as for `true`).
+ */
+const isWholeBelowLeaf = (value: object, cap: CaptureSpec | true) => {
+  if (cap !== true) {
+    return false
+  }
+  if (types.isProxy(value) || Array.isArray(value)) {
+    return true
+  }
+  const proto = Object.getPrototypeOf(value)
+  return proto !== Object.prototype && proto !== null
+}
+
+const readCaptured = (value: object, key: string, cap: CaptureSpec | true) =>
+  cap === true ? readDataProperty(value, key) : readRequestProperty(value, key)
+
+const capture = (
+  value: unknown,
+  spec: CaptureSpec,
+  cap: CaptureSpec | true = capturedRequest,
+): unknown => {
+  if (typeof value !== 'object' || value === null || isWholeBelowLeaf(value, cap)) {
     return snapshot(value)
   }
   const out: Record<string, unknown> = {}
   for (const [key, sub] of Object.entries(spec)) {
-    const read = readRequestProperty(value, key)
+    const read = readCaptured(value, key, cap)
     if (!read) {
       // Not safely readable: leave it out, reading it bails.
       continue
@@ -253,16 +344,21 @@ const capture = (value: unknown, spec: CaptureSpec): unknown => {
       ? undefined
       : sub === true
         ? (snapshotHeaders(read.value) ?? snapshot(read.value))
-        : capture(read.value, sub)
+        : capture(read.value, sub, cap === true ? true : (cap[key] ?? true))
   }
   return new Partial(out)
 }
 
 /**
  * Snapshots of call arguments: for an args object (`{ req, data, ... }`), only `keys` when the
- * function destructures exactly those, and `req` as a partial snapshot.
+ * function destructures exactly those, and `req` as a partial snapshot (of `reqReads[i]`, the
+ * compiler's report of what the function reads of argument `i`'s `req`, when given).
  */
-export const snapshotArgs = (args: unknown[], argKeys: (null | string[])[]): unknown[] =>
+export const snapshotArgs = (
+  args: unknown[],
+  argKeys: (null | string[])[],
+  reqReads?: CaptureSpec[],
+): unknown[] =>
   args.map((arg, i) => {
     // `argKeys` has one entry per parameter; a compiled function has no rest parameter and never
     // reads `arguments` (both rejected), so it cannot read the arguments past its parameters
@@ -290,7 +386,7 @@ export const snapshotArgs = (args: unknown[], argKeys: (null | string[])[]): unk
         out[key] = undefined
         continue
       }
-      out[key] = key === 'req' ? snapshotRequest(read.value) : snapshot(read.value)
+      out[key] = key === 'req' ? snapshotRequest(read.value, reqReads?.[i]) : snapshot(read.value)
     }
     // With an explicit key list the function reads nothing else, so the object is closed.
     return complete ? out : new Partial(out)
@@ -352,32 +448,36 @@ const encodeEntries = (value: object) =>
  * snapshot and encoding trees. A value whose text would differ from the two-step result
  * (an own `__proto__` key, which `snapshot`'s copy cannot hold) takes the two-step path.
  */
-export const requestSnapshotText = (req: unknown): string => {
+export const requestSnapshotText = (req: unknown, spec: CaptureSpec = capturedRequest): string => {
   try {
-    return captureText(req, capturedRequest)
+    return captureText(req, spec)
   } catch (error) {
     if (error instanceof TwoStep) {
-      return JSON.stringify(encodeSnapshot(snapshotRequest(req)))
+      return JSON.stringify(encodeSnapshot(snapshotRequest(req, spec)))
     }
     throw error
   }
 }
 
+/** `requestSnapshotText`, or a memo of it (`requestTextMemo`). */
+export type RequestText = (req: unknown, spec?: CaptureSpec) => string
+
 /**
- * `JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys)))` in one pass (as
- * `requestSnapshotText`), with `req` as `requestText(req)`'s text (the caller's memo of
+ * `JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys, reqReads)))` in one pass (as
+ * `requestSnapshotText`), with `req` as `requestText(req, spec)`'s text (the caller's memo of
  * `requestSnapshotText` for a request nothing mutated since).
  */
 export const argsSnapshotText = (
   args: unknown[],
   argKeys: (null | string[])[],
-  requestText: (req: unknown) => string = requestSnapshotText,
+  requestText: RequestText = requestSnapshotText,
+  reqReads?: CaptureSpec[],
 ): string => {
   try {
-    return `["a",[${args.map((arg, i) => argText(arg, i, argKeys, requestText)).join(',')}]]`
+    return `["a",[${args.map((arg, i) => argText(arg, i, argKeys, requestText, reqReads?.[i])).join(',')}]]`
   } catch (error) {
     if (error instanceof TwoStep) {
-      return JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys)))
+      return JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys, reqReads)))
     }
     throw error
   }
@@ -460,14 +560,18 @@ const copyText = (value: unknown, state: State): string => {
   }
 }
 
-/** `JSON.stringify(encodeSnapshot(capture(value, spec)))`. */
-const captureText = (value: unknown, spec: CaptureSpec): string => {
-  if (typeof value !== 'object' || value === null) {
+/** `JSON.stringify(encodeSnapshot(capture(value, spec, cap)))`. */
+const captureText = (
+  value: unknown,
+  spec: CaptureSpec,
+  cap: CaptureSpec | true = capturedRequest,
+): string => {
+  if (typeof value !== 'object' || value === null || isWholeBelowLeaf(value, cap)) {
     return copyText(value, { nodes: 0, options: {}, seen: new Set() })
   }
   let out = ''
   for (const [key, sub] of Object.entries(spec)) {
-    const read = readRequestProperty(value, key)
+    const read = readCaptured(value, key, cap)
     if (!read) {
       continue
     }
@@ -480,7 +584,7 @@ const captureText = (value: unknown, spec: CaptureSpec): string => {
         ? `["h",${JSON.stringify(headers.entries)}]`
         : copyText(read.value, { nodes: 0, options: {}, seen: new Set() })
     } else {
-      text = captureText(read.value, sub)
+      text = captureText(read.value, sub, cap === true ? true : (cap[key] ?? true))
     }
     const entry = `[${JSON.stringify(key)},${text}]`
     out += out === '' ? entry : `,${entry}`
@@ -496,7 +600,8 @@ const argText = (
   arg: unknown,
   i: number,
   argKeys: (null | string[])[],
-  requestText: (req: unknown) => string,
+  requestText: RequestText,
+  spec: CaptureSpec | undefined,
 ): string => {
   if (i >= argKeys.length) {
     return opaqueObjectText
@@ -526,7 +631,7 @@ const argText = (
     const text = !read.found
       ? '["u"]'
       : key === 'req'
-        ? requestText(read.value)
+        ? requestText(read.value, spec)
         : copyText(read.value, { nodes: 0, options: {}, seen: new Set() })
     const entry = `[${JSON.stringify(key)},${text}]`
     out += out === '' ? entry : `,${entry}`
@@ -535,19 +640,25 @@ const argText = (
 }
 
 /**
- * `requestSnapshotText` remembered per request object, for one caller's reads of a request that
- * nothing changes in between (the fused writes' guards and prepare in one synchronous run).
+ * `requestSnapshotText` remembered per request object and capture spec (interned), for one
+ * caller's reads of a request that nothing changes in between (the fused writes' guards and
+ * prepare in one synchronous run).
  */
-export const requestTextMemo = () => {
-  const texts = new WeakMap<object, string>()
-  return (req: unknown) => {
+export const requestTextMemo = (): RequestText => {
+  const texts = new WeakMap<object, Map<CaptureSpec, string>>()
+  return (req, spec = capturedRequest) => {
     if (typeof req !== 'object' || req === null) {
-      return requestSnapshotText(req)
+      return requestSnapshotText(req, spec)
     }
-    let text = texts.get(req)
+    let bySpec = texts.get(req)
+    if (!bySpec) {
+      bySpec = new Map()
+      texts.set(req, bySpec)
+    }
+    let text = bySpec.get(spec)
     if (text === undefined) {
-      text = requestSnapshotText(req)
-      texts.set(req, text)
+      text = requestSnapshotText(req, spec)
+      bySpec.set(spec, text)
     }
     return text
   }

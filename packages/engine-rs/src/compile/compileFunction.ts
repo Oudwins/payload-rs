@@ -1,11 +1,11 @@
 import { types } from 'node:util'
 
 import type { PathTrie, Resolution } from './native.js'
-import type { AnyFunction } from './snapshot.js'
+import type { AnyFunction, CaptureSpec } from './snapshot.js'
 
 import { getFnIr } from './native.js'
 import { functionScopes, releaseScopes } from './scopes.js'
-import { FnRef, snapshot } from './snapshot.js'
+import { FnRef, internCaptureSpec, snapshot } from './snapshot.js'
 
 /** What the compiler made of a function. */
 export type CompiledFunction =
@@ -15,6 +15,11 @@ export type CompiledFunction =
       id: number
       isAsync: boolean
       ok: true
+      /**
+       * Per parameter, what the function can read of the argument's `req` (the compiler's
+       * report, interned): a snapshot of `req` for this function needs only this part.
+       */
+      reqReads: CaptureSpec[]
     }
   | { ok: false; reason: string }
 
@@ -187,7 +192,7 @@ const compileInner = (fn: AnyFunction, label: string, depth: number): CompiledFu
   if (existing) {
     if ('pending' in existing) {
       // A cycle (recursive helper): the id is reserved, its IR is installed when it finishes.
-      return { id: existing.pending, argKeys: [], isAsync: false, ok: true }
+      return { id: existing.pending, argKeys: [], isAsync: false, ok: true, reqReads: [] }
     }
     return existing
   }
@@ -251,7 +256,13 @@ const compileUncached = (fn: AnyFunction, label: string, depth: number): Compile
     fnIr.fnIrDeoptimize(id)
     return reject(failure)
   }
-  return { id, argKeys: analysis.argKeys, isAsync: analysis.isAsync, ok: true }
+  return {
+    id,
+    argKeys: analysis.argKeys,
+    isAsync: analysis.isAsync,
+    ok: true,
+    reqReads: analysis.reqReads.map(internCaptureSpec),
+  }
 }
 
 const resolveGlobal = (name: string, trie: PathTrie): Resolution => {

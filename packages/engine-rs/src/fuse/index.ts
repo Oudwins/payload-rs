@@ -10,6 +10,7 @@ import { types } from 'node:util'
  * `PAYLOAD_RS_FUSE`: unset / `on` (default), `off`, `shadow` (every fused call is compared with
  * the exact lane, whose result is returned).
  */
+import type { RequestText } from '../compile/index.js'
 import type { CollectionPlan } from './plan.js'
 import type { FusedTarget } from './targets.js'
 
@@ -23,7 +24,7 @@ import { sanitizeSelect } from '../../../payload/src/utilities/sanitizeSelect.js
 import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
 import { getQueryDraftsSelect } from '../../../payload/src/versions/drafts/getQueryDraftsSelect.js'
 import { getQueryDraftsSort } from '../../../payload/src/versions/drafts/getQueryDraftsSort.js'
-import { requestSnapshotText } from '../compile/index.js'
+import { laneRequestSpec, requestSnapshotText } from '../compile/index.js'
 import { getNativeEngine } from '../native.js'
 import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
 import { compiledAccess, laneFieldAccess } from './access.js'
@@ -389,11 +390,12 @@ const readRequest = ({
   plan: { eligible: true } & CollectionPlan
   req: Any
   /** `requestSnapshotText`, or a memo of it for a request nothing mutated since */
-  requestText?: (req: unknown) => string
+  requestText?: RequestText
   select: unknown
   showHiddenFields: boolean
 }): string => {
-  const accessReq = fieldAccessIDs.size > 0 ? requestText(req) : undefined
+  const accessReq =
+    fieldAccessIDs.size > 0 ? requestText(req, laneRequestSpec(fieldAccessIDs.keys())) : undefined
   const rest = JSON.stringify({
     auth: plan.auth,
     currentDepth,
@@ -673,7 +675,7 @@ const buildFindByIDRequest = (
   isOperationResult = false,
   isText = false,
   storedAccess?: unknown,
-  requestText?: (req: unknown) => string,
+  requestText?: RequestText,
 ): Fused | undefined => {
   const prepared = prepare('findByID', args, isOperationResult)
   if (!prepared) {
@@ -1275,7 +1277,7 @@ export const fusedGlobalResultRequest = (args: Any) => buildFindGlobalRequest(ar
 export const fusedFindByIDRequest = (
   args: Any,
   storedAccess?: unknown,
-  requestText?: (req: unknown) => string,
+  requestText?: RequestText,
 ) => buildFindByIDRequest(args, true, false, storedAccess, requestText)
 export const isAcceptedRequest = (req: unknown) => {
   const kind = acceptedRequest(req, 0)
@@ -1289,7 +1291,7 @@ export const evaluateCompiledAccess = (
     data,
     req,
   }: { collectionConfig: Any; data: unknown; id: unknown; req: Any },
-  requestText?: (req: unknown) => string,
+  requestText?: RequestText,
 ) => compiledAccess(access, id, collectionConfig, req, data, requestText)
 export const materializeFusedResult = (
   { population }: { population?: PopulationContext },

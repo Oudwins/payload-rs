@@ -226,3 +226,40 @@ fn typed_text_matches_typed_json() {
   assert!(fast(&deep).is_none());
   assert!(decoded(&deep).is_none());
 }
+
+#[test]
+fn req_reads() {
+  let full = r#"{"context":true,"fallbackLocale":true,"headers":true,"locale":true,"method":true,"operation":true,"payload":{"config":{"admin":{"user":true},"baseAccess":true}},"query":true,"user":true}"#;
+  for (src, expected) in [
+    ("() => true", "[]".to_string()),
+    ("({ req: { user } }) => Boolean(user)", r#"[{"user":{}}]"#.to_string()),
+    ("({ req }) => req.user?.id", r#"[{"user":{"id":true}}]"#.to_string()),
+    ("({ doc, req: { user } }) => user?.id === doc?.id", r#"[{"user":{"id":true}}]"#.to_string()),
+    ("({ req }) => req.user && req.user.role === 'admin'", r#"[{"user":{"role":true}}]"#.to_string()),
+    ("({ req: { user } }) => !user ? false : user.id", r#"[{"user":{"id":true}}]"#.to_string()),
+    ("({ req }) => { if (req.user || req.locale) { return 1 } return 2 }", r#"[{"locale":{},"user":{}}]"#.to_string()),
+    ("({ req }) => req.user || null", r#"[{"user":true}]"#.to_string()),
+    ("({ req }) => req.user.__proto__", r#"[{"user":{}}]"#.to_string()),
+    ("({ req }) => req['locale'] === 'en'", r#"[{"locale":true}]"#.to_string()),
+    ("(args) => args.req.payload.config.baseAccess", r#"[{"payload":{"config":{"baseAccess":true}}}]"#.to_string()),
+    ("({ req }) => { const c = req.payload.config; return c.admin.user }", r#"[{"payload":{"config":{"admin":{"user":true}}}}]"#.to_string()),
+    ("({ req, data }) => { const { user } = req; return Boolean(data.x) }", r#"[{"user":{}}]"#.to_string()),
+    ("({ req: { payload } }) => true", r#"[{"payload":{}}]"#.to_string()),
+    ("(value, { req }) => req.locale === 'en'", r#"[{},{"locale":true}]"#.to_string()),
+    ("({ req }) => [1].some((x) => x === req.user.id)", r#"[{"user":{"id":true}}]"#.to_string()),
+    ("({ req: r }) => r.headers.get('x')", r#"[{"headers":true}]"#.to_string()),
+    ("({ req }) => req.payload ? 1 : 2", r#"[{"payload":{}}]"#.to_string()),
+    ("({ req }) => req.payload", r#"[{"payload":{"config":{"admin":{"user":true},"baseAccess":true}}}]"#.to_string()),
+    ("({ req }) => req.user.roles.includes('admin')", r#"[{"user":{"roles":true}}]"#.to_string()),
+    ("(args) => Object.keys(args)", format!("[{full}]")),
+    ("({ req }) => Object.keys(req)", format!("[{full}]")),
+    ("({ req }) => { let r = req; r = 1; return r }", format!("[{full}]")),
+    ("({ req, ...rest }) => req.user", format!("[{full}]")),
+    ("({ req = {} }) => req.user", format!("[{full}]")),
+    ("({ req }, x = req.locale) => x", format!("[{full},{full}]")),
+  ] {
+    let analysis = crate::compile::analyze(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let reads: Vec<_> = analysis.req_reads.iter().map(crate::compile::req_capture).collect();
+    assert_eq!(serde_json::to_string(&reads).unwrap(), expected, "{src}");
+  }
+}
