@@ -763,10 +763,10 @@ pub enum WriteResult {
 /// command as the JS glue serialized it (mongoose's cast statement in the Node driver's command
 /// shape), outside any transaction, then its result per `result`:
 ///
-/// - `Err(json)`: nothing the reply reports was written. `{ message, code?, codeName? }`: with a
-///   `code` the server refused the statement (a command error, or the `writeErrors` of a
-///   one-statement write), so the mongoose lane may run it instead and report upstream's error;
-///   without one the outcome is unknown (network).
+/// - `Err(json)`: nothing the reply reports was written. `{ message, code?, codeName?, unsent? }`:
+///   `unsent` when nothing was sent; with a `code` the server refused the statement (a command
+///   error, or the `writeErrors` of a one-statement write): either way the mongoose lane may run
+///   it instead and report upstream's result or error. Without either the outcome is unknown.
 /// - `Ok(text)`: `?<relaxed extended JSON of the reply>` when it carries a `writeConcernError` (the
 ///   write happened), `#<hex BSON>` of the document when the transform bailed (JS transforms it),
 ///   else the result JSON.
@@ -778,7 +778,8 @@ pub async fn write(
   flags: Flags,
   result: WriteResult,
 ) -> std::result::Result<String, String> {
-  let message = |e: LaneError| serde_json::json!({ "message": e.to_string() }).to_string();
+  // nothing was sent: the mongoose lane may run the statement
+  let message = |e: LaneError| serde_json::json!({ "message": e.to_string(), "unsent": true }).to_string();
   let plan = match plan_id {
     Some(id) => Some(plan(id).map_err(message)?),
     None => None,

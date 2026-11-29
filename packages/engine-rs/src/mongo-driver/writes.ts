@@ -295,7 +295,7 @@ const send = async (
   const first = text.charCodeAt(0)
   if (first === 33 /* ! */) {
     const error = JSON.parse(text.slice(1))
-    if (error.code !== undefined && error.code !== null) {
+    if (error.unsent || (error.code !== undefined && error.code !== null)) {
       return { refused: true }
     }
     throw new Error(error.message)
