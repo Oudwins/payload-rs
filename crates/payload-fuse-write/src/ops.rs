@@ -20,7 +20,7 @@
 use payload_engine::js::encode_value_text;
 use payload_mongo_driver::mongodb::bson::{Bson, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 
-use crate::prepare::{DriverPrepared, prepare_create_request, write_plan};
+use crate::prepare::{DriverPrepared, prepare_create_request, prepare_duplicate_request, write_plan};
 use crate::state::StateRead;
 use crate::unique::UniqueTemplates;
 use crate::{Outcome, ResultOf, ResultRead, Statement};
@@ -49,6 +49,9 @@ pub struct CreatePrepare {
   pub collection: String,
   pub versions: Option<String>,
   pub templates: Result<UniqueTemplates, String>,
+  /// A duplicate's create (`sd`): the source document as its source read returned it
+  /// (crates/payload-fuse-write `duplicate`, the first call on the same transaction).
+  pub duplicate: Option<RawDocumentBuf>,
 }
 
 /// What a create produced: the outcome (`context`: the prepare's `req.context` writes) and, when
@@ -72,7 +75,7 @@ pub async fn exec(
   let OpRequest { database, statements, unique, prepare, .. } = request;
   let (statements, unique, context, caller_data) = match prepare {
     None => (statements, unique.map(|(templates, lookups)| (Ok(templates), lookups)), None, None),
-    Some(prepare) => match prepared_create(prepare, database.as_deref()) {
+    Some(prepare) => match prepared_create(prepare, database.as_deref(), read.as_ref()) {
       Ok(prepared) => prepared,
       Err(reason) => return bailed(crate::abort(txn, reason).await),
     },
@@ -104,11 +107,20 @@ type Lookups = Option<(Result<UniqueTemplates, String>, Vec<(String, String, Bso
 fn prepared_create(
   prepare: CreatePrepare,
   database: Option<&str>,
+  read: Option<&ResultRead>,
 ) -> Result<(Vec<Statement>, Lookups, Option<String>, Option<String>), String> {
-  let CreatePrepare { plan, request, collection, versions, templates } = prepare;
+  let CreatePrepare { plan, request, collection, versions, templates, duplicate } = prepare;
   let plan = write_plan(plan).ok_or("!prepare:plan")?;
-  let DriverPrepared { prepared, left, context_writes } =
-    prepare_create_request(&plan, &request).map_err(|bail| format!("!prepare:{}", bail.0))?;
+  let prepared = match &duplicate {
+    None => prepare_create_request(&plan, &request),
+    Some(stored) => {
+      // the source's documents come from the result read's collection plan and locales
+      let read = read.ok_or("!duplicate:read")?;
+      let source = crate::duplicate::source_document(read, stored)?;
+      prepare_duplicate_request(&plan, &request, &source, &|doc| crate::duplicate::source_after_read(read, doc))
+    }
+  };
+  let DriverPrepared { prepared, left, context_writes } = prepared.map_err(|bail| format!("!prepare:{}", bail.0))?;
   let caller_data = prepared.caller_data.as_ref().map(encode_value_text);
   // without translations a validation failure bails: the exact lane throws upstream's error
   let write = match prepared.outcome {
@@ -173,6 +185,10 @@ pub fn decode(bytes: &[u8]) -> Result<OpRequest, String> {
       collection,
       versions: request.get_str("vc").ok().map(str::to_string),
       templates,
+      duplicate: match request.get_binary("sd") {
+        Ok(stored) => Some(RawDocumentBuf::from_bytes(stored.bytes.to_vec()).map_err(|e| e.to_string())?),
+        Err(_) => None,
+      },
     };
     return Ok(OpRequest { op, database, statements: Vec::new(), unique: None, prepare: Some(prepare) });
   }

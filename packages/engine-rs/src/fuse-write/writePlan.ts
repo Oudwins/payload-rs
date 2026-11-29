@@ -20,6 +20,13 @@ type Any = any
  */
 export type WritePlanResult =
   | {
+      /**
+       * Why a `duplicate` of the collection stays on the exact lane (a `beforeDuplicate` field hook
+       * the prepare does not model); `undefined`: its own hooks are all modelled.
+       */
+      duplicate?: string
+      /** A field's `beforeDuplicate` is `localizedUnique` (reads `req.t('general:copy')`). */
+      duplicateCopy?: boolean
       fieldAccess: FieldAccess[]
       json: string
       /** A compiled user function of the plan reads `req`: the prepare request carries it. */
@@ -111,6 +118,9 @@ const collectionHookNames = [
 ] as const
 
 type Builder = {
+  /** The first reason a `duplicate` is not modelled (`WritePlanResult['duplicate']`). */
+  duplicate?: string
+  duplicateCopy?: boolean
   fieldAccess: FieldAccess[]
   /** A global's plan: compiled user functions are not modelled with a global's arguments. */
   isGlobal: boolean
@@ -278,6 +288,8 @@ export const buildWritePlan = ({
         : null,
     })
     return {
+      duplicate: builder.duplicate,
+      duplicateCopy: builder.duplicateCopy,
       fieldAccess: builder.fieldAccess,
       json,
       readsReq: builder.readsReq,
@@ -349,6 +361,36 @@ const ownKind = (fn: unknown, field?: Any, builder?: Builder) => {
   }
   const kind = 'field' in own ? `${own.kind}:${own.field}` : own.kind
   return portedKinds.has(kind) ? kind : ineligible(`field:${own.kind}`)
+}
+
+/**
+ * A field's `beforeDuplicate` hooks as the prepare's duplicate models them (getDuplicateDocumentData,
+ * fields/hooks/beforeDuplicate): one of Payload's own (`rowId`: a new row id, `clear`: authorship's
+ * `delete siblingData[name]`, `unique` / `localizedUnique` / `undefined`: setDefaultBeforeDuplicate's
+ * defaults). Anything else (user hooks, the slug field's, which marks `req.context` for its
+ * `beforeChange`) only makes duplicates of the collection run on the exact lane.
+ */
+const duplicatePlan = (builder: Builder, field: Any, list: unknown) => {
+  if (list === undefined || list === null || (Array.isArray(list) && list.length === 0)) {
+    return undefined
+  }
+  const own =
+    Array.isArray(list) && list.length === 1 ? payloadOwnFunctions.get(list[0]) : undefined
+  if (own?.kind === 'rowIdBeforeDuplicate') {
+    return 'rowId'
+  }
+  if (own?.kind === 'authorshipBeforeDuplicate' && own.field === field.name) {
+    return 'clear'
+  }
+  if (own?.kind === 'defaultBeforeDuplicate') {
+    if (own.variant === 'localizedUnique') {
+      builder.duplicateCopy = true
+    }
+    return own.variant
+  }
+  builder.duplicate ??=
+    own?.kind === 'slugBeforeDuplicate' ? 'duplicate:slug' : 'duplicate:beforeDuplicate'
+  return undefined
 }
 
 const uploadURLSentinel = 'payloadUploadSentinel'
@@ -452,6 +494,17 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
         return ineligible('field:afterChange')
       }
       out.hooks = own
+      const beforeDuplicate = duplicatePlan(
+        builder,
+        field,
+        watch(builder, hooks, 'beforeDuplicate'),
+      )
+      if (beforeDuplicate) {
+        out.bd = beforeDuplicate
+      }
+    }
+    if (watch(builder, field, 'disableDuplicate')) {
+      out.dd = 1
     }
     const access = watch(builder, field, 'access')
     if (access && (access.create || access.update)) {

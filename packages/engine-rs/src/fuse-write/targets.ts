@@ -14,6 +14,8 @@ type Any = any
  * the shadow asks).
  */
 export type PreparedCreate = {
+  /** A duplicate's: ends the transaction its source read began, when `run` will not run. */
+  abort?: () => Promise<unknown>
   id: string
   op: Uint8Array
   /**
@@ -24,6 +26,19 @@ export type PreparedCreate = {
    */
   settle: (result: WriteResult, isDataUnread?: boolean) => Any
   state: () => Uint8Array
+  /** A duplicate's: the Rust-owned transaction its source read began, which `run` continues. */
+  txn?: number
+}
+
+/**
+ * The source of a `duplicate` (getDuplicateDocumentData): its id, the fused `findByID` request
+ * whose `findOne` reads it (the read access combined into it) and, when that access is a where
+ * constraint, the constraint (with drafts the latest version's read combines it too).
+ */
+export type DuplicateSource = {
+  accessWhere?: unknown
+  id: string
+  read: { payload: unknown; request: string }
 }
 
 /**
@@ -79,6 +94,8 @@ export type FusedWriteTarget = {
    * caller can observe); a thrown error is the error the operation throws. `documentID`: the
    * document's ObjectId when the dispatch took it already (as upstream's next ObjectId).
    * `requestText`: the dispatch's memo of `req`'s snapshot text (nothing changed `req` since).
+   * `source`: the create is a `duplicate`'s (its source is read in the transaction `run` then
+   * continues).
    */
   prepareCreate: (
     args: Any,
@@ -86,6 +103,7 @@ export type FusedWriteTarget = {
     context: Any,
     documentID?: unknown,
     requestText?: (req: unknown) => string,
+    source?: DuplicateSource,
   ) => Promise<PreparedCreate | string>
   /**
    * Prepares an `updateGlobal` of `args` (FUSED_WRITES.md section 14), like `prepareByID`'s
@@ -118,6 +136,8 @@ export type FusedWriteTarget = {
     op: Uint8Array
     read: { functions?: number[]; payload: unknown; request: string }
     state?: Uint8Array
+    /** The transaction to continue (a duplicate's, `PreparedCreate.txn`) instead of a new one. */
+    txn?: number
   }) => Promise<[string, ...string[]]>
   /**
    * Runs a bulk update / delete (`args` the operation's) in a new Rust-owned transaction: the

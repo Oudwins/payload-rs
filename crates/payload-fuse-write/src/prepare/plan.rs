@@ -279,6 +279,38 @@ pub struct Field {
   /// `field.admin.condition`, compiled: `keys` are the keys it reads of its third argument
   /// (`{ blockData, operation, path, user }`).
   pub condition: Option<UserFn>,
+  /// The field's `beforeDuplicate` hook, one of Payload's own (writePlan.ts `duplicatePlan`).
+  pub before_duplicate: Option<DuplicateHook>,
+  /// `field.disableDuplicate` (`beforeDuplicate` deletes the field's value).
+  pub disable_duplicate: bool,
+}
+
+/// Payload's own `beforeDuplicate` hooks (fields/hooks/beforeDuplicate, getDuplicateDocumentData).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DuplicateHook {
+  /// `baseIDField`'s `() => new ObjectId().toHexString()`.
+  RowId,
+  /// Authorship's `delete siblingData[name]` (returns `undefined`).
+  Clear,
+  /// setDefaultBeforeDuplicate's `unique`: `` `${value} - Copy` `` for a non-blank string.
+  Unique,
+  /// setDefaultBeforeDuplicate's `localizedUnique`: `` `${value} - ${req.t('general:copy')}` ``.
+  LocalizedUnique,
+  /// setDefaultBeforeDuplicate's `() => undefined`.
+  Undefined,
+}
+
+impl DuplicateHook {
+  fn parse(s: &str) -> Option<DuplicateHook> {
+    Some(match s {
+      "rowId" => DuplicateHook::RowId,
+      "clear" => DuplicateHook::Clear,
+      "unique" => DuplicateHook::Unique,
+      "localizedUnique" => DuplicateHook::LocalizedUnique,
+      "undefined" => DuplicateHook::Undefined,
+      _ => return None,
+    })
+  }
 }
 
 impl Field {
@@ -680,6 +712,11 @@ fn decode_field(json: &Json) -> Result<Field, String> {
     access: json.get("access").and_then(Json::as_u64).map(|i| i as usize),
     condition: json.get("cond").map(UserFn::decode).transpose()?,
     before_change: decode_hooks(hooks.and_then(|h| h.get("beforeChange")))?,
+    before_duplicate: match json.get("bd") {
+      None => None,
+      Some(hook) => Some(hook.as_str().and_then(DuplicateHook::parse).ok_or_else(|| bad("field.bd"))?),
+    },
+    disable_duplicate: flag("dd"),
     before_validate: decode_hooks(hooks.and_then(|h| h.get("beforeValidate")))?,
     default,
     fields,

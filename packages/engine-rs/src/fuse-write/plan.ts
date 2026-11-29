@@ -50,7 +50,7 @@ const writeHooks = [
   'beforeValidate',
 ] as const
 
-// `beforeDuplicate` runs only for `duplicate`, which is not fused
+// `beforeDuplicate` runs only for `duplicate`: its own hooks are the write plan's (writePlan.ts)
 const fieldHookNames = ['afterChange', 'afterRead', 'beforeChange', 'beforeValidate'] as const
 
 class Ineligible extends Error {}

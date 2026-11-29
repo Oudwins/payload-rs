@@ -380,6 +380,23 @@ fn import_obj(run: &Run<'_>, value: &JsVal, what: &str) -> Result<Ref, Bail> {
 
 /// `payload.create` (collections/operations/create.ts) of an eligible collection.
 pub fn prepare_create(plan: &WritePlan, data: &JsVal, ctx: &mut WriteCtx<'_>) -> Result<Prepared, Bail> {
+  prepare_create_from(plan, data, None, ctx)
+}
+
+/// What a duplicate's create reads of its source (getDuplicateDocumentData): `duplicatedFromDoc`
+/// and `duplicatedFromDocWithLocales`.
+pub struct DuplicatedFrom<'a> {
+  pub doc: &'a JsVal,
+  pub doc_with_locales: &'a JsVal,
+}
+
+/// [`prepare_create`], or with `source` the create of `duplicate` (collections/operations/
+/// duplicate.ts: `createOperation({ duplicateFromID })`), whose traversals get the source's
+/// documents (`doc` of beforeValidate and beforeChange, beforeChange's `docWithLocales`) instead
+/// of `{}`. A create publishes no locales together with `localizeStatus` (`resolvePublishAllLocales`
+/// without a `locale`), so `allLocalesPublicationStatus` is `undefined` and the hooks' documents
+/// are `duplicatedFromDoc` itself.
+pub fn prepare_create_from(plan: &WritePlan, data: &JsVal, source: Option<DuplicatedFrom<'_>>, ctx: &mut WriteCtx<'_>) -> Result<Prepared, Bail> {
   // `isSavingDraft = draft && hasDraftsEnabled && !publishAllLocales` (`draft` makes
   // `publishAllLocales` false)
   let saving_draft = ctx.draft && plan.drafts.is_some();
@@ -390,15 +407,22 @@ pub fn prepare_create(plan: &WritePlan, data: &JsVal, ctx: &mut WriteCtx<'_>) ->
     return Err(Bail::new("create:id"));
   }
   mark_draft(&run, data)?;
-  // `duplicatedFromDoc` (not duplicating) is the `doc` of both traversals
-  let doc = run.heap.borrow_mut().new_obj();
+  // `duplicatedFromDoc` (`{}` when not duplicating) is the `doc` of both traversals
+  let (doc, source_with_locales) = match &source {
+    Some(source) => (import_obj(&run, source.doc, "duplicatedFromDoc")?, Some(import_obj(&run, source.doc_with_locales, "duplicatedFromDocWithLocales")?)),
+    None => (run.heap.borrow_mut().new_obj(), None),
+  };
   drive(&run, |s| before_validate(s, data, doc))?;
   let caller_data = run.heap.borrow().export(&V::Ref(data));
   // `docWithLocalesForFields`: `!statusFieldAccess ? { ...duplicatedFromDocWithLocales, _status:
-  // {} } : duplicatedFromDocWithLocales` (`{}`: not duplicating)
+  // {} } : duplicatedFromDocWithLocales`
   let doc_with_locales = {
     let mut heap = run.heap.borrow_mut();
-    let r = heap.new_obj();
+    let r = match source_with_locales {
+      Some(r) if run.status_field_access.get() => r,
+      Some(r) => heap.spread(r),
+      None => heap.new_obj(),
+    };
     if !run.status_field_access.get() {
       let status = heap.new_obj();
       heap.set(r, "_status", V::Ref(status))?;

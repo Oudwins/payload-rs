@@ -1,11 +1,15 @@
 //! The JSON entry of the write-side library (`fuseWritePrepare`, used by the differential
 //! corpus test/__rs/fuse-writes and available to the shadow): one request in, one result out.
 //!
-//! Request: `{ op: 'create' | 'update', data, id?, originalDoc?, docWithLocales?, user?:
+//! Request: `{ op: 'create' | 'update' | 'duplicate', data, id?, originalDoc?, docWithLocales?, user?:
 //! [collection, id], overrideAccess, context, language, fallbackLanguage, translations?, clock:
 //! [ms], ids: [['row' | 'document' | 'version', hex]], draft?, autosave?, req? }` (`req`: the
 //! `encodeSnapshot(snapshotRequest(req))` compiled user functions read), values in the boundary's tree
-//! encoding (`decode_value_bson`); `stored` (update) is the stored document's BSON.
+//! encoding (`decode_value_bson`); `stored` (update) is the stored document's BSON. `duplicate`:
+//! the create of a duplicate, `docWithLocales` its source as `getLatestCollectionVersion` returned
+//! it, `originalDoc` upstream's `duplicatedFromDoc` (its depth-0 `afterRead` is the fused reads'
+//! `after_read_original`, proven by the updates), `copy` `req.t('general:copy')`; the result adds
+//! `duplicatedFrom`, the source after `beforeDuplicate` (`duplicatedFromDocWithLocales`).
 //!
 //! Result: `{ bail }` or `{ callerData, contextWrites: [[key, value]], invalid?: { collection,
 //! errors }, doc?, storedAfter?, draft?: true (a draft save: no `doc`), version?: { doc,
@@ -19,9 +23,11 @@ use payload_engine::bson::object_id_bytes_from_hex;
 use payload_engine::js::{JsVal, decode_value_bson, encode_value_text};
 use payload_mongo_driver::mongodb::bson::Document;
 
+use super::before_duplicate::{DuplicateCtx, duplicate_source};
+use super::ops::{DuplicatedFrom, prepare_create_from};
 use super::plan::decode;
 use super::plan::WritePlan;
-use super::{Bail, IdUse, Prepared, RecordedEntropy, UpdateInput, WriteCtx, prepare_create, prepare_global_update, prepare_update};
+use super::{Bail, Entropy, IdUse, Prepared, RecordedEntropy, UpdateInput, WriteCtx, prepare_create, prepare_global_update, prepare_update};
 
 fn hex(doc: &Document) -> Result<String, Bail> {
   let mut bytes = Vec::new();
@@ -59,6 +65,8 @@ struct Request {
   draft: bool,
   autosave: bool,
   req: Option<payload_fn_ir::Value>,
+  /// A duplicate's `req.t('general:copy')` (setDefaultBeforeDuplicate's `localizedUnique`).
+  copy: Option<String>,
 }
 
 fn parse(request_json: &str) -> Result<Request, Bail> {
@@ -113,25 +121,34 @@ fn parse(request_json: &str) -> Result<Request, Bail> {
     None | Some(Json::Null) => None,
     Some(snapshot) => Some(super::user_fn::request_value(snapshot)?),
   };
-  Ok(Request { json: request, entropy, user, i18n, context, language, fallback_language, data, locale, override_access, field_access, draft, autosave, req })
+  let copy = request.get("copy").and_then(Json::as_str).map(str::to_string);
+  Ok(Request { json: request, entropy, user, i18n, context, language, fallback_language, data, locale, override_access, field_access, draft, autosave, req, copy })
+}
+
+/// The call context of `request`, its readings from `entropy` (`None`: the request's own).
+fn ctx_of<'a>(request: &'a mut Request, entropy: Option<&'a mut dyn Entropy>) -> WriteCtx<'a> {
+  WriteCtx {
+    locale: request.locale.as_deref(),
+    context: &request.context,
+    entropy: match entropy {
+      Some(entropy) => entropy,
+      None => &mut request.entropy,
+    },
+    fallback_language: &request.fallback_language,
+    language: &request.language,
+    override_access: request.override_access,
+    field_access: &request.field_access,
+    t: request.i18n.as_ref().map(|i| i as &dyn payload_core_validate::Translate),
+    user: request.user.clone(),
+    draft: request.draft,
+    autosave: request.autosave,
+    req: request.req.clone(),
+  }
 }
 
 impl Request {
   fn ctx(&mut self) -> WriteCtx<'_> {
-    WriteCtx {
-      locale: self.locale.as_deref(),
-      context: &self.context,
-      entropy: &mut self.entropy,
-      fallback_language: &self.fallback_language,
-      language: &self.language,
-      override_access: self.override_access,
-      field_access: &self.field_access,
-      t: self.i18n.as_ref().map(|i| i as &dyn payload_core_validate::Translate),
-      user: self.user.clone(),
-      draft: self.draft,
-      autosave: self.autosave,
-      req: self.req.clone(),
-    }
+    ctx_of(self, None)
   }
 
   /// Readings the call did not take (clock, ids).
@@ -183,6 +200,93 @@ pub fn prepare_create_request(plan: &WritePlan, request_json: &str) -> Result<Dr
   Ok(DriverPrepared { prepared, left, context_writes })
 }
 
+/// getDuplicateDocumentData's step after the read: the source document `source` (after the read
+/// transform) through `delete createdAt` / `id` and `beforeDuplicate`, `duplicatedFromDoc` its
+/// copy through `after_read` (the depth-0 `afterRead`), then the create on both.
+fn run_duplicate(
+  plan: &WritePlan,
+  request: &mut Request,
+  source: &JsVal,
+  after_read: &dyn Fn(&mut JsVal) -> Result<(), Bail>,
+  mut counting: Option<&mut CountingEntropy>,
+) -> Result<(Prepared, JsVal), Bail> {
+  let data = request.data.clone();
+  let mut with_locales = source.clone();
+  {
+    let copy = request.copy.clone();
+    let readings: &mut dyn Entropy = match counting.as_deref_mut() {
+      Some(counting) => counting,
+      None => &mut request.entropy,
+    };
+    duplicate_source(plan, &mut with_locales, &mut DuplicateCtx { entropy: readings, copy: copy.as_deref() })?;
+  }
+  let mut doc = with_locales.clone();
+  after_read(&mut doc)?;
+  let source = DuplicatedFrom { doc: &doc, doc_with_locales: &with_locales };
+  let prepared = prepare_create_from(plan, &data, Some(source), &mut ctx_of(request, counting.map(|c| c as &mut dyn Entropy)))?;
+  Ok((prepared, with_locales))
+}
+
+/// A duplicate's create for the create driver (crates/payload-fuse-write `ops`, the request in
+/// this module's format with the readings of [`duplicate_readings`]).
+pub fn prepare_duplicate_request(
+  plan: &WritePlan,
+  request_json: &str,
+  source: &JsVal,
+  after_read: &dyn Fn(&mut JsVal) -> Result<(), Bail>,
+) -> Result<DriverPrepared, Bail> {
+  let mut request = parse(request_json)?;
+  let (prepared, _) = run_duplicate(plan, &mut request, source, after_read, None)?;
+  let left = request.left();
+  let context_writes = format!("[{}]", context_writes_text(&prepared).join(","));
+  Ok(DriverPrepared { prepared, left, context_writes })
+}
+
+/// The kinds of the readings [`prepare_duplicate_request`] takes for `source`, in its order: `r` a
+/// row id, `d` the document's id, `v` the version's id, `c` a clock reading (which ones it takes
+/// depend on the source, which JS has not read). A validation failure bails (`invalid`: the
+/// drivers have no translations).
+pub fn duplicate_readings(
+  plan: &WritePlan,
+  request_json: &str,
+  source: &JsVal,
+  after_read: &dyn Fn(&mut JsVal) -> Result<(), Bail>,
+) -> Result<String, Bail> {
+  let mut request = parse(request_json)?;
+  let mut counting = CountingEntropy::default();
+  let (prepared, _) = run_duplicate(plan, &mut request, source, after_read, Some(&mut counting))?;
+  if prepared.outcome.is_err() {
+    return Err(Bail::new("invalid"));
+  }
+  Ok(counting.kinds)
+}
+
+/// Readings of any kind, recorded by kind (their values change no decision of the prepare).
+#[derive(Default)]
+struct CountingEntropy {
+  kinds: String,
+  count: u32,
+}
+
+impl Entropy for CountingEntropy {
+  fn now(&mut self) -> Result<f64, Bail> {
+    self.kinds.push('c');
+    Ok(1_767_225_600_000.0)
+  }
+
+  fn object_id(&mut self, used_for: IdUse) -> Result<[u8; 12], Bail> {
+    self.kinds.push(match used_for {
+      IdUse::Row => 'r',
+      IdUse::Document => 'd',
+      IdUse::Version => 'v',
+    });
+    self.count += 1;
+    let mut bytes = [0u8; 12];
+    bytes[8..].copy_from_slice(&self.count.to_be_bytes());
+    Ok(bytes)
+  }
+}
+
 fn context_writes_text(prepared: &Prepared) -> Vec<String> {
   prepared
     .context_writes
@@ -195,8 +299,20 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
   let plan = decode(plan_json).map_err(Bail::new)?;
   let mut request = parse(request_json)?;
   let data = request.data.clone();
+  let mut duplicated_from = None;
   let prepared = match request.json.get("op").and_then(Json::as_str) {
     Some("create") => prepare_create(&plan, &data, &mut request.ctx())?,
+    Some("duplicate") => {
+      let source = value(&request.json, "docWithLocales")?;
+      let original_doc = value(&request.json, "originalDoc")?;
+      let after_read = |doc: &mut JsVal| {
+        *doc = original_doc.clone();
+        Ok(())
+      };
+      let (prepared, with_locales) = run_duplicate(&plan, &mut request, &source, &after_read, None)?;
+      duplicated_from = Some(with_locales);
+      prepared
+    }
     Some("update") => {
       let stored = stored.ok_or_else(|| Bail::new("request:stored"))?;
       let stored = Document::from_reader(stored).map_err(|e| Bail::new(format!("request:stored:{e}")))?;
@@ -274,6 +390,10 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
   }
   if !unique.is_empty() {
     text.push_str(&format!(",\"unique\":[{}]", unique.join(",")));
+  }
+  if let Some(duplicated_from) = &duplicated_from {
+    text.push_str(",\"duplicatedFrom\":");
+    text.push_str(&encode_value_text(duplicated_from));
   }
   if rest.len() > 2 {
     text.push(',');

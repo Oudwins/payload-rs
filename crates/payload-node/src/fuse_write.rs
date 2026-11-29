@@ -198,6 +198,40 @@ pub fn fuse_write_mongo_find<'env>(
   Ok(promise)
 }
 
+/// `fuseWriteMongoDuplicateSource(client, txn, op, plan, requestJson, reads)`: the first of a
+/// fused `duplicate`'s two calls on the Rust-owned transaction `txn` (crates/payload-fuse-write
+/// `duplicate`): the source document's read (`reads`, the fused `findByID` request of the source;
+/// with drafts first its latest version) and the dry run of the duplicate's prepare (`op`: `{ wp,
+/// p, vc?, lv? }`). Resolves with `[kinds, storedHex]` (the readings to take, the source document)
+/// or `[!reason]` (the transaction is aborted). Never rejects.
+#[napi]
+pub fn fuse_write_mongo_duplicate_source<'env>(
+  env: &'env Env,
+  client: u32,
+  txn: u32,
+  op: BufferSlice,
+  plan: u32,
+  request_json: String,
+  reads: BufferSlice,
+) -> Result<Object<'env>> {
+  let (op, reads) = (op.to_vec(), reads.to_vec());
+  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  payload_mongo_driver::runtime().spawn(async move {
+    let outcome = match (payload_fuse_write::duplicate::decode(&op), MongoReads::decode(&reads)) {
+      (Ok(request), Ok(reads)) => {
+        let read = ResultRead { plan, reads, request_json, functions: Vec::new() };
+        payload_fuse_write::duplicate::source(client, txn, request, &read).await
+      }
+      _ => {
+        let _ = payload_mongo_driver::txn_end(txn, false).await;
+        vec!["!fuse-write:args".to_string()]
+      }
+    };
+    deferred.resolve(Box::new(move |_| Ok(outcome)));
+  });
+  Ok(promise)
+}
+
 /// `fuseWriteMongoState(client, state)`: the write lane-shadow's reads (`{ d?, r: [...] }`)
 /// outside any transaction (the exact lane's side, after its commit), as canonical extended JSON
 /// (crates/payload-fuse-write `state`). Resolves with `!<reason>` on a failure.

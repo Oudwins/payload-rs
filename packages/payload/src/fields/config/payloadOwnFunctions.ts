@@ -26,6 +26,15 @@ export type PayloadOwnFunction =
       kind: 'lexicalHook'
     }
   | {
+      /**
+       * The default `beforeDuplicate` of a unique field (`setDefaultBeforeDuplicate`): `unique`
+       * appends ` - Copy` to a non-blank string, `localizedUnique` ` - ${req.t('general:copy')}`,
+       * `undefined` (unique email, number, point, relationship, select, upload) returns `undefined`.
+       */
+      kind: 'defaultBeforeDuplicate'
+      variant: 'localizedUnique' | 'undefined' | 'unique'
+    }
+  | {
       /** `slug` field `beforeChange` (`generateSlug`), with the options it closes over. */
       kind: 'slugBeforeChange'
       options: { localized?: boolean; name: string; slugify?: unknown; useAsSlug?: string }

@@ -25,7 +25,7 @@ import { createRequire } from 'node:module'
 
 import type { Template } from '../fuse/idTemplate.js'
 import type { DriverLane } from '../mongo-driver/lane.js'
-import type { FusedWriteTarget, WriteResult } from './targets.js'
+import type { DuplicateSource, FusedWriteTarget, WriteResult } from './targets.js'
 
 import { buildQuery } from '../../../db-mongodb/src/queries/buildQuery.js'
 import { buildSortParam } from '../../../db-mongodb/src/queries/buildSortParam.js'
@@ -73,6 +73,14 @@ import { buildWritePlan, type WritePlanResult } from './writePlan.js'
 type Any = any
 
 type FuseWriteAddon = {
+  fuseWriteMongoDuplicateSource?: (
+    client: number,
+    txn: number,
+    op: Uint8Array,
+    plan: number,
+    requestJson: string,
+    reads: Uint8Array,
+  ) => Promise<string[]>
   fuseWriteMongoFind?: (
     client: number,
     txn: number,
@@ -209,10 +217,14 @@ export const registerFusedMongoWriteTarget = ({
       objectIdClass: lane.mongoose.Types.ObjectId,
       prepareByID: (name, args, unserved, accessWhere) =>
         prepareByID(lane, name, args, unserved, accessWhere),
-      prepareCreate: (args, data, context, documentID, requestText) =>
+      prepareCreate: (args, data, context, documentID, requestText, source) =>
         isTSPrepare
-          ? prepareCreateTS(lane, args, data, context)
-          : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID, requestText)),
+          ? source
+            ? Promise.resolve('duplicate:tsPrepare')
+            : prepareCreateTS(lane, args, data, context)
+          : Promise.resolve(
+              prepareCreateRust(lane, args, data, context, documentID, requestText, source),
+            ),
       prepareGlobalUpdate: (args, unserved) =>
         // a replaced global method (e.g. a spy) is called by the exact lane only
         globalWatchedMethods.some((name, index) => current[name] !== globalMethods[index])
@@ -221,12 +233,12 @@ export const registerFusedMongoWriteTarget = ({
       prepareSessions: (args, change) => prepareSessions(lane, args, change),
       readState: (state) => busyPoll(fuseWriteMongoState(lane.clientID, state)),
       rowIdClass: rowIdClass(),
-      run: ({ op, read, state }) => {
+      run: ({ op, read, state, txn }) => {
         const { bytes, client, plan } = read.payload as ReadPayload
         return busyPoll(
           fuseWriteMongoOp(
             client,
-            lane.binding.txnBegin(client),
+            txn ?? lane.binding.txnBegin(client),
             op,
             plan,
             read.request,
@@ -617,19 +629,24 @@ const prepareCreateRust = (
   context: Any,
   documentID?: unknown,
   requestText?: (req: unknown) => string,
+  source?: DuplicateSource,
 ) => {
   const resolved = entity(lane, args.collection.config.slug)
   if (typeof resolved === 'string') {
     return `mongo:${resolved}`
   }
   const { collectionConfig, Model, VersionModel } = resolved
-  if (data.createdAt !== undefined || data.updatedAt !== undefined) {
-    // whether upstream reads the clock for them depends on beforeChange's output
+  if (!source && (data.createdAt !== undefined || data.updatedAt !== undefined)) {
+    // whether upstream reads the clock for them depends on beforeChange's output (a duplicate's
+    // dry run tells)
     return 'ctx:timestamps'
   }
   const plan = writePlanOf(args.collection, args.req.payload)
   if (plan.json === undefined) {
     return `plan:${plan.reason}`
+  }
+  if (source && plan.duplicate) {
+    return plan.duplicate
   }
   if (slugDuplicateKey in context) {
     // a duplicate's mark for generateSlug (consumed and deleted by the hook)
@@ -664,12 +681,24 @@ const prepareCreateRust = (
         req.payload.config.localization && typeof req.locale === 'string' ? req.locale : undefined,
       op: 'create',
       overrideAccess: Boolean(args.overrideAccess),
+      // setDefaultBeforeDuplicate's `localizedUnique`: `req?.t('general:copy') ?? 'Copy'`
+      ...(source && plan.duplicateCopy ? { copy: req.t('general:copy') ?? 'Copy' } : {}),
     }).slice(
       0,
       -1,
     )}${requestMember(plan, req, requestText)}${user ? `,"user":${JSON.stringify(user)}` : ''}`
   } catch {
     return 'prepare:encode'
+  }
+  if (source) {
+    return prepareDuplicate(lane, { collectionConfig, Model, VersionModel }, args, {
+      context,
+      data,
+      documentID,
+      planID,
+      request,
+      source,
+    })
   }
   const readings = captureCreateReadings(
     lane,
@@ -718,6 +747,140 @@ const prepareCreateRust = (
     resolvedUniqueTemplates.set(Model, templates)
     return prepared(templates)
   })
+}
+
+/**
+ * A duplicate's create (collections/operations/duplicate.ts: `createOperation({ duplicateFromID
+ * })`), two native calls on one Rust-owned transaction: `fuseWriteMongoDuplicateSource` reads the
+ * source (getDuplicateDocumentData's `getLatestCollectionVersion`) and dry-runs the prepare on it,
+ * which says which readings upstream would take (the row ids of `beforeDuplicate` and whether
+ * `updatedAt` is stamped depend on the source); they are taken here in that order, then the
+ * create (`sd`: the source document) runs on the same transaction (`txn`).
+ */
+const prepareDuplicate = async (
+  lane: DriverLane,
+  {
+    collectionConfig,
+    Model,
+    VersionModel,
+  }: { collectionConfig: Any; Model: Any; VersionModel: Any },
+  args: Any,
+  {
+    context,
+    data,
+    documentID,
+    planID,
+    request,
+    source,
+  }: {
+    context: Any
+    data: Any
+    documentID?: unknown
+    planID: number
+    request: string
+    source: DuplicateSource
+  },
+) => {
+  const { fuseWriteMongoDuplicateSource } = loadCoreRuntimeAddon() as FuseWriteAddon
+  if (typeof fuseWriteMongoDuplicateSource !== 'function') {
+    return 'prepare:addon'
+  }
+  const sourceOp: Record<string, unknown> = { p: `${request}}`, wp: planID }
+  if (VersionModel && hasDraftsEnabled(collectionConfig)) {
+    // getLatestCollectionVersion's latest-version find, with the read access where when it is one
+    const latest =
+      source.accessWhere === undefined
+        ? await byIDTemplate(lane, collectionConfig.slug, Model)
+        : await latestAccessTemplate(
+            lane,
+            collectionConfig,
+            VersionModel,
+            source.accessWhere,
+            typeof args.req.locale === 'string' ? args.req.locale : undefined,
+          )
+    if (typeof latest === 'string') {
+      return `mongo:${latest}`
+    }
+    sourceOp.lv = withID(latest, source.id)
+    sourceOp.vc = VersionModel.collection.collectionName
+  }
+  const templates = resolvedUniqueTemplates.has(Model)
+    ? resolvedUniqueTemplates.get(Model)
+    : await uniqueLookupTemplates(lane, collectionConfig, Model)
+  resolvedUniqueTemplates.set(Model, templates)
+  const { bytes, client, plan } = source.read.payload as ReadPayload
+  const txn = lane.binding.txnBegin(client)
+  const found = await busyPoll(
+    fuseWriteMongoDuplicateSource(
+      client,
+      txn,
+      lane.BSON.serialize(sourceOp),
+      plan,
+      source.read.request,
+      bytes,
+    ),
+  )
+  if (found.length !== 2) {
+    // the native side aborted the transaction
+    return (found[0] ?? '!duplicate:source').slice(1)
+  }
+  const readings = sequenceReadings(lane, found[0]!, documentID)
+  if (!readings) {
+    await lane.binding.txnEnd(txn, false)
+    return 'duplicate:readings'
+  }
+  const op: Record<string, unknown> = {
+    c: Model.collection.collectionName,
+    op: 'create',
+    p: `${request},"clock":${JSON.stringify(readings.clock)},"ids":${JSON.stringify(readings.ids)}}`,
+    sd: Buffer.from(found[1]!, 'hex'),
+    ...(VersionModel ? { vc: VersionModel.collection.collectionName } : {}),
+    wp: planID,
+  }
+  if (typeof templates === 'object') {
+    op.ut = templates
+  } else if (typeof templates === 'string') {
+    op.ub = `mongo:${templates}`
+  }
+  return {
+    id: readings.documentID.toHexString(),
+    abort: () => lane.binding.txnEnd(txn, false),
+    op: lane.BSON.serialize(op),
+    settle: (result: WriteResult, isDataUnread?: boolean) => {
+      for (const [key, value] of JSON.parse(result[2] || '[]')) {
+        context[key] = decodeTree(value)
+      }
+      return result[3] && !isDataUnread ? decodeTree(JSON.parse(result[3])) : data
+    },
+    state: () => documentState(lane, Model, VersionModel, readings.documentID),
+    txn,
+  }
+}
+
+/**
+ * The readings of `kinds` (a duplicate's dry run: `r` a `bson-objectid` row id, `c` a clock
+ * reading, `d` the document's mongoose ObjectId, `takenDocumentID` when the dispatch took it, `v`
+ * the version's), taken in that order with upstream's generators.
+ */
+const sequenceReadings = (lane: DriverLane, kinds: string, takenDocumentID?: Any) => {
+  const RowId: Any = rowIdClass()
+  const { ObjectId } = lane.mongoose.Types
+  const clock: number[] = []
+  const ids: [string, string][] = []
+  let documentID = takenDocumentID
+  for (const kind of kinds) {
+    if (kind === 'c') {
+      clock.push(Date.now())
+    } else if (kind === 'r') {
+      ids.push(['row', new RowId().toHexString()])
+    } else if (kind === 'd') {
+      documentID ??= new ObjectId()
+      ids.push(['document', documentID.toHexString()])
+    } else {
+      ids.push(['version', new ObjectId().toHexString()])
+    }
+  }
+  return documentID ? { clock, documentID, ids } : undefined
 }
 
 /** `uniqueLookupTemplates`' settled value per model (a create reads it without waiting). */

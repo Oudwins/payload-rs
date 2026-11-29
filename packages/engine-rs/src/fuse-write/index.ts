@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto'
 
 import type { FusedRead } from '../fuse/index.js'
 import type { RecordedReadings } from '../shadow-mongo/replay.js'
-import type { FusedWriteTarget, WriteResult } from './targets.js'
+import type { DuplicateSource, FusedWriteTarget, WriteResult } from './targets.js'
 
 import { applyUserReadAccess } from '../../../payload/src/auth/applyUserReadAccess.js'
 import { sessionsFieldConfig } from '../../../payload/src/auth/baseFields/sessions.js'
@@ -94,6 +94,13 @@ const createArgKeys = [
   'showHiddenFields',
 ]
 
+/** Keys of the `duplicate` operation args (all must be data properties). */
+const duplicateArgKeys = [
+  ...createArgKeys.filter((key) => key !== 'data' && key !== 'duplicateFromID'),
+  'data',
+  'id',
+]
+
 const guard = (reason: string) => {
   count(stats.guards, reason)
   return undefined
@@ -153,6 +160,9 @@ export const fuseWrite = (name: string, args: Any, exact: Exact, asBytes = false
   if (name === 'update' || name === 'delete') {
     return fuseBulk(name, args, exact)
   }
+  if (name === 'duplicate') {
+    return isDuplicateOff ? undefined : fuseDuplicate(args, exact)
+  }
   if (name !== 'create') {
     return undefined
   }
@@ -171,6 +181,36 @@ export const fuseWrite = (name: string, args: Any, exact: Exact, asBytes = false
   return mode === 'shadow'
     ? shadowCreate(checked, args, exact, asBytes)
     : runCreate(checked, args, asBytes ? exactAsDoc(exact) : exact, asBytes)
+}
+
+/** `PAYLOAD_RS_FUSE_DUPLICATE=off`: duplicates run on the exact lane (the other writes do not change). */
+const isDuplicateOff = process.env.PAYLOAD_RS_FUSE_DUPLICATE === 'off'
+
+/**
+ * `duplicate` (collections/operations/duplicate.ts): the create of `{ ...args, data: args.data ||
+ * {}, duplicateFromID: id }` with its source read in the same Rust-owned transaction
+ * (`DuplicateSource`, FUSED_WRITES.md section 13 "duplicate"); `exact` runs the duplicate itself.
+ */
+const fuseDuplicate = (args: Any, exact: Exact) => {
+  if (!isPlainObject(args) || !hasDataProperties(args, duplicateArgKeys)) {
+    return guard('args')
+  }
+  const { id, ...rest } = args
+  const createArgs = { ...rest, data: args.data || {}, duplicateFromID: id }
+  let checked: ReturnType<typeof checkCreate>
+  try {
+    checked = checkCreate(createArgs, true)
+  } catch {
+    return guard('error')
+  }
+  if (!checked) {
+    return undefined
+  }
+  // a `data` the caller did not pass is the operation's own `{}`, which no one reads afterwards
+  const duplicate = { ...checked, isDataUnread: createArgs.data !== args.data }
+  return mode === 'shadow'
+    ? shadowCreate(duplicate, createArgs, exact, false)
+    : runCreate(duplicate, createArgs, exact, false)
 }
 
 /**
@@ -269,8 +309,14 @@ type Checked = { payload: Any; target: FusedWriteTarget }
  */
 type CheckedCreate = {
   documentID?: Any
+  /** The hit counted: `duplicate` for a duplicate's create. */
+  hit: 'create' | 'duplicate'
+  /** A duplicate's `data` that only the operation reads (the write lane-shadow does not compare it). */
+  isDataUnread?: boolean
   read: FusedRead
   requestText: (req: unknown) => string
+  /** A duplicate's source (its read runs in the write's transaction). */
+  source?: DuplicateSource
 } & Checked
 
 /**
@@ -280,7 +326,8 @@ type CheckedCreate = {
  */
 type CheckedByID = { accessWhere?: unknown; read: FusedRead } & Checked
 
-const checkCreate = (args: Any) => {
+/** `isDuplicate`: `args` are a duplicate's create arguments (`duplicateFromID` set). */
+const checkCreate = (args: Any, isDuplicate = false) => {
   if (!hasDataProperties(args, createArgKeys)) {
     return guard('args')
   }
@@ -300,7 +347,7 @@ const checkCreate = (args: Any) => {
   // `draft` (with drafts `isSavingDraft`) is the prepare's; `autosave` runs updateLatestVersion
   if (
     args.autosave ||
-    args.duplicateFromID !== undefined ||
+    (!isDuplicate && args.duplicateFromID !== undefined) ||
     args.publishAllLocales !== undefined ||
     args.selectedLocales !== undefined
   ) {
@@ -335,6 +382,15 @@ const checkCreate = (args: Any) => {
     return undefined
   }
   const requestText = requestTextMemo()
+  let source: DuplicateSource | undefined
+  if (isDuplicate) {
+    // getDuplicateDocumentData's read access and source read come before the create access
+    const checkedSource = duplicateSource(args, requestText)
+    if (typeof checkedSource === 'string') {
+      return guard(checkedSource)
+    }
+    source = checkedSource
+  }
   if (!args.overrideAccess) {
     const evaluated = evaluateCompiledAccess(
       plan.access.create,
@@ -395,7 +451,59 @@ const checkCreate = (args: Any) => {
       return guard('backoff:populate:related')
     }
   }
-  return { documentID, payload, read, requestText, target }
+  return {
+    documentID,
+    hit: isDuplicate ? ('duplicate' as const) : ('create' as const),
+    payload,
+    read,
+    requestText,
+    source,
+    target,
+  }
+}
+
+/**
+ * A duplicate's source (getDuplicateDocumentData): `executeAccess` of the read access (compiled;
+ * a where constraint is combined into the read), then the fused `findByID` request whose `findOne`
+ * is `getLatestCollectionVersion`'s (`combineQueries({ id: { equals } }, accessResults)`, no trash
+ * filter: collections with trash stay on the exact lane). A string: the guard reason.
+ */
+const duplicateSource = (args: Any, requestText: (req: unknown) => string) => {
+  const { collection, duplicateFromID: id, req } = args
+  const config = collection.config
+  if (config.disableDuplicate === true) {
+    // upstream throws its APIError
+    return 'duplicate:disabled'
+  }
+  if (typeof id !== 'string' || !objectIDHex.test(id)) {
+    return 'id'
+  }
+  if (config.trash) {
+    return 'duplicate:trash'
+  }
+  let accessWhere: unknown
+  if (!args.overrideAccess) {
+    const evaluated = evaluateCompiledAccess(
+      config.access?.read,
+      { id, collectionConfig: config, data: undefined, req },
+      requestText,
+    )
+    if (evaluated.reason !== undefined) {
+      return evaluated.reason
+    }
+    if (evaluated.value !== true) {
+      accessWhere = evaluated.value
+    }
+  }
+  const read = fusedFindByIDRequest(
+    { id, collection, depth: 0, overrideAccess: true, req, showHiddenFields: true },
+    accessWhere ?? true,
+    requestText,
+  )
+  if (!read) {
+    return 'duplicate:read'
+  }
+  return { id, accessWhere, read }
 }
 
 /**
@@ -627,7 +735,7 @@ const replayInto = (target: Any, source: Any) => {
 
 /** What preparing and running a fused create produced (a string: bailed before any statement). */
 const fusedCreate = async (
-  { documentID, read: checkedRead, requestText, target }: CheckedCreate,
+  { documentID, read: checkedRead, requestText, source, target }: CheckedCreate,
   args: Any,
   copies: { context: Any; data: Any },
   isShadow: boolean,
@@ -640,15 +748,22 @@ const fusedCreate = async (
     documentID,
     // after the copies' `structuredClone` (which runs getters) `req` is read again
     copies.context === args.req.context ? requestText : undefined,
+    source,
   )
   if (typeof prepared === 'string') {
     return { bail: prepared }
   }
   const read = documentID ? checkedRead : resultRead(args, prepared.id)
   if (!read) {
+    await prepared.abort?.()
     return { bail: 'read' }
   }
-  const input = { op: prepared.op, read, state: isShadow ? prepared.state() : undefined }
+  const input = {
+    op: prepared.op,
+    read,
+    state: isShadow ? prepared.state() : undefined,
+    txn: prepared.txn,
+  }
   const result: WriteResult = asBytes
     ? await target.runBytes({ ...input, read: canonicalRead(read) })
     : await target.run(input)
@@ -714,7 +829,7 @@ const runCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asByte
     count(stats.bails, text.slice(1))
     return exact()
   }
-  count(stats.hits, 'create')
+  count(stats.hits, checked.hit)
   if (typeof text !== 'string') {
     count(stats.bytes, 'create')
   }
@@ -793,7 +908,7 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
   }
   const slug = args.collection.config.slug
   const report = (difference: Record<string, unknown>) =>
-    recordDiff({ ...difference, collection: slug, op: 'create' })
+    recordDiff({ ...difference, collection: slug, op: checked.hit })
   if (outcome?.bail !== undefined) {
     count(stats.bails, outcome.bail)
     return exactResult()
@@ -810,7 +925,7 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
     if (fusedError === undefined) {
       report({ kind: 'exact-threw', message: errorSummary(error) })
     } else if (errorSummary(fusedError) === errorSummary(error)) {
-      count(stats.sameError, 'create')
+      count(stats.sameError, checked.hit)
     } else {
       report({ exact: errorSummary(error), fused: errorSummary(fusedError), kind: 'error' })
     }
@@ -820,7 +935,7 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
     report({ fused: errorSummary(fusedError), kind: 'fused-threw' })
     return asBytes ? { doc: result } : result
   }
-  count(stats.hits, 'create')
+  count(stats.hits, checked.hit)
   if (typeof text !== 'string') {
     count(stats.bytes, 'create')
   }
@@ -861,7 +976,7 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
   // the fused lane's copies replayed onto the state before the call must equal what the exact
   // lane left in the arguments
   for (const [kind, before, copy, after] of [
-    ['data', dataBefore, outcome.data, args.data],
+    ...(checked.isDataUnread ? [] : [['data', dataBefore, outcome.data, args.data]]),
     ['context', contextBefore, copies.context, args.req.context],
   ]) {
     replayInto(before, copy)

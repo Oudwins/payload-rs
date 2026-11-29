@@ -10,6 +10,7 @@
 pub mod auth;
 pub mod bulk;
 pub mod by_id;
+pub mod duplicate;
 pub mod ops;
 pub mod prepare;
 pub mod state;
