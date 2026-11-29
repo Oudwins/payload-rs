@@ -41,6 +41,22 @@ pub struct MongoReads {
   /// (`Model.aggregate(pipeline, { collation: undefined, session })`) instead of `find`; a `find`
   /// runs it beside its count and returns `aggregatePaginate`'s result meta.
   pipeline: Option<Vec<Document>>,
+  /// `queryDrafts`' documents (`versions`): version documents, each made the document of its
+  /// `version` (`doc.version ?? {}` with `id = doc.parent`) after the versions plan's transform.
+  versions: bool,
+  /// A `find` whose first document is the read's result (`docs[0]`: findByID's draft reads).
+  one: bool,
+  /// findByID's draft reads after an empty first one ([`OrElse`]).
+  or_else: Option<Box<OrElse>>,
+}
+
+/// findByID with `draft` on a collection with drafts, after its latest-version read found nothing:
+/// `exists` (`queryDrafts` of any latest version of the id; one found leaves no document) and,
+/// when it finds nothing, `find_one` (the document's `findOne`), each with its transform plan.
+struct OrElse {
+  exists: MongoReads,
+  find_one: MongoReads,
+  find_one_plan: u32,
 }
 
 /// A relationship path's sub-query (db-mongodb `buildSearchParam`, one hop):
@@ -140,6 +156,22 @@ impl MongoReads {
       Ok("count") => ReadOp::Count,
       _ => return Err(LaneError::Bail("op")),
     };
+    let or_else = match doc.get("orElse") {
+      None | Some(Bson::Null) => None,
+      Some(Bson::Document(or_else)) => {
+        let nested = |key: &str| -> Result<(MongoReads, u32), LaneError> {
+          let reads = or_else.get_document(key).map_err(|_| LaneError::Bail("orElse"))?;
+          let plan = number(reads.get("plan")).filter(|n| *n >= 0.0 && n.fract() == 0.0).ok_or(LaneError::Bail("orElse"))?;
+          let mut bytes = Vec::new();
+          reads.to_writer(&mut bytes).map_err(|_| LaneError::Bail("orElse"))?;
+          Ok((MongoReads::decode(&bytes)?, plan as u32))
+        };
+        let (exists, _) = nested("exists")?;
+        let (find_one, find_one_plan) = nested("findOne")?;
+        Some(Box::new(OrElse { exists, find_one, find_one_plan }))
+      }
+      Some(_) => return Err(LaneError::Bail("orElse")),
+    };
     Ok(Self {
       database: args.database,
       collection: args.collection,
@@ -149,6 +181,9 @@ impl MongoReads {
       flags: args.flags,
       subqueries: sub_queries(&doc)?,
       pipeline: args.pipeline,
+      versions: doc.get_bool("versions").unwrap_or(false),
+      one: doc.get_bool("one").unwrap_or(false),
+      or_else,
     })
   }
 
@@ -196,11 +231,13 @@ struct Convert {
   fields: Option<Arc<CollectionPlan>>,
   /// raw json / rich text leaves (not in canonical text)
   leaves: Option<RawLeaves>,
+  /// version documents made documents ([`MongoReads::versions`])
+  versions: bool,
 }
 
 impl Convert {
   fn document(&self, raw: &RawDocument, lean_with_id: bool) -> FuseResult<JsVal> {
-    document(&self.plan, self.flags, raw, lean_with_id, self.fields.as_deref(), self.leaves.as_ref())
+    document(&self.plan, self.flags, raw, lean_with_id, self.fields.as_deref(), self.leaves.as_ref(), self.versions)
   }
 }
 
@@ -215,7 +252,8 @@ pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_js
     Some((fields, canonical)) => (Some(fields), canonical),
     None => (None, false),
   };
-  let convert = Convert { plan: Arc::clone(&plan), flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields };
+  let convert =
+    Convert { plan: Arc::clone(&plan), flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: reads.versions };
   let loaded = match load(client_id, &mut reads, &convert).await {
     Ok(loaded) => loaded,
     Err(Failure::Lane(LaneError::Bail(reason))) => return format!("!mongo:{reason}"),
@@ -274,7 +312,7 @@ pub fn run_document_with(
     Some((fields, canonical)) => (Some(fields), canonical),
     None => (None, false),
   };
-  let convert = Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields };
+  let convert = Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: false };
   let doc = match doc.map(|raw| convert.document(&raw, lean_with_id)).transpose() {
     Ok(doc) => doc,
     Err(Bail(reason)) => return format!("!{reason}"),
@@ -328,7 +366,7 @@ pub fn run_documents_with(
     Some((fields, canonical)) => (Some(fields), canonical),
     None => (None, false),
   };
-  let convert = Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields };
+  let convert = Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: false };
   let docs = match docs.iter().map(|raw| convert.document(raw, lean_with_id)).collect::<FuseResult<Vec<_>>>() {
     Ok(docs) => docs,
     Err(Bail(reason)) => return format!("!{reason}"),
@@ -426,6 +464,24 @@ pub fn read_transformed(plan_id: u32, reads: &MongoReads, raw: &RawDocument, lea
   let mut doc = decode_document(raw).map_err(|b| bail(b.0))?;
   transform_read(&plan, reads.flags, ReadShape { lean_with_id }, &mut doc).map_err(|b| bail(b.0))?;
   to_js(V::Obj(doc), 0)
+}
+
+/// db-mongodb `queryDrafts`' `result.docs[i] = result.docs[i].version ?? {}; result.docs[i].id =
+/// parent` on a transformed version document (`parent` the transform's string id).
+fn version_document(mut doc: payload_mongo_driver::value::Obj<'_>) -> FuseResult<payload_mongo_driver::value::Obj<'_>> {
+  let parent = doc.get_mut("parent").map(|slot| std::mem::replace(slot, V::Undefined)).unwrap_or(V::Undefined);
+  if !matches!(parent, V::Str(_)) {
+    return Err(bail("drafts:parent"));
+  }
+  let mut version = doc.get_mut("version").map(|slot| std::mem::replace(slot, V::Undefined)).unwrap_or(V::Undefined);
+  let mut out = match &mut version {
+    V::Undefined | V::Null => payload_mongo_driver::value::Obj::default(),
+    // `{}.id = parent` on a plain object; on a primitive it throws (strict mode): the exact lane
+    value if value.is_plain_object() => value.obj_mut().map_err(|b| bail(b.0))?.map(std::mem::take).unwrap_or_default(),
+    _ => return Err(bail("drafts:version")),
+  };
+  out.set("id", parent);
+  Ok(out)
 }
 
 enum Failure {
@@ -540,10 +596,37 @@ async fn run_aggregate(coll: &Collection<RawDocumentBuf>, pipeline: Vec<Document
 }
 
 async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Result<Loaded, Failure> {
+  let loaded = load_reads(client_id, reads, convert).await?;
+  let Some(or_else) = reads.or_else.take() else { return Ok(loaded) };
+  let Loaded::One(None) = loaded else { return Ok(loaded) };
+  // findByID's draft reads after an empty latest-version read (`existingVersions[0]`: any document)
+  let OrElse { exists, mut find_one, find_one_plan } = *or_else;
+  let state = client(client_id)?;
+  let Some(find) = exists.find.as_ref() else { return Err(LaneError::Bail("orElse:exists").into()) };
+  let coll = collection(&state, exists.database.as_deref(), &exists.collection);
+  let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).await?;
+  if cursor.advance().await? {
+    return Ok(Loaded::One(None));
+  }
+  drop(cursor);
+  let plan = plan(find_one_plan).map_err(|_| LaneError::Bail("plan"))?;
+  let convert = Convert { plan, flags: find_one.flags, fields: convert.fields.clone(), leaves: convert.leaves.clone(), versions: false };
+  load_reads(client_id, &mut find_one, &convert).await
+}
+
+async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Result<Loaded, Failure> {
   let state = client(client_id)?;
   reads.resolve_subqueries(&state).await?;
   let coll = collection(&state, reads.database.as_deref(), &reads.collection);
   Ok(match reads.op {
+    ReadOp::Find { .. } if reads.one => {
+      // `docs[0]` of an unpaginated find (no count)
+      let docs = match &reads.pipeline {
+        Some(pipeline) => run_aggregate(&coll, pipeline.clone(), convert).await?,
+        None => run_find(&coll, reads.find.as_ref(), convert, true).await?,
+      };
+      Loaded::One(docs.into_iter().next())
+    }
     ReadOp::Find { pagination, limit, page } if reads.pipeline.is_some() => {
       if !reads.subqueries.is_empty() {
         return Err(LaneError::Bail("aggregate:subqueries").into());
@@ -666,6 +749,47 @@ fn bail(reason: &'static str) -> Bail {
 }
 
 impl MongoSession<'_> {
+  /// A nested find of population with `draft` on a collection with drafts: its `queryDrafts`
+  /// reads (`related.backend.drafts`, js-bson hex, src/fuse/mongo.ts `draftsRelatedBackend`) with
+  /// `ids` in the `$in` array at `backend.ids`, read like the other nested finds (`Model.paginate`:
+  /// `leanWithId`; `aggregatePaginate`: raw documents) and made documents of their `version`.
+  fn populate_drafts(&self, related: &Related, collection_name: String, plan: Arc<Plan>, hex: &str, ids: &[Bson]) -> Result<Vec<JsVal>, Failure> {
+    let backend = &related.backend;
+    let JsVal::Arr(path) = backend.get("ids") else { return Err(bail("populate:drafts").into()) };
+    let path = path.iter().map(|key| key.as_str().map(str::to_string).ok_or_else(|| bail("populate:drafts"))).collect::<FuseResult<Vec<_>>>()?;
+    let mut doc = hex_document(hex)?;
+    set_ids(&mut doc, &path, ids)?;
+    let mut bytes = Vec::new();
+    doc.to_writer(&mut bytes).map_err(|_| bail("populate:drafts"))?;
+    let reads = MongoReads::decode(&bytes)?;
+    let convert = Convert {
+      plan,
+      flags: self.backend.flags,
+      fields: Some(Arc::clone(&related.plan)),
+      leaves: self.backend.leaves.clone(),
+      versions: true,
+    };
+    let database = self.backend.database.as_deref();
+    let client_id = self.backend.client;
+    if let Some(pipeline) = reads.pipeline {
+      let txn = self.backend.nested_txn(&collection_name, true)?;
+      let raws = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(payload_mongo_driver::aggregate_docs_raw(client_id, database, &collection_name, pipeline, txn))
+      })?;
+      return Ok(raws.iter().map(|raw| convert.document(raw, false)).collect::<FuseResult<_>>()?);
+    }
+    let Some(find) = reads.find else { return Ok(Vec::new()) };
+    if let Some(txn) = self.backend.nested_txn(&collection_name, false)? {
+      let raws = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(payload_mongo_driver::find_raw(client_id, database, &collection_name, find, Some(txn)))
+      })?;
+      return Ok(raws.iter().map(|raw| convert.document(raw, true)).collect::<FuseResult<_>>()?);
+    }
+    let state = client(self.backend.client)?;
+    let coll = collection(&state, database, &collection_name);
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(run_find(&coll, Some(&find), &convert, true)))
+  }
+
   fn page(&mut self) -> FuseResult<JsVal> {
     let Some(Loaded::Page { count, docs, pagination, limit, page, aggregate }) = self.loaded.take() else {
       return Err(bail("read order"));
@@ -693,9 +817,13 @@ fn document(
   lean_with_id: bool,
   fields: Option<&CollectionPlan>,
   leaves: Option<&RawLeaves>,
+  versions: bool,
 ) -> FuseResult<JsVal> {
   let mut doc = decode_document(raw).map_err(|b| bail(b.0))?;
   transform_read(plan, flags, ReadShape { lean_with_id }, &mut doc).map_err(|b| bail(b.0))?;
+  if versions {
+    doc = version_document(doc)?;
+  }
   match (fields, leaves) {
     (Some(collection), Some(leaves)) => {
       let planned = Planned { collection, leaves, localized: plan.localization.is_some() };
@@ -741,6 +869,16 @@ impl ReadSession for MongoSession<'_> {
       let oid = hex.and_then(|hex| ObjectId::parse_str(hex).ok()).ok_or_else(|| bail("populate:id"))?;
       in_ids.push(Bson::ObjectId(oid));
     }
+    let lane_bail = |error: LaneError| match error {
+      LaneError::Bail(reason) => bail(reason),
+      LaneError::Driver(_) => bail("driver"),
+    };
+    if let Some(hex) = backend.get("drafts").as_str() {
+      return self.populate_drafts(related, collection_name, plan, hex, &in_ids).map_err(|error| match error {
+        Failure::Lane(error) => lane_bail(error),
+        Failure::Fuse(bail) => bail,
+      });
+    }
     let mut id_condition = Document::new();
     id_condition.insert("$in", Bson::Array(in_ids));
     let mut condition = Document::new();
@@ -762,10 +900,6 @@ impl ReadSession for MongoSession<'_> {
     and.extend(access.map(Bson::Document));
     let mut filter = Document::new();
     filter.insert("$and", Bson::Array(and));
-    let lane_bail = |error: LaneError| match error {
-      LaneError::Bail(reason) => bail(reason),
-      LaneError::Driver(_) => bail("driver"),
-    };
     if let Some(stages) = pipeline_stages_hex {
       // a collection with joins: `aggregatePaginate`'s `[{ $match: query }, ...stages]` (the
       // uncast `buildQuery` of the ids is this same filter), raw documents (no `leanWithId`)
@@ -780,6 +914,7 @@ impl ReadSession for MongoSession<'_> {
         flags: self.backend.flags,
         fields: Some(Arc::clone(&related.plan)),
         leaves: self.backend.leaves.clone(),
+        versions: false,
       };
       let txn = self.backend.nested_txn(&collection_name, true)?;
       let raws = tokio::task::block_in_place(|| {
@@ -808,6 +943,7 @@ impl ReadSession for MongoSession<'_> {
       flags: self.backend.flags,
       fields: Some(Arc::clone(&related.plan)),
       leaves: self.backend.leaves.clone(),
+      versions: false,
     };
     if let Some(txn) = self.backend.nested_txn(&collection_name, false)? {
       let database = self.backend.database.as_deref();

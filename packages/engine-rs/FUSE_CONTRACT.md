@@ -123,7 +123,9 @@ A collection is eligible for reads when:
   operators are valid, `like` / `contains` values are not objects; anything else (the exact lane
   would throw a `QueryError` or rewrite the query) runs on the exact lane;
 - options the core does not implement send the call to the exact lane: `includeLockStatus`,
-  `draft` with drafts, `joins` with values, `data` (findByID), `disableErrors` misses, `locale`
+  `draft` with drafts without `overrideAccess` (`draft:access`: the draft read's
+  `validateQueryPaths` of the version paths runs `getEntityPermissions`) or on a backend without
+  `encode` (SQLite, `draft`), `joins` with values, `data` (findByID), `disableErrors` misses, `locale`
   `'all'` with localized blocks; a join query (section 8) whose `where` the validator refuses, or
   with a sort without `overrideAccess`;
 - `req` is a plain object, a web `Request` carrying Payload's properties, or Payload's own
@@ -344,9 +346,12 @@ compared on their own).
 Joins (WP-S, WP-U, 2026-11-26): a collection with join fields (no polymorphic joins) is read
 through db-mongodb's `aggregatePaginate` with `buildJoinAggregation`'s stages, re-stated by
 `joinStages` (src/fuse/mongo.ts): one collection per join, the main documents (not `versions`),
-not `locale: 'all'` (`joins:allLocales`), a joined collection read without drafts
-(`draftsEnabled` with a drafts collection: `joins:drafts`), `useJoinAggregations` (else
-`resolveJoins`).
+not `locale: 'all'` (`joins:allLocales`), `useJoinAggregations` (else `resolveJoins`). A joined
+collection with drafts read with `draftsEnabled` (or from `queryDrafts`) joins its `latest`
+versions: the versions model, `buildQuery` of `combineQueries(appendVersionToQueryKey(where), {
+latest: true })` on its version fields, `getQueryDraftsSort`, `foreignField` under `version.`, the
+documents' `parent`s; inside `queryDrafts` (`versions`) the join's value is at `version.<path>`,
+matched on `parent`.
 
 - **The join query** is payload's `sanitizeJoinQuery`, re-stated by `fusedJoinQuery`
   (src/fuse/joins.ts) on a copy of the operation's `joins`: per join (in `collectionConfig.joins`
@@ -398,6 +403,23 @@ not `locale: 'all'` (`joins:allLocales`), a joined collection read without draft
   `relatedBackend` (MongoDB) receive it; elsewhere a where result still bails
   `populate:access:result`.
 
+Draft reads (WP-AK, 2026-11-29): `find` / `findByID` with `draft` on a collection with drafts
+(with `overrideAccess`) read db-mongodb's `queryDrafts`, re-stated by `queryDraftsReads`: the
+versions model, the version fields (`buildQuery` without a collection slug of `combineQueries({
+latest: { equals: true } }, appendVersionToQueryKey(fullWhere))`, `buildSortParam` with `versions`
+of `getQueryDraftsSort`, the projection of `getQueryDraftsSelect`), `Model.paginate` or, with join
+stages, `aggregatePaginate` (find.ts passes `pagination: usePagination`, queryDrafts sets `limit`
+only when positive). The reads carry `versions: true`: after the versions plan's transform each
+document becomes `doc.version ?? {}` with `id = doc.parent` (a `version` that is not an object or
+a `parent` that is not a string bails `mongo:drafts:*`). findByID (`shouldQueryDrafts`) is
+`findOneDrafts`: the latest version (`limit: 1`, `pagination: false`, its first document: `one`);
+when there is none, `orElse`: `queryDrafts` of any latest version of the id (`select: { parent:
+true }`, without access or trash; one found leaves no document: `findByID:notFound`, the exact
+lane throws) and then the document's `findOne` (the `dbSelect` adds `createdAt` / `updatedAt` to
+an include select), each with its own transform plan. Reused encodings (by-id template,
+repeated arguments) take the versions plan of the first read; shadow mode compares the plan too.
+Shadow mode compares the traced reads of the chain as far as the exact lane ran them.
+
 Shadow mode compares the traced `aggregate` (its pipeline, before the count of a `find`) with
 the fused one. The core populates a join's `docs` like `relationshipPopulationPromise` (every
 truthy entry, its `id` when truthy, into `docs[index]`; no `null` filtering; `maxDepth` applies).
@@ -413,7 +435,10 @@ the other, each nested find populating the next level before it returns. The cor
 batches run depth first through `ReadSession::populate_find` (SQLite: the engine's `find`; MongoDB:
 the cast `{ $and: [{ _id: { $in } }] }` with the collection's sort and projection), the nested
 documents get their own `afterRead`, documents are matched to keys by id, missing ones keep the
-id, trashed ones become `null`, hasMany arrays drop `null`s.
+id, trashed ones become `null`, hasMany arrays drop `null`s. A nested find with `draft` on a
+collection with drafts (MongoDB, `overrideAccess`; otherwise the collection is not served) reads
+`queryDrafts` (section 8): `related.backend.drafts` is its reads built with a sentinel id, `ids`
+the path of the `$in` array that held it, which the native call fills with the batch's ids.
 
 The request carries `"pop": { draft, joins, locale, req, related: { [slug]: { plan, select,
 selectMode, sort, trash, numberID, auth, backend, access, accessResult, fieldAccess, joinAccess }

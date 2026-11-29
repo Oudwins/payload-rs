@@ -12,9 +12,12 @@ export type FusedTarget = {
    * The `db` part of a request for `payload.db[method](args)` and what `run` needs besides the
    * request, or the reason the call cannot be fused. Without it the `db` part is the args
    * serialized for the engine. `isWriteRead`: the read of a fused write (src/fuse-write).
+   * `queryDrafts`: `payload.db.queryDrafts(args)`; `findOneDrafts`: findByID's reads with `draft`
+   * on a collection with drafts (`{ collection, drafts, exists, findOne }`: the args of its two
+   * `queryDrafts` and its `findOne`). Only targets with `encode` serve these two.
    */
   encode?: (
-    method: 'count' | 'find' | 'findOne',
+    method: 'count' | 'find' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
     args: Record<string, unknown>,
     isWriteRead: boolean,
   ) => { db: string; payload: unknown } | string

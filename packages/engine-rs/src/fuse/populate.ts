@@ -290,7 +290,10 @@ const relatedEntry = ({
     return undefined
   }
   const config = collection.config
-  if (draft && hasDraftsEnabled(config)) {
+  // a nested find with `draft` reads `queryDrafts` (only backends with `relatedBackend`); without
+  // `overrideAccess` its `validateQueryPaths` of the version paths reads the collection's
+  // permissions (`getEntityPermissions`)
+  if (draft && hasDraftsEnabled(config) && (!overrideAccess || !target.relatedBackend)) {
     return undefined
   }
   if (!overrideAccess && config.defaultSort !== undefined) {

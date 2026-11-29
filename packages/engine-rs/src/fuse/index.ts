@@ -18,6 +18,9 @@ import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { getSelectMode } from '../../../payload/src/utilities/getSelectMode.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
+import { getQueryDraftsSelect } from '../../../payload/src/versions/drafts/getQueryDraftsSelect.js'
+import { getQueryDraftsSort } from '../../../payload/src/versions/drafts/getQueryDraftsSort.js'
 import { requestSnapshotText } from '../compile/index.js'
 import { getNativeEngine } from '../native.js'
 import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
@@ -395,12 +398,15 @@ const serializeDbArgs = (args: unknown): string | undefined => {
  */
 const encodeDb = (
   target: FusedTarget,
-  method: 'count' | 'find' | 'findOne',
+  method: 'count' | 'find' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
   args: Record<string, unknown>,
   isWriteRead = false,
 ): { db: string; payload: unknown } | string => {
   if (target.encode) {
     return target.encode(method, args, isWriteRead)
+  }
+  if (method === 'findOneDrafts' || method === 'queryDrafts') {
+    return 'draft'
   }
   const db = serializeDbArgs(args)
   return db === undefined ? 'db:functions' : { db, payload: undefined }
@@ -438,8 +444,11 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
   if (includeLockStatus) {
     return guard('includeLockStatus')
   }
-  if (draft && hasDraftsEnabled(config)) {
-    return guard('draft')
+  const isDrafts = Boolean(draft) && hasDraftsEnabled(config)
+  // without `overrideAccess` the draft read's `validateQueryPaths` of the version paths reads the
+  // collection's permissions (`getEntityPermissions`: every read access function)
+  if (isDrafts && !overrideAccess) {
+    return guard('draft:access')
   }
   if (
     !isOptionalBoolean(showHiddenFields) ||
@@ -514,19 +523,37 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
     where: combineQueries(where, accessResult as never),
   })
   const sort = sanitizeSortQuery({ fields: config.flattenedFields, sort: rawSort })
-  const db = encodeDb(target, 'find', {
-    collection: config.slug,
-    draftsEnabled: draft,
-    joins: joinQuery.joins,
-    limit: limit ?? (usePagination ? 10 : 0),
+  const dbReq = {
+    fallbackLocale: req.fallbackLocale,
     locale: req.locale,
-    page: page || 1,
-    pagination,
-    req: { fallbackLocale: req.fallbackLocale, locale: req.locale, payloadAPI: req.payloadAPI },
-    select,
-    sort,
-    where: fullWhere,
-  })
+    payloadAPI: req.payloadAPI,
+  }
+  const db = isDrafts
+    ? encodeDb(target, 'queryDrafts', {
+        collection: config.slug,
+        joins: joinQuery.joins,
+        limit: limit ?? (usePagination ? 10 : 0),
+        locale: req.locale,
+        page: page || 1,
+        pagination: usePagination,
+        req: dbReq,
+        select: getQueryDraftsSelect({ select }),
+        sort: getQueryDraftsSort({ collectionConfig: config, sort }),
+        where: appendVersionToQueryKey(fullWhere),
+      })
+    : encodeDb(target, 'find', {
+        collection: config.slug,
+        draftsEnabled: draft,
+        joins: joinQuery.joins,
+        limit: limit ?? (usePagination ? 10 : 0),
+        locale: req.locale,
+        page: page || 1,
+        pagination,
+        req: dbReq,
+        select,
+        sort,
+        where: fullWhere,
+      })
   if (typeof db === 'string') {
     return guard(db)
   }
@@ -646,8 +673,10 @@ const buildFindByIDRequest = (
   }
   // a write operation's own `afterRead` runs on the document it wrote: `draft` only reaches the
   // population (and the stored-document read of the fused writes never passes it)
-  if (replaceWithVersion && hasDraftsEnabled(config) && !isOperationResult) {
-    return guard('draft')
+  const isDrafts = Boolean(replaceWithVersion) && hasDraftsEnabled(config) && !isOperationResult
+  // `validateQueryPaths` of the version paths: see `buildFindRequest`
+  if (isDrafts && !overrideAccess) {
+    return guard('draft:access')
   }
   const isValidID =
     (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && Number.isFinite(id))
@@ -711,20 +740,48 @@ const buildFindByIDRequest = (
       (storedAccess ?? (overrideAccess ? true : accessResult)) as never,
     ),
   })
-  const db = encodeDb(
-    target,
-    'findOne',
-    {
-      collection: config.slug,
-      draftsEnabled: replaceWithVersion,
-      joins: joinQuery.joins,
-      locale: req.locale,
-      req: { fallbackLocale: undefined, locale: undefined, payloadAPI: undefined },
-      select,
-      where: fullWhere,
-    },
-    isOperationResult,
-  )
+  const findOneArgs = {
+    collection: config.slug,
+    draftsEnabled: replaceWithVersion,
+    joins: joinQuery.joins,
+    locale: req.locale,
+    req: { fallbackLocale: undefined, locale: undefined, payloadAPI: undefined },
+    select,
+    where: fullWhere,
+  }
+  const db = isDrafts
+    ? encodeDb(target, 'findOneDrafts', {
+        collection: config.slug,
+        // `queryDrafts` of the latest version, then of any version of the id
+        drafts: {
+          collection: config.slug,
+          joins: joinQuery.joins,
+          limit: 1,
+          locale: req.locale,
+          pagination: false,
+          req: findOneArgs.req,
+          select: getQueryDraftsSelect({ select }),
+          where: appendVersionToQueryKey(fullWhere),
+        },
+        exists: {
+          collection: config.slug,
+          limit: 1,
+          locale: req.locale,
+          pagination: false,
+          req: findOneArgs.req,
+          select: { parent: true },
+          where: appendVersionToQueryKey({ id: { equals: id } }),
+        },
+        // the `dbSelect` of a draft read: an include select gets the timestamps
+        findOne: {
+          ...findOneArgs,
+          select:
+            select && getSelectMode(select) === 'include'
+              ? { ...select, createdAt: true, updatedAt: true }
+              : select,
+        },
+      })
+    : encodeDb(target, 'findOne', findOneArgs, isOperationResult)
   if (typeof db === 'string') {
     return guard(db)
   }

@@ -20,11 +20,17 @@ import { buildSortParam } from '../../../db-mongodb/src/queries/buildSortParam.j
 import { sanitizeQueryValue } from '../../../db-mongodb/src/queries/sanitizeQueryValue.js'
 import { buildProjectionFromSelect } from '../../../db-mongodb/src/utilities/buildProjectionFromSelect.js'
 import { getCollection } from '../../../db-mongodb/src/utilities/getEntity.js'
+import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { getLocalizedPaths } from '../../../payload/src/database/getLocalizedPaths.js'
 import { fieldShouldBeLocalized } from '../../../payload/src/fields/config/types.js'
 import { validOperatorSet } from '../../../payload/src/types/constants.js'
 import { deepMergeWithCombinedArrays } from '../../../payload/src/utilities/deepMerge.js'
 import { escapeRegExp } from '../../../payload/src/utilities/escapeRegExp.js'
+import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
+import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
+import { getQueryDraftsSelect } from '../../../payload/src/versions/drafts/getQueryDraftsSelect.js'
+import { getQueryDraftsSort } from '../../../payload/src/versions/drafts/getQueryDraftsSort.js'
 import { loadCoreRuntimeAddon } from '../addon.js'
 import { busyPoll } from '../busyPoll.js'
 import {
@@ -141,13 +147,14 @@ const emptyDb = '{"objects":[],"root":null}'
  */
 const encode = (
   lane: DriverLane,
-  method: 'count' | 'find' | 'findOne',
+  method: ReadMethod,
   args: Any,
   isWriteRead: boolean,
 ): { db: string; payload: MongoPayload } | string => {
   const reused =
-    (method === 'findOne' ? encodeByID(lane, args, isWriteRead) : undefined) ??
-    encodeRepeated(lane, method, args, isWriteRead)
+    (method === 'findOne' || method === 'findOneDrafts'
+      ? encodeByID(lane, method, args, isWriteRead)
+      : undefined) ?? encodeRepeated(lane, method, args, isWriteRead)
   if (reused && !isShadow) {
     return reused.encoded
   }
@@ -155,6 +162,7 @@ const encode = (
   if (reused) {
     if (
       typeof encoded === 'string' ||
+      reused.encoded.payload.plan !== encoded.payload.plan ||
       Buffer.compare(reused.encoded.payload.bytes, encoded.payload.bytes) !== 0
     ) {
       recordDiff({ collection: args.collection, op: `${method}:${reused.kind}` })
@@ -186,7 +194,7 @@ const repeatedKey = (lane: DriverLane, method: string, args: Any, isWriteRead: b
   }
   let entityOf: ReturnType<typeof entity>
   try {
-    entityOf = entity(lane, args.collection)
+    entityOf = readEntity(lane, method, args.collection)
   } catch {
     return undefined
   }
@@ -219,7 +227,10 @@ const rememberEncoding = (
   isWriteRead: boolean,
   bytes: Uint8Array,
 ) => {
-  if (method === 'findOne' && idEquals(args.where)) {
+  if (
+    (method === 'findOne' && idEquals(args.where)) ||
+    (method === 'findOneDrafts' && idEquals(args.findOne.where))
+  ) {
     // by-id reads have their template
     return
   }
@@ -343,19 +354,27 @@ const byIDTemplates = new WeakMap<object, Map<string, null | Template>>()
  * arguments it reads), given this call's id (./idTemplate.ts). The model and plan checks run per
  * call. `undefined`: encode the call.
  */
-const encodeByID = (lane: DriverLane, args: Any, isWriteRead: boolean) => {
-  const { collection: collectionSlug, draftsEnabled, joins, locale, select, where } = args
+const encodeByID = (
+  lane: DriverLane,
+  method: 'findOne' | 'findOneDrafts',
+  args: Any,
+  isWriteRead: boolean,
+) => {
+  // `findOneDrafts`: findByID's draft reads, whose `findOne` is the by-id read
+  const { draftsEnabled, joins, locale, select, where } = method === 'findOne' ? args : args.findOne
+  const collectionSlug = args.collection
   const byID = idEquals(where)
   if (
     !byID ||
     (select !== undefined && select !== null) ||
+    (method === 'findOneDrafts' && args.drafts.select !== undefined) ||
     !(joins === undefined || joins === false || isPlainObjectWithKey(joins))
   ) {
     return undefined
   }
   let entityOf: ReturnType<typeof entity>
   try {
-    entityOf = entity(lane, collectionSlug)
+    entityOf = readEntity(lane, method, collectionSlug)
   } catch {
     return undefined
   }
@@ -366,6 +385,7 @@ const encodeByID = (lane: DriverLane, args: Any, isWriteRead: boolean) => {
     byIDTemplates.set(Model, templates)
   }
   const key = JSON.stringify([
+    method,
     byID.isAnd,
     draftsEnabled,
     joins,
@@ -378,8 +398,10 @@ const encodeByID = (lane: DriverLane, args: Any, isWriteRead: boolean) => {
     const sentinelWhere = { id: { equals: sentinelHex } }
     const built = encodeReads(
       lane,
-      'findOne',
-      { ...args, where: byID.isAnd ? { and: [sentinelWhere] } : sentinelWhere },
+      method,
+      method === 'findOne'
+        ? { ...args, where: byID.isAnd ? { and: [sentinelWhere] } : sentinelWhere }
+        : withSentinel(args, byID.hex),
       isWriteRead,
     )
     const candidate =
@@ -399,20 +421,53 @@ const encodeByID = (lane: DriverLane, args: Any, isWriteRead: boolean) => {
   }
 }
 
+/** A copy of the plain argument tree `value` with every string `hex` replaced by the sentinel id. */
+const withSentinel = (value: Any, hex: string): Any => {
+  if (value === hex) {
+    return sentinelHex
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => withSentinel(item, hex))
+  }
+  if (isPOJO(value)) {
+    const out: Any = {}
+    for (const key of Object.keys(value)) {
+      out[key] = withSentinel(value[key], hex)
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * The adapter reads a fused call encodes: `payload.db.find` / `findOne` / `count` /
+ * `queryDrafts`, and `findOneDrafts`, findByID's reads with `draft` on a collection with drafts
+ * (`{ collection, drafts, exists, findOne }`: the three calls' args, see `findOneDraftsReads`).
+ */
+type ReadMethod = 'count' | 'find' | 'findOne' | 'findOneDrafts' | 'queryDrafts'
+
 const encodeReads = (
   lane: DriverLane,
-  method: 'count' | 'find' | 'findOne',
+  method: ReadMethod,
   args: Any,
   isWriteRead: boolean,
 ): { db: string; payload: MongoPayload } | string => {
   try {
     mongooseTypes = lane.mongoose.Types
+    if ((method === 'queryDrafts' || method === 'findOneDrafts') && isWriteRead) {
+      // the fused writes read their stored documents with `findOne`
+      return 'mongo:drafts:write'
+    }
     const reads =
       method === 'find'
         ? findReads(lane, args)
         : method === 'findOne'
           ? findOneReads(lane, args)
-          : countReads(lane, args)
+          : method === 'queryDrafts'
+            ? queryDraftsReads(lane, args)
+            : method === 'findOneDrafts'
+              ? findOneDraftsReads(lane, args)
+              : countReads(lane, args)
     const { plan, subqueries, ...rest } = reads
     if (subqueries) {
       if (isWriteRead) {
@@ -444,6 +499,15 @@ const encodeReads = (
   }
 }
 
+/**
+ * The model and transform plan of the first read of `method` (the draft reads start on the
+ * versions collection).
+ */
+const readEntity = (lane: DriverLane, method: string, collectionSlug: string) =>
+  method === 'queryDrafts' || method === 'findOneDrafts'
+    ? versionsEntity(lane, collectionSlug)
+    : entity(lane, collectionSlug)
+
 /** The model of `collectionSlug` if the driver lane would serve it, and its transform plan. */
 const entity = (lane: DriverLane, collectionSlug: string) => {
   const adapter = lane.view
@@ -466,11 +530,14 @@ const entity = (lane: DriverLane, collectionSlug: string) => {
 
 /**
  * db-mongodb `buildJoinAggregation` (utilities/buildJoinAggregation.ts) of a collection's joins
- * (no polymorphic joins: `entity`) for the main collection's documents (no `versions`): one
- * collection per join, a joined collection read without drafts, one locale. `joins`: the
- * sanitized `JoinQuery` db-mongodb gets (src/fuse/joins.ts), whose `where` becomes the join's
- * `$match` through `JoinModel.buildQuery` (`buildFilter` on the joined collection: no relationship
- * sub-queries). Aggregation pipelines are not cast by mongoose: the stages are sent as built.
+ * (no polymorphic joins: `entity`): one collection per join, one locale. `versions`: the read is
+ * `queryDrafts`' (version documents: the join's value under `version.`, matched on `parent`). A
+ * joined collection with drafts read with `draftsEnabled` or `versions` joins its `latest`
+ * versions (`useDrafts`: the versions model, `version.`-prefixed paths, the documents' `parent`).
+ * `joins`: the sanitized `JoinQuery` db-mongodb gets (src/fuse/joins.ts), whose `where` becomes the
+ * join's `$match` through `JoinModel.buildQuery` (`buildFilter` on the joined collection's fields,
+ * or its version fields: no relationship sub-queries). Aggregation pipelines are not cast by
+ * mongoose: the stages are sent as built.
  */
 const joinStages = (
   lane: DriverLane,
@@ -481,7 +548,8 @@ const joinStages = (
     joins,
     locale,
     projection,
-  }: { draftsEnabled: unknown; joins: Any; locale: Any; projection: Any },
+    versions = false,
+  }: { draftsEnabled: unknown; joins: Any; locale: Any; projection: Any; versions?: boolean },
 ) => {
   const joinConfig = collectionConfig.joins ?? {}
   if (joins === false || Object.keys(joinConfig).length === 0) {
@@ -495,7 +563,7 @@ const joinStages = (
   const stages: Any[] = []
   for (const slug of Object.keys(joinConfig)) {
     for (const join of joinConfig[slug]) {
-      if (projection && !projection[join.joinPath]) {
+      if (projection && !projection[versions ? `version.${join.joinPath}` : join.joinPath]) {
         continue
       }
       if (joins?.[join.joinPath] === false) {
@@ -505,9 +573,7 @@ const joinStages = (
       if (typeof join.field.collection !== 'string' || !joinedConfig) {
         unsupported('joins:collection')
       }
-      if (draftsEnabled && joinedConfig.versions?.drafts) {
-        unsupported('joins:drafts')
-      }
+      const useDrafts = Boolean((draftsEnabled || versions) && hasDraftsEnabled(joinedConfig))
       if (localization && locale === 'all') {
         unsupported('joins:allLocales')
       }
@@ -525,24 +591,35 @@ const joinStages = (
       ) {
         unsupported('joins:values')
       }
+      const fields = useDrafts
+        ? buildVersionCollectionFields(adapter.payload.config, joinedConfig, true)
+        : joinedConfig.flattenedFields
       const sort = buildSortParam({
         adapter,
         config: adapter.payload.config,
-        fields: joinedConfig.flattenedFields,
+        fields,
         locale,
-        sort: sortJoin,
+        sort: useDrafts
+          ? getQueryDraftsSort({ collectionConfig: joinedConfig, sort: sortJoin })
+          : sortJoin,
         timestamps: true,
       })
       const sortProperty = Object.keys(sort)[0]!
-      const { Model: JoinModel } = getCollection({ adapter, collectionSlug: joinedConfig.slug })
-      // `JoinModel.buildQuery({ locale, payload, where })`
+      const { Model: JoinModel } = getCollection({
+        adapter,
+        collectionSlug: joinedConfig.slug,
+        versions: useDrafts,
+      })
+      // `JoinModel.buildQuery({ locale, payload, where })` (the versions model's: its version fields)
       const { query: $match, subqueries } = buildFilter({
         adapter,
         collectionSlug: joinedConfig.slug,
-        fields: joinedConfig.flattenedFields,
+        fields,
         lane,
         locale,
-        where,
+        where: useDrafts
+          ? combineQueries(appendVersionToQueryKey(where), { latest: { equals: true } })
+          : where,
       })
       if (subqueries.length > 0) {
         unsupported('joins:where:relationship-path')
@@ -564,23 +641,32 @@ const joinStages = (
         locale
           ? `.${locale}`
           : ''
-      const as = `${join.joinPath}${localeSuffix}`
-      const foreignField = join.getForeignPath
-        ? `${join.getForeignPath({ locale })}${polymorphicSuffix}`
-        : `${join.field.on}${polymorphicSuffix}`
+      const as = `${versions ? `version.${join.joinPath}` : join.joinPath}${localeSuffix}`
+      const foreignField = `${useDrafts ? 'version.' : ''}${
+        join.getForeignPath
+          ? `${join.getForeignPath({ locale })}${polymorphicSuffix}`
+          : `${join.field.on}${polymorphicSuffix}`
+      }`
+      const localField = versions ? 'parent' : '_id'
       stages.push(
         {
           $lookup: {
             as: `${as}.docs`,
             foreignField,
             from: JoinModel.collection.name,
-            localField: '_id',
+            localField,
             pipeline,
           },
         },
         {
           $addFields: {
-            [`${as}.docs`]: { $map: { as: 'doc', in: '$$doc._id', input: `$${as}.docs` } },
+            [`${as}.docs`]: {
+              $map: {
+                as: 'doc',
+                in: useDrafts ? '$$doc.parent' : '$$doc._id',
+                input: `$${as}.docs`,
+              },
+            },
             [`${as}.hasNextPage`]: { $gt: [{ $size: `$${as}.docs` }, limit || Number.MAX_VALUE] },
           },
         },
@@ -592,7 +678,7 @@ const joinStages = (
               as: `${as}.totalDocs`,
               foreignField,
               from: JoinModel.collection.name,
-              localField: '_id',
+              localField,
               pipeline: [{ $match }, { $count: 'result' }],
             },
           },
@@ -693,6 +779,15 @@ const buildRelatedBackend = (
     if (adapter.collation) {
       return 'mongo:populate:collation'
     }
+    if (draft && hasDraftsEnabled(collectionConfig)) {
+      return draftsRelatedBackend(lane, slug, collectionConfig, {
+        accessWhere,
+        joins,
+        locale,
+        select,
+        sort: sortArg,
+      })
+    }
     const sortAggregation: Any[] = []
     const sort = buildSortParam({
       adapter,
@@ -778,6 +873,84 @@ const buildRelatedBackend = (
       return `mongo:${error.reason}`
     }
     return 'mongo:error'
+  }
+}
+
+/**
+ * A nested find of population on a collection with drafts read with `draft`: find.ts's
+ * `queryDrafts` of `appendVersionToQueryKey(combineQueries({ id: { in: ids } }, true))` (`limit`
+ * 0, `page` 1, no pagination, `getQueryDraftsSelect` / `getQueryDraftsSort` of the nested find's
+ * select and sort). Its reads are built once with the sentinel id; `ids` is the path of the `$in`
+ * array that held it, left empty for the native call to fill with the batch's ids (as ObjectIds,
+ * which `sanitizeQueryValue` makes of every valid id of a relationship's `in`).
+ */
+const draftsRelatedBackend = (
+  lane: DriverLane,
+  slug: string,
+  collectionConfig: Any,
+  {
+    accessWhere,
+    joins,
+    locale,
+    select,
+    sort,
+  }: { accessWhere: unknown; joins: unknown; locale: Any; select: Any; sort: Any },
+): { backend: unknown } | string => {
+  if (accessWhere !== undefined) {
+    return 'mongo:populate:drafts:access'
+  }
+  const { plan, subqueries, ...rest } = queryDraftsReads(lane, {
+    collection: slug,
+    joins,
+    limit: 0,
+    locale,
+    page: 1,
+    pagination: false,
+    select: getQueryDraftsSelect({ select }),
+    sort: getQueryDraftsSort({ collectionConfig, sort }),
+    where: appendVersionToQueryKey({ and: [{ id: { in: [sentinelHex] } }] }),
+  })
+  if (subqueries) {
+    unsupported('populate:drafts:subqueries')
+  }
+  const found: { holder: Any; key: string; path: string[] }[] = []
+  const visit = (value: Any, path: string[]) => {
+    if (Array.isArray(value)) {
+      value.forEach((item, index) => visit(item, [...path, String(index)]))
+    } else if (isPOJO(value)) {
+      for (const key of Object.keys(value)) {
+        const item = value[key]
+        if (
+          Array.isArray(item) &&
+          item.length === 1 &&
+          item[0] instanceof mongooseTypes.ObjectId &&
+          item[0].toHexString() === sentinelHex
+        ) {
+          found.push({ holder: value, key, path: [...path, key] })
+        } else {
+          visit(item, [...path, key])
+        }
+      }
+    }
+  }
+  visit(rest, [])
+  if (found.length !== 1) {
+    unsupported('populate:drafts:ids')
+  }
+  const [{ holder, key, path }] = found as [(typeof found)[number]]
+  holder[key] = []
+  const bytes = Buffer.from(lane.BSON.serialize(rest, { ignoreUndefined: false }))
+  if (bytes.includes(Buffer.from(sentinelHex, 'hex')) || bytes.includes(sentinelHex)) {
+    // the sentinel elsewhere in the reads: they depend on the ids beyond the `$in`
+    unsupported('populate:drafts:ids')
+  }
+  return {
+    backend: {
+      collection: rest.collection,
+      drafts: bytes.toString('hex'),
+      ids: path,
+      plan,
+    },
   }
 }
 
@@ -894,7 +1067,11 @@ const aggregatePaginateReads = (Model: Any, query: Any, stages: Any[], paginatio
     // `Model.aggregate(pipeline, { collation })`
     unsupported('joins:collation')
   }
-  if (typeof page !== 'number' || typeof limit !== 'number') {
+  // `queryDrafts` passes no `limit` for 0 and findByID's no `page` (its first document only)
+  if (
+    !(page === undefined || typeof page === 'number') ||
+    !(limit === undefined || typeof limit === 'number')
+  ) {
     unsupported('joins:page')
   }
   const pipeline: Any[] = [{ $match: query }]
@@ -906,7 +1083,7 @@ const aggregatePaginateReads = (Model: Any, query: Any, stages: Any[], paginatio
     pipeline.push({ $sort })
   }
   if (page) {
-    pipeline.push({ $skip: (page - 1) * limit })
+    pipeline.push({ $skip: (page - 1) * (limit ?? 0) })
   }
   if (limit) {
     pipeline.push({ $limit: limit })
@@ -917,7 +1094,7 @@ const aggregatePaginateReads = (Model: Any, query: Any, stages: Any[], paginatio
   }
   const reads: Record<string, unknown> = {
     collection: Model.collection.collectionName,
-    meta: { limit, page, pagination: pagination !== false },
+    meta: { limit: limit ?? 0, page: page ?? 1, pagination: pagination !== false },
     op: 'find',
     pipeline,
   }
@@ -1091,6 +1268,148 @@ const findOneReads = (lane: DriverLane, args: Any): { plan: number } & Record<st
   }
 }
 
+/** The versions model of `collectionSlug` if the driver lane would serve it, and its transform plan. */
+const versionsEntity = (lane: DriverLane, collectionSlug: string) => {
+  const adapter = lane.view
+  const { collectionConfig, Model } = getCollection({ adapter, collectionSlug, versions: true })
+  if (!isPristineModel(lane, Model)) {
+    unsupported('model')
+  }
+  const config = adapter.payload.config
+  const plan = planFor(lane, 'versions', collectionConfig, config, () =>
+    buildVersionCollectionFields(config, collectionConfig),
+  )
+  if (collectionConfig.polymorphicJoins?.length) {
+    unsupported('joins:polymorphic')
+  }
+  return { adapter, collectionConfig, Model, plan }
+}
+
+/**
+ * db-mongodb `queryDrafts` up to `Model.paginate` / `aggregatePaginate`: the `latest` version
+ * documents of the versions collection, read with the version fields (`buildQuery` without a
+ * collection slug, `buildSortParam` with `versions`, the projection of the version fields). The
+ * native call transforms them with the versions plan and makes each one a document
+ * (`versions: true`: `doc.version ?? {}` with `id = doc.parent`).
+ */
+const queryDraftsReads = (lane: DriverLane, args: Any): { plan: number } & Record<string, Any> => {
+  const {
+    collection: collectionSlug,
+    joins,
+    limit,
+    locale,
+    page,
+    pagination,
+    select,
+    sort: sortArg,
+    where = {},
+  } = args
+  const { adapter, collectionConfig, Model, plan } = versionsEntity(lane, collectionSlug)
+  if (!adapter.useJoinAggregations && joins && Object.keys(joins).length > 0) {
+    unsupported('resolveJoins')
+  }
+  if (hasNear(where)) {
+    unsupported('near')
+  }
+  const config = adapter.payload.config
+  const fields = buildVersionCollectionFields(config, collectionConfig, true)
+  const sortAggregation: Any[] = []
+  const sort = buildSortParam({
+    adapter,
+    config,
+    fields,
+    locale,
+    sort: sortArg || collectionConfig.defaultSort,
+    sortAggregation,
+    timestamps: true,
+    versions: true,
+  })
+  if (sortAggregation.length > 0) {
+    unsupported('sort:aggregation')
+  }
+  const { query, subqueries } = buildFilter({
+    adapter,
+    collectionSlug: undefined,
+    fields,
+    lane,
+    locale,
+    where: combineQueries({ latest: { equals: true } }, where),
+  })
+  const projection = buildProjectionFromSelect({ adapter, fields, select })
+  const useEstimatedCount = !query || Object.keys(query).length === 0
+  const paginationOptions: Any = {
+    lean: true,
+    leanWithId: true,
+    options: { session: undefined },
+    page,
+    pagination,
+    projection,
+    sort,
+    useEstimatedCount,
+  }
+  if (adapter.collation) {
+    paginationOptions.collation = localeCollation(adapter, locale)
+  }
+  if (!useEstimatedCount && Object.keys(query).length === 0 && adapter.disableIndexHints !== true) {
+    paginationOptions.customCount = {
+      collation: paginationOptions.collation,
+      hint: { _id: 1 },
+      session: undefined,
+    }
+  }
+  if (limit && limit > 0) {
+    paginationOptions.limit = limit
+    paginationOptions.options.limit = limit
+  }
+  const stages = joinStages(lane, adapter, collectionConfig, {
+    draftsEnabled: undefined,
+    joins,
+    locale,
+    projection,
+    versions: true,
+  })
+  if (stages.length > 0) {
+    if (subqueries.length > 0) {
+      unsupported('joins:subqueries')
+    }
+    return {
+      ...aggregatePaginateReads(Model, query, stages, paginationOptions),
+      plan,
+      versions: true,
+    }
+  }
+  return {
+    ...paginateReads(Model, query, paginationOptions),
+    plan,
+    subqueries: subqueryReads(Model.schema, query, subqueries),
+    versions: true,
+  }
+}
+
+/**
+ * findByID with `draft` on a collection with drafts (`shouldQueryDrafts`): `queryDrafts` of the
+ * document's latest version (`drafts`: `limit: 1`, its first document, `one`); when there is
+ * none, `queryDrafts` of any latest version of the id (`exists`: `select: { parent: true }`) and,
+ * when there is none either, the document's `findOne` (`findOne`, with its own transform plan). The
+ * native call runs them one after the other as far as upstream does (`orElse`); a version found
+ * by `exists` leaves no document (NotFound: the exact lane).
+ */
+const findOneDraftsReads = (
+  lane: DriverLane,
+  args: Any,
+): { plan: number } & Record<string, Any> => {
+  const latest = queryDraftsReads(lane, args.drafts)
+  const exists = queryDraftsReads(lane, args.exists)
+  const fallback = findOneReads(lane, args.findOne)
+  if (latest.subqueries || exists.subqueries || fallback.subqueries || exists.pipeline) {
+    unsupported('drafts:reads')
+  }
+  const nested = ({ subqueries: _, ...reads }: Record<string, Any>) =>
+    lane.view.allowAdditionalKeys ? { ...reads, allowAdditionalKeys: true } : reads
+  const { subqueries: _, ...first } = latest
+  return { ...first, one: true, orElse: { exists: nested(exists), findOne: nested(fallback) } }
+}
+
 /** db-mongodb `count` (the driver lane's `laneCount`). */
 const countReads = (lane: DriverLane, args: Any): { plan: number } & Record<string, unknown> => {
   const { collection: collectionSlug, locale, where = {} } = args
@@ -1142,7 +1461,7 @@ const buildFilter = ({
   where,
 }: {
   adapter: Any
-  collectionSlug: string
+  collectionSlug: string | undefined
   fields: Any[]
   lane: DriverLane
   locale: Any
@@ -1170,7 +1489,7 @@ const buildFilter = ({
 type SubQuery = { collection: string; filter: Any; ids: unknown[]; projection: unknown }
 
 type ParseArgs = {
-  collectionSlug: string
+  collectionSlug: string | undefined
   fields: Any[]
   lane: DriverLane
   locale: Any
@@ -1831,9 +2150,23 @@ const shadowExact = async <T>(
   if (operations.length === 0) {
     return result
   }
-  const expected = expectedOperations(reads)
   const serialize = (value: unknown) =>
     Buffer.from(lane.BSON.serialize({ value }, { ignoreUndefined: false })).toString('hex')
+  let expected = expectedOperations(reads)
+  if (reads.orElse) {
+    // findByID's draft reads: the exact lane ran the `exists` and `findOne` reads only after an
+    // empty first one (a fused result either stopped there or ran all three)
+    const exists = expectedOperations(reads.orElse.exists)
+    const next = operations[expected.length] as { args: Any[]; collection: unknown; op: string }
+    if (
+      next &&
+      next.collection === exists[0]?.collection &&
+      next.op === exists[0]?.op &&
+      serialize(operationSpec(next.op, next.args)) === serialize(exists[0]?.spec)
+    ) {
+      expected = [...expected, ...exists, ...expectedOperations(reads.orElse.findOne)]
+    }
+  }
   // the operation's own reads come first (population's nested finds follow)
   const actualSpecs = operations.slice(0, expected.length).map((event) => {
     const { args, collection, op } = event as { args: Any[]; collection: unknown; op: string }
