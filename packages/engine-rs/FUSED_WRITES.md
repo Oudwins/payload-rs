@@ -2106,6 +2106,15 @@ round is fused. The other versions scenarios are within the spread (they do not 
 reads drafts without `overrideAccess`). The GraphQL surface of the category has no restore. CPUs 0-15
 were busy with the main session and not measured.
 
+Harness, `--fuse shadow --fuse-writes shadow` (release addon, mongod 8.2 rs0 on :27058): 3330 /
+164 / 422, equal to the baseline (test/cli by the worktree path; emulators and hmr absent), 0
+lane-shadow and 0 fused-write differences, 5 restores compared, the read guard `draft:access` 3 → 0. The `--engine default` run before the last fix failed one upstream test, test/versions' "should
+enforce the version limit when restoring a version": it replaces the collection's `versions`
+config at runtime, and the by-id statement templates (`mf`, the max-versions find) were cached per
+model with the first `max`. They are rebuilt now when `max` or drafts change (a latent staleness
+of the fused updates too); test/versions then passes alone in both modes (153 / 0 / 0, 0
+differences), the rest of that run was the baseline's (10 restores served).
+
 Perf suite (WP-K, 2026-11-25, test/__rs/perf, MongoDB 1k posts, release addon, packed install
 verified against the builds: engine-rs dist, payload and db-mongodb dist files and the addon
 byte-identical; `ts/rs` ratios, per scenario the median of 3 processes per variant, geometric
