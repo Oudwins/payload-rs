@@ -104,6 +104,21 @@ A collection is eligible for reads when:
   which is not built. The perf suite's hooks shape would not benefit from it: every hook there
   increments a captured counter, a side effect the compiler rejects by design (and the suite
   asserts the hook call counts).
+- **Upload collections (WP-AP).** Sanitization gives them Payload's own functions, registered in
+  `payloadOwnFunctions`: the collection `beforeRead` hook (`withLegacyCloudUploadFileData`), the
+  `url` / `original.url` `afterRead` hooks and `thumbnailURL`'s. Without `upload.fileOperations`
+  the plan is eligible with `beforeRead: true`: find / findByID and population run collection
+  `beforeRead` hooks, so they stay on the exact lane (`hooks:beforeRead`, as before), while count
+  and a write operation's result read (`isOperationResult`, no `beforeRead` upstream) are fused.
+  The field hooks are planned as `uh` / `uu` (crates/payload-fuse/src/plan.rs): the URL hooks'
+  `generateFilePathOrURL({ relative: false })` of a filename is the text the plan probes around
+  `encodeURIComponent(filename)` (the closure's config, `NEXT_BASE_PATH` /
+  `NEXT_TRAILING_SLASH` and `req.payload.config.serverURL` are watched); a truthy value that is
+  not a local path or under `serverURL` is kept, no filename gives `null`; `thumbnailURL` without
+  `adminThumbnail` is always `null` (a string or function `adminThumbnail` is ineligible). The
+  core calls the hook where upstream does (before access, defaults and sub fields) and runs the
+  assignment and the rest of the field one tick later. A hidden, localized or field-access field
+  with such a hook bails; the SQLite fast afterRead leaves such plans to the generic path.
 
 ## 3. Guards (per call)
 

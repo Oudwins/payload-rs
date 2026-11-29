@@ -2193,3 +2193,24 @@ incl. the 23 global cases), the lane suites 129/129 (default and shadow, 0 diffe
 test/__rs/fuse-globals 17/17 also on the TS engine), switch spec 9/9, packaging OK; SQLite
 `--fuse shadow` 0 lane differences, no test worse than the baseline by repo-relative path after
 rerunning its 7 load timeouts alone.
+
+**Upload collections (WP-AP, 2026-11-29).** Upload collections are eligible for updateByID only;
+creates (`upload:create`), deletes (`upload:delete`: deleteByID deletes the files) and bulk writes
+stay on the exact lane, as does `upload.fileOperations` (`upload:fileOperations`). An updateByID
+is fused when it has no `req.file` / `req.files` (`file`), `overrideAccess` (`upload:access`:
+otherwise `sanitizeUploadData` and `mergeUploadDataWithDocument` rewrite `data`), no
+`req.query.uploadEdits` (`upload:edits`) and none of the upload fields, `prefix` or `_objectKey`
+in `data` (`upload:data`). There upstream's file steps change nothing: `generateFileData`
+returns `data` and no files (no crop, resize or focal point edit asks for a reupload),
+`deleteAssociatedFiles` / `uploadFiles` get no files, `runLocalFileUpdate` finds no outgoing
+local file (the next document keeps the stored file fields) and `unlinkTempFiles` has nothing to
+remove; the file operation scope only counts its depth. The collection's own `beforeRead` hook is
+not on the update path. The prepare ports the `url` / `original.url` `beforeChange` hooks
+(`OwnHook::UploadUrlBeforeChange`: `generateFilePathOrURL({ relative: true })` of
+`data?.filename || originalDoc?.filename`, the plan's `uploadURL` probed around the encoded
+filename; an external URL is kept, no filename gives `null`) and `validateUploadFilename`
+(`Validate::UploadFilename`; its error has a function label, so a refused filename bails and the
+exact lane throws). The result read is the fused read core's (FUSE_CONTRACT.md section 2, upload
+collections). Corpus group `upload update` (12: 10 equal, 2 bails by design: refused stored
+filenames) and the lane suite test/__rs/fuse-writes-lane/uploads (fused metadata updates leave
+the files alone; writes touching the file stay exact) at 0 differences in both modes.
