@@ -2019,6 +2019,93 @@ also passing on the TS engine, and a code / ui write case), default-path check O
 SQLite was not rerun: `payload-fuse` is unchanged (the changes are in `payload-fuse-mongo`, the
 write prepare and src/fuse's MongoDB target).
 
+**Restores and draft reads without `overrideAccess` (WP-AL, 2026-11-29)**.
+
+- **A fused `restoreVersion`** (dispatch `fuseRestore` in src/fuse-write/index.ts, target
+  `runRestore` in mongo.ts, driver `ByID::Restore` in `by_id.rs`, prepare `prepare_restore` in
+  `prepare/ops.rs`). Two native calls on one Rust-owned transaction (D4), like the bulk writes:
+  1. `fuseWriteMongoVersion`: restoreVersion.ts's `findVersions({ where: { id }, limit: 1,
+     locale: 'all' })` (the cast `_id` filter, a template per versions model) in the transaction.
+     It returns the version's `parent`, its `version._status` (as `getRestoredStatusesToAuthorize`
+     reads it) and its BSON; none found bails (the exact lane throws `NotFound`).
+  2. JS: without `overrideAccess`, `access.update` per restored status (`data: { _status }`, `id:
+     parent`, compiled, guard sampling); the where constraints (several: `{ and: [...] }`, the same
+     documents as upstream's `combineQueries` reduction) go into the main document's read and,
+     with drafts, the latest version's find (`tl`). A where on a localized or unresolved path
+     guards `restore:access:localized` (upstream reads with `locale: 'all'`, the result read with
+     `req.locale`). The result read is the parent's fused `findByID` with `draft: undefined` in its
+     population (upstream's afterRead). Readings: `result.updatedAt`, mongoose's unused `now` of
+     `updateOne` (not for a draft restore), saveVersion's `now`, the version `_id`. The prepare
+     request is `op: 'restore'`: the context with `isRestoringVersion` set (JS assigns it on
+     success, before the prepare's context writes), `locale` the validation locale, `req` as
+     `reqWithValidationLocale` (`isolateObjectProperty`, `fallbackLocale: null`).
+  3. `fuseWriteMongoOp` (`op: 'restoreVersion'`): the result read's `findOne` (the main document;
+     none bails), with drafts `getLatestCollectionVersion`'s latest version, `prevDocWithLocales`
+     and `originalDoc` (`afterRead` at depth 0 at the validation locale,
+     `payload_fuse::after_read_original_at`), the version's data through the versions model's
+     transform plan (`rvp`, findVersions' read transform) and its hoisted copy (`prevVersionDoc`),
+     then `prepare_restore`: beforeValidate of `prevVersionDoc` against `originalDoc`,
+     beforeChange of `{ ...data, id }` with the version's data as `docWithLocales`, `updatedAt`,
+     `_status` (`'draft'` for a draft restore), the write transform and `castUpdate` of the result
+     itself (`updateOne({ data: result })`), and saveVersion with `operation: 'restoreVersion'`
+     (`createdAt` from the version data; createVersion's clock reading when it is falsy, which
+     bails on the missing reading; a string `_status` expanded per locale with `localizeStatus`).
+     Then updateByID's statements after its prepare (`send_prepared`: `findAndModify` checked
+     against `stored_after`, the version writes as one `bulkWrite`, `enforceMaxVersions`), no lock
+     check (upstream's restore has none), the result read beside the commit (D11) with
+     restoreVersion's `afterChange` inputs for the committed path (`data` the result,
+     `previousDoc` `prevDocWithLocales`).
+     Guards: no `transactionID` / `disableTransaction` / `select`, not a validation request, an
+     ObjectId id, versions, no trash (`deletedAt` throws upstream), `draft` only with drafts. Bails in
+     the prepare: a non-draft restore of a string `_status` with `localizeStatus`
+     (`restore:statusString`) or without `_status` on a drafts collection (`restore:status`).
+     `PAYLOAD_RS_FUSE_RESTORE=off` keeps restores on the exact lane (a measurement switch). The Local
+     API passes no `draft`: draft restores come from REST (`?draft=true`) and the operation itself.
+- **`restoreGlobalVersion` is not fused**: there are no fused global writes at all (src/fuse-write
+  serves collections only; `updateGlobal` runs crates/payload-core-ops-global), so a global
+  restore lane would first need the global write plan, prepare and drivers.
+- **Draft reads without `overrideAccess`** (FUSE_CONTRACT.md section 3, src/fuse/access.ts
+  `draftReadPermissions`): the `draft:access` guard is now taken only when a function
+  `getEntityPermissions` calls for the version paths is not compiled, bails or is sampled.
+  Population's nested finds with `draft` still need `overrideAccess`.
+
+Corpus (`PAYLOAD_ENGINE=ts`, harness `runRestoreCase`: upstream's operation with the readings
+recorded, the prepare on the inputs upstream computes from its reads): groups `restore` (10:
+published and draft versions, a draft restore, a user, draft validation, no drafts past
+`maxPerDoc`, an invalid version) and `localized restores` (6: localized status in en / de / fr, a
+draft restore, collections without localized fields, test/versions' `Drafts` shape), all equal (14
+written, 2 invalid). The corpus is 519 cases: 448 equal (324 written, 124 invalid), 71 bails, 0
+differences. Lane suites: restores (published with population, as a draft through the operation,
+past `maxPerDoc` without drafts, a missing version, REST without a user and the Local API with
+one; a localized status under a where-constraint access with two restored statuses) and draft
+reads without `overrideAccess` (findByID, find with and without an id where, REST anonymous), all
+also on the TS engine, 0 differences in shadow (restores compared: 3 in `drafts`, 16 in
+`drafts-localized`).
+
+Measured (MongoDB, complex, 1k posts, release addon, CPUs 16-31, category versions, surfaces
+local / REST / GraphQL, 4 interleaved rounds of `ts`, `rs-wpal-off` (before: both WP-AL lanes
+off, rust-engine-port's behaviour) and `rs` (after) in one run; `ts/x`, 95% interval over the
+rounds):
+
+| scenario / category          | before           | after            |
+| ---------------------------- | ---------------- | ---------------- |
+| versions, local              | 1.59 [1.51-1.66] | 1.74 [1.69-1.80] |
+| versions, REST               | 1.43 [1.40-1.46] | 1.54 [1.30-1.83] |
+| versions, GraphQL            | 1.07 [1.04-1.11] | 1.09 [1.01-1.18] |
+| restoreVersion (local)       | 0.99 [0.97-1.02] | 2.77 [2.58-2.98] |
+| `POST /posts/versions/:id`   | 0.93 [0.87-0.98] | 1.51 [0.64-3.55] |
+| the same, `--warmup 40`      | 0.98 [0.96-1.01] | 2.21 [2.13-2.30] |
+| restoreGlobalVersion (local) | 0.95 [0.89-1.01] | 0.97 [0.88-1.07] |
+
+rs medians: restoreVersion 6.2-7.0 ms (TS 18-19 ms), REST restore 8.2-8.6 ms in the rounds it was
+fused and 21-23 ms in the two it was not. Those two rounds ran the REST restore before any other
+REST write of the category: its compiled functions (`access.update` returning a where, the field
+access, the result read's field read access) were still in guard sampling's first 32 verified
+calls, and with ~50 iterations of ~20 ms most calls ran the exact lane. With 40 warm-up calls every
+round is fused. The other versions scenarios are within the spread (they do not restore, and none
+reads drafts without `overrideAccess`). The GraphQL surface of the category has no restore. CPUs 0-15
+were busy with the main session and not measured.
+
 Perf suite (WP-K, 2026-11-25, test/__rs/perf, MongoDB 1k posts, release addon, packed install
 verified against the builds: engine-rs dist, payload and db-mongodb dist files and the addon
 byte-identical; `ts/rs` ratios, per scenario the median of 3 processes per variant, geometric

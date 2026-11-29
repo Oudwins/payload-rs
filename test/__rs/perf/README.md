@@ -79,7 +79,8 @@ One engine alone works too (`--engines ts` or `--engines rs`: absolute numbers, 
 `--engines ts,rs,db-rs,core-rs` attributes a difference to the database engine or the core;
 `rs-threads-<n>` is the default selection with `PAYLOAD_MONGO_DRIVER_THREADS=<n>` (the MongoDB
 driver runtime's workers), e.g. `--engines ts,rs-threads-2,rs-threads-4` (only `ts` and `rs` cells
-are paired in the report).
+are paired in the report). The other variants (`rs-fused-off`, `rs-merge-off`, `rs-restore-off`,
+`rs-wpal-off`, ...) turn one engine lane off each; run.mjs's `engineVariants` lists them.
 `--categories`, `--scenarios <regex>`, `--surfaces`, `--shapes`, `--sizes`, `--databases` select a
 subset. On shared servers, `--mongodb-server <url>` selects the MongoDB server and `--db-prefix
 <prefix>` (default `perf`) the name prefix of every database a run creates. `--processes <n>`

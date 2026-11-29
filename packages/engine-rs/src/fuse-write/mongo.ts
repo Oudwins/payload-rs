@@ -1064,7 +1064,7 @@ const sentinelDate = new Date(Date.UTC(2000, 0, 1) + randomBytes(4).readUInt32BE
 /** mongoose's cast of `query` on `Model` (what `find` / `deleteMany` / `findOneAndUpdate` send). */
 const castFilter = (Model: Any, query: Any) => castQuery(Model.find(query), findOptionKeys).filter
 
-const byIDTemplates = new WeakMap<object, Promise<string | Template>>()
+const byIDTemplates = new WeakMap<object, { key: string; template: Promise<string | Template> }>()
 
 /**
  * The cast filters of a collection's updateByID / deleteByID statements for the sentinel id, as
@@ -1074,15 +1074,21 @@ const byIDTemplates = new WeakMap<object, Promise<string | Template>>()
  * `limit: 1, page: max + 1, pagination: false, sort: '-updatedAt'`, as the driver lane sends it),
  * `vq` `deleteCollectionVersions`' filter, `pf` `deleteUserPreferences`' filter (non-auth), with
  * drafts `lv` `getLatestCollectionVersion`'s find of the latest version (db-mongodb
- * `findVersions` with `limit: 1, pagination: false, sort: '-updatedAt'`).
+ * `findVersions` with `limit: 1, pagination: false, sort: '-updatedAt'`). Rebuilt when the
+ * versions settings they depend on change (`max`, drafts: a config's `versions` may be replaced at
+ * runtime).
  */
 const byIDTemplate = (lane: DriverLane, slug: string, Model: Any) => {
-  let template = byIDTemplates.get(Model)
-  if (!template) {
-    template = buildByIDTemplate(lane, slug).catch(() => 'template')
-    byIDTemplates.set(Model, template)
+  const { collectionConfig } = getCollection({ adapter: lane.view, collectionSlug: slug })
+  const key = collectionConfig.versions
+    ? `${getVersionsMax(collectionConfig)}:${hasDraftsEnabled(collectionConfig)}`
+    : ''
+  let cached = byIDTemplates.get(Model)
+  if (!cached || cached.key !== key) {
+    cached = { key, template: buildByIDTemplate(lane, slug).catch(() => 'template') }
+    byIDTemplates.set(Model, cached)
   }
-  return template
+  return cached.template
 }
 
 const buildByIDTemplate = async (lane: DriverLane, slug: string): Promise<string | Template> => {
