@@ -2140,34 +2140,56 @@ differences. Lane suite: test/__rs/fuse-globals/int.spec.ts (reads and writes, a
 TS engine; 0 differences with `PAYLOAD_RS_FUSE=shadow PAYLOAD_RS_FUSE_WRITES=shadow`).
 
 Measured (test/__rs/perf, MongoDB 8.2 rs0, 1k posts, release addon, packed install verified
-against the builds, CPUs 16-31, category `globals`, 4 interleaved rounds of `ts`, `rs` and
-`rs-globals-off` (`PAYLOAD_RS_FUSE_GLOBALS=off`: globals on the exact lane, the code path before
-this work); `ts/<engine>`, geometric mean over the scenarios per round, 95% interval over the
-rounds; the machine's load average was about 11 during the run):
+against the builds, CPUs 16-31, inside a heavy-run slot (`/tmp/rs-heavy.sh`), category `globals`,
+4 interleaved rounds of `ts`, `rs` and `rs-globals-off` (`PAYLOAD_RS_FUSE_GLOBALS=off`: globals
+on the exact lane, the code path before this work); `ts/<engine>`, geometric mean over the
+scenarios per round, 95% interval over the rounds; machine load average 34-57 at the end):
 
 | shape   | surface | before (`rs-globals-off`) | after (`rs`)     |
 | ------- | ------- | ------------------------- | ---------------- |
-| typical | local   | 1.22 [1.20-1.25]          | 1.85 [1.65-2.08] |
-| typical | rest    | 1.32 [1.21-1.45]          | 1.55 [1.49-1.62] |
-| typical | graphql | 1.23 [1.17-1.29]          | 1.65 [1.54-1.77] |
-| typical | all     | 1.25 [1.23-1.27]          | 1.72 [1.60-1.86] |
-| complex | local   | 1.21 [1.13-1.29]          | 1.82 [1.69-1.97] |
-| complex | rest    | 1.22 [1.05-1.42]          | 1.42 [1.06-1.91] |
-| complex | graphql | 1.16 [1.11-1.22]          | 1.52 [1.43-1.60] |
-| complex | all     | 1.20 [1.15-1.25]          | 1.64 [1.45-1.84] |
-| hooks   | local   | 1.19 [1.04-1.36]          | 1.36 [1.19-1.55] |
-| hooks   | rest    | 1.22 [1.04-1.43]          | 1.57 [1.44-1.72] |
-| hooks   | graphql | 1.34 [0.94-1.92]          | 1.62 [1.21-2.19] |
-| hooks   | all     | 1.23 [1.15-1.33]          | 1.47 [1.40-1.55] |
+| typical | local   | 1.24 [1.14-1.34]          | 1.76 [1.62-1.90] |
+| typical | rest    | 1.15 [1.13-1.18]          | 1.43 [1.32-1.55] |
+| typical | graphql | 1.13 [1.10-1.15]          | 1.50 [1.40-1.60] |
+| typical | all     | 1.19 [1.14-1.24]          | 1.60 [1.51-1.70] |
+| complex | local   | 1.21 [1.15-1.27]          | 1.75 [1.68-1.82] |
+| complex | rest    | 1.19 [1.11-1.28]          | 1.48 [1.44-1.51] |
+| complex | graphql | 1.12 [1.09-1.16]          | 1.48 [1.36-1.60] |
+| complex | all     | 1.18 [1.16-1.20]          | 1.61 [1.55-1.67] |
+| hooks   | rest    | 1.20 [1.04-1.38]          | 1.45 [1.36-1.54] |
+| hooks   | graphql | 1.10 [0.85-1.41]          | 1.55 [1.44-1.67] |
 
-Per scenario (typical, ts / rs medians): `updateGlobal (one field)` 0.90 → 1.86 (8.7 / 4.7 ms),
-`updateGlobal (relationship)` 0.91 → 1.83 (9.4 / 4.8 ms), `POST /globals/settings` 0.95 → 1.62
-(9.8 / 6.1 ms), `mutation updateSetting` 1.01 → 1.68 (9.6 / 5.9 ms); complex and hooks alike
-(complex `updateGlobal (relationship)` 2.00). The reads were already served by the driver lane
-and move within the spread: `findGlobal` 1.71 → 1.88 (0.44 → 0.32 ms), `findGlobal depth 1`
-1.58 → 1.84, `query Setting` 1.50 → 1.62, `GET /globals/settings` 1.84 → 1.49 [1.33-1.68] (REST
-evaluates the compiled read access per call; the intervals overlap in complex and hooks). The one
-regression of this run, hooks `updateGlobal (relationship)` 0.63 (14.7 ms), was the result read
-bailing after the statements on every call (the hooks shape's `posts` have collection hooks, which
-fused population does not serve): fixed afterwards by the `populate:unserved` guard and the
-stored-value check (`up`), which send these calls to the exact lane before any statement.
+hooks `local` is left out: one round's `ts` process stalled (`updateGlobal (relationship)` median
+44 s in round 2, a machine stall). Per scenario, before → after (`ts/rs` medians in ms):
+
+| scenario                    | typical                   | complex                  | hooks                    |
+| --------------------------- | ------------------------- | ------------------------ | ------------------------ |
+| updateGlobal (one field)    | 0.95 → 1.78 (8.2 / 4.2)   | 0.93 → 1.75 (8.1 / 4.3)  | 1.34 → 2.26 (9.3 / 4.9)  |
+| updateGlobal (relationship) | 0.89 → 1.77 (8.6 / 5.1)   | 0.97 → 1.88 (8.8 / 4.8)  | exact lane both          |
+| `POST /globals/settings`    | 0.94 → 1.53 (10.7 / 6.4)  | 0.92 → 1.61 (10.0 / 6.2) | 0.99 → 1.58 (10.3 / 6.6) |
+| `mutation updateSetting`    | 0.95 → 1.64 (9.6 / 5.8)   | 0.96 → 1.59 (9.0 / 6.0)  | 1.03 → 1.74 (10.6 / 5.9) |
+| findGlobal                  | 1.59 → 1.72 (0.74 / 0.39) | 1.49 → 1.66              | 1.81 → 2.10              |
+| findGlobal depth 1          | 1.73 → 1.76               | 1.62 → 1.69              | 1.52 → 1.90              |
+| `query Setting`             | 1.33 → 1.37               | 1.32 → 1.37              | 1.17 → 1.38              |
+| `GET /globals/settings`     | 1.41 → 1.33 [1.29-1.37]   | 1.53 → 1.35 [1.28-1.43]  | 1.45 → 1.33 [1.19-1.48]  |
+
+The hooks shape's `updateGlobal (relationship)` relates the global to its `posts`, whose collection
+hooks fused population does not serve: the guard `populate:unserved` keeps it on the exact lane
+(an earlier run without the guard measured 0.63, the result read bailing after the statements).
+`GET /globals/settings` is 0.05-0.15 ms slower fused than on the exact lane in all three shapes:
+the REST read runs without `overrideAccess`, so the fused request evaluates the global's compiled
+read access and builds the population request (the posts' access predictions) in JS on every
+call, more than the exact lane's own work for a global whose `featured` is empty. Not changed.
+
+Bars on the final tree (release addon, mongod 8.2 rs0 on :27068, CPUs 16-31, heavy runs in slots):
+the MongoDB harness `--engine default` 129/135 files clean and `--fuse shadow --fuse-writes
+shadow` 129/135 (3329 / 165 / 422; the files that differ: test/cli by the worktree path and load
+timeouts, hmr, the storage emulators and plugin-import-export's localstack absent); both full runs
+predate the last two fixes, after which test/versions (a spied `findGlobal`), test/globals,
+test/sdk and test/localization reran clean in both modes with 0 lane-shadow differences (the full
+shadow run's 2 differences were test/sdk's dataloader keys of a global update's own loads, the
+`ownFallbackLocale` fix); the 8 shadow files 971 / 0 / 46, 0 divergences; parity 503/503 twice;
+driver lane 4/4, glue 33/33, HTTP lanes 18/18, fn-compile 40/40, the corpus 43/43 (TS engine,
+incl. the 23 global cases), the lane suites 129/129 (default and shadow, 0 differences;
+test/__rs/fuse-globals 17/17 also on the TS engine), switch spec 9/9, packaging OK; SQLite
+`--fuse shadow` 0 lane differences, no test worse than the baseline by repo-relative path after
+rerunning its 7 load timeouts alone.
