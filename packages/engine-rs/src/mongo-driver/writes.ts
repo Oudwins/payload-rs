@@ -235,7 +235,7 @@ export const createWriteMethod = ({
 }) => {
   const implementation = implementations[method]
   const collections = laneCollections[method]
-  return function (this: Any, args: Any) {
+  const write = function (this: Any, args: Any) {
     const slug = method === 'updateJobs' ? jobsSlug : args?.collection
     if (!collections.has(slug)) {
       return fallback.call(this, args)
@@ -249,6 +249,12 @@ export const createWriteMethod = ({
     laneStats.served[method] = (laneStats.served[method] ?? 0) + 1
     return implementation.call(lane!.view, lane!, args)
   }
+  // upstream's `name` / `length`, as the adapter's own method has them
+  Object.defineProperties(write, {
+    name: { value: fallback.name },
+    length: { value: fallback.length },
+  })
+  return write
 }
 
 // ------------------------------------------------------------------------------------------
