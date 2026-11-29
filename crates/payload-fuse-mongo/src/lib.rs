@@ -233,11 +233,23 @@ struct Convert {
   leaves: Option<RawLeaves>,
   /// version documents made documents ([`MongoReads::versions`])
   versions: bool,
+  /// the documents are written as read (a hooked read, FUSE_CONTRACT.md section 11): each one is a
+  /// raw leaf of the driver lane's JSON
+  as_read: bool,
 }
 
 impl Convert {
   fn document(&self, raw: &RawDocument, lean_with_id: bool) -> FuseResult<JsVal> {
-    document(&self.plan, self.flags, raw, lean_with_id, self.fields.as_deref(), self.leaves.as_ref(), self.versions)
+    document(
+      &self.plan,
+      self.flags,
+      raw,
+      lean_with_id,
+      self.fields.as_deref(),
+      self.leaves.as_ref(),
+      self.versions,
+      self.as_read,
+    )
   }
 }
 
@@ -248,12 +260,18 @@ pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_js
     Ok(plan) => plan,
     Err(_) => return "!mongo:plan".to_string(),
   };
-  let (fields, canonical) = match payload_fuse::peek_request(&request_json) {
-    Some((fields, canonical)) => (Some(fields), canonical),
-    None => (None, false),
+  let (fields, canonical, as_read) = match payload_fuse::peek_request(&request_json) {
+    Some((fields, canonical, as_read)) => (Some(fields), canonical, as_read),
+    None => (None, false, false),
   };
-  let convert =
-    Convert { plan: Arc::clone(&plan), flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: reads.versions };
+  let convert = Convert {
+    plan: Arc::clone(&plan),
+    flags: reads.flags,
+    leaves: (!canonical).then(RawLeaves::default),
+    fields,
+    versions: reads.versions,
+    as_read,
+  };
   let loaded = match load(client_id, &mut reads, &convert).await {
     Ok(loaded) => loaded,
     Err(Failure::Lane(LaneError::Bail(reason))) => return format!("!mongo:{reason}"),
@@ -309,10 +327,11 @@ pub fn run_document_with(
     Err(_) => return "!mongo:plan".to_string(),
   };
   let (fields, canonical) = match payload_fuse::peek_request(request_json) {
-    Some((fields, canonical)) => (Some(fields), canonical),
+    Some((fields, canonical, _)) => (Some(fields), canonical),
     None => (None, false),
   };
-  let convert = Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: false };
+  let convert =
+    Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: false, as_read: false };
   let doc = match doc.map(|raw| convert.document(&raw, lean_with_id)).transpose() {
     Ok(doc) => doc,
     Err(Bail(reason)) => return format!("!{reason}"),
@@ -363,10 +382,11 @@ pub fn run_documents_with(
     Err(_) => return "!mongo:plan".to_string(),
   };
   let (fields, canonical) = match payload_fuse::peek_request(request_json) {
-    Some((fields, canonical)) => (Some(fields), canonical),
+    Some((fields, canonical, _)) => (Some(fields), canonical),
     None => (None, false),
   };
-  let convert = Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: false };
+  let convert =
+    Convert { plan, flags: reads.flags, leaves: (!canonical).then(RawLeaves::default), fields, versions: false, as_read: false };
   let docs = match docs.iter().map(|raw| convert.document(raw, lean_with_id)).collect::<FuseResult<Vec<_>>>() {
     Ok(docs) => docs,
     Err(Bail(reason)) => return format!("!{reason}"),
@@ -620,7 +640,14 @@ async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Resu
   }
   drop(cursor);
   let plan = plan(find_one_plan).map_err(|_| LaneError::Bail("plan"))?;
-  let convert = Convert { plan, flags: find_one.flags, fields: convert.fields.clone(), leaves: convert.leaves.clone(), versions: false };
+  let convert = Convert {
+    plan,
+    flags: find_one.flags,
+    fields: convert.fields.clone(),
+    leaves: convert.leaves.clone(),
+    versions: false,
+    as_read: convert.as_read,
+  };
   load_reads(client_id, &mut find_one, &convert).await
 }
 
@@ -778,6 +805,7 @@ impl MongoSession<'_> {
       fields: Some(Arc::clone(&related.plan)),
       leaves: self.backend.leaves.clone(),
       versions: true,
+      as_read: false,
     };
     let database = self.backend.database.as_deref();
     let client_id = self.backend.client;
@@ -828,11 +856,15 @@ fn document(
   fields: Option<&CollectionPlan>,
   leaves: Option<&RawLeaves>,
   versions: bool,
+  as_read: bool,
 ) -> FuseResult<JsVal> {
   let mut doc = decode_document(raw).map_err(|b| bail(b.0))?;
   transform_read(plan, flags, ReadShape { lean_with_id }, &mut doc).map_err(|b| bail(b.0))?;
   if versions {
     doc = version_document(doc)?;
+  }
+  if let (true, Some(leaves)) = (as_read, leaves) {
+    return raw_leaf(leaves, &V::Obj(doc));
   }
   match (fields, leaves) {
     (Some(collection), Some(leaves)) => {
@@ -925,6 +957,7 @@ impl ReadSession for MongoSession<'_> {
         fields: Some(Arc::clone(&related.plan)),
         leaves: self.backend.leaves.clone(),
         versions: false,
+        as_read: false,
       };
       let txn = self.backend.nested_txn(&collection_name, true)?;
       let raws = tokio::task::block_in_place(|| {
@@ -954,6 +987,7 @@ impl ReadSession for MongoSession<'_> {
       fields: Some(Arc::clone(&related.plan)),
       leaves: self.backend.leaves.clone(),
       versions: false,
+      as_read: false,
     };
     if let Some(txn) = self.backend.nested_txn(&collection_name, false)? {
       let database = self.backend.database.as_deref();
@@ -1190,9 +1224,9 @@ impl Planned<'_> {
 
   fn value(&self, value: V<'_>, field: &Field, parent_localized: bool, depth: usize) -> FuseResult<JsVal> {
     match (field.kind, value) {
-      (Kind::Leaf, V::RawDoc(doc)) if field.type_name == "json" => raw(self.leaves, &V::RawDoc(doc)),
+      (Kind::Leaf, V::RawDoc(doc)) if field.type_name == "json" => raw_leaf(self.leaves, &V::RawDoc(doc)),
       (Kind::RichText, V::RawDoc(doc)) if field.lexical_active.as_ref().is_some_and(|active| active.is_empty()) => {
-        raw(self.leaves, &V::RawDoc(doc))
+        raw_leaf(self.leaves, &V::RawDoc(doc))
       }
       (Kind::Group | Kind::Tab, mut value) if field.affects_data && value.is_plain_object() => {
         let obj = value.obj_mut().map_err(|b| bail(b.0))?.map(std::mem::take).unwrap_or_default();
@@ -1281,7 +1315,7 @@ fn find_field<'f>(fields: &'f [Field], name: &str) -> Option<&'f Field> {
 }
 
 /// A raw subtree as a raw leaf (its JSON as the driver lane writes it).
-fn raw(leaves: &RawLeaves, value: &V<'_>) -> FuseResult<JsVal> {
+fn raw_leaf(leaves: &RawLeaves, value: &V<'_>) -> FuseResult<JsVal> {
   let mut text = String::new();
   payload_mongo_driver::json::write_value(&mut text, value).map_err(|b| bail(b.0))?;
   Ok(leaves.value(text))

@@ -99,11 +99,8 @@ A collection is eligible for reads when:
   `populate:access:req`). The SQLite fast afterRead does not apply field access: such reads use
   the core's generic path.
 - collection and field read hooks (`beforeOperation`, `beforeRead`, `afterRead`,
-  `afterOperation`) still keep a collection off the lanes, compiled or not: a compiled hook would
-  have to run per document (and per field) on the document's values inside the core's afterRead,
-  which is not built. The perf suite's hooks shape would not benefit from it: every hook there
-  increments a captured counter, a side effect the compiler rejects by design (and the suite
-  asserts the hook call counts).
+  `afterOperation`, rich text editor hooks lexical's marker does not cover) keep a collection off
+  these lanes, compiled or not; such reads take the hooked read lane (section 11).
 - **Upload collections (WP-AP).** Sanitization gives them Payload's own functions, registered in
   `payloadOwnFunctions`: the collection `beforeRead` hook (`withLegacyCloudUploadFileData`), the
   `url` / `original.url` `afterRead` hooks and `thumbnailURL`'s. Without `upload.fileOperations`
@@ -499,3 +496,53 @@ collection plan's rules on the sanitized global config: no `beforeOperation` / `
   on the driver lane), draft reads of globals, the text lane (`fusedOperationText('findGlobal')`).
 
 Lane suite: test/__rs/fuse-globals (also passes on the TS engine).
+
+## 11. The hooked read lane (WP-AN, 2026-11-29)
+
+`find`, `findByID` and `count` of a collection whose read path holds user hooks (`src/fuse/hooked.ts`,
+`src/fuse/hookedAfterRead.ts`). The hooks stay JS functions, uncompiled: they read and change the
+documents while `afterRead` walks them (`data`, `siblingData`, `originalDoc` are the live objects)
+and have side effects, so the documents live on the JS heap from the database read on, and every
+hook runs where upstream runs it.
+
+- **Taken** when the fused lanes refused the call (`ops/index.ts`: first the fused lane, then this
+  one) and the hooked plan (`getHookedCollectionPlan`: the section 2 plan with the read hooks
+  recorded in `hooked` instead of ineligible) is eligible with hooks, `req` is accepted, no
+  `transactionID`, and a fused target serves the adapter. `PAYLOAD_RS_FUSE_HOOKED=off` (and
+  `PAYLOAD_RS_FUSE=off`) turns it off.
+- **Order of a call**, upstream's statements in upstream's order:
+  1. `buildBeforeOperation` (upstream's own function) on the caller's arguments;
+  2. the request of section 4 built from the arguments the hooks returned, with every guard of
+     sections 2 and 3 that applies before the database call (compiled collection access, the where
+     validator, `includeLockStatus`, drafts: `hooked:draft`, ...), with `"raw": true` and without the
+     `afterRead` parts (population and field access run in JS);
+  3. one native read. `raw` makes the core return the `payload.db.find` / `findOne` / `count`
+     result itself, plus the auth `collection` key (`{ ...doc, collection }`); on MongoDB each
+     document without that key is written as one raw leaf of the driver lane's JSON (what the
+     driver lane's `payload.db.find` would have parsed);
+  4. `replayJoins` (section 8), then the operation's rest: the `beforeRead` loops, `afterRead` per
+     document, the `afterRead` loops, `buildAfterOperation`, as `find.ts` / `findByID.ts` /
+     `count.ts` write them (`query` is the operation's `fullWhere`).
+- **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
+  continues on the exact lane without running them again: the core ops' `find` / `findByID` /
+  `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks
+  returned, the operation starts after them; binding `API_VERSION` 4).
+- **`hookedAfterRead`** is upstream's `afterRead` traversal (`index.ts`, `traverseFields.ts`,
+  `promise.ts`) with the same statements, `await`s and promises: a field that can reach an `await`
+  (hooks, field read access without `overrideAccess`, a default value, rich text) runs upstream's
+  `promise()` body as an `async` function; any other field runs it synchronously and pushes a
+  fulfilled promise. What it leaves out is config work only (the per-field argument literal, the
+  path strings of named fields built from a per-level prefix, path segments split only for a hook).
+  Microtask ticks inside the traversal are upstream's, so the order of hook calls across fields,
+  rows and documents is upstream's.
+- **Shadow mode**: the lane runs, its native read is compared with the adapter's `payload.db`
+  call of the same arguments (on MongoDB through `shadowExact`, which also compares the driver
+  operations), and the operation continues with the adapter's result.
+- **Counters**: `hits['find:hooked' | 'findByID:hooked' | 'count:hooked']`, `bails['hooked:*']`.
+- **Proof**: `test/__rs/fuse-hooks` calls every hook kind (synchronous and async collection and
+  field hooks, field access, defaults, hidden fields, arrays, blocks, named and unnamed tabs, rows,
+  population with the related collection's hooks, auth collections, a `beforeOperation` returning
+  new arguments, a missing document) and compares the hook calls, their order, their arguments and
+  the results with a golden recorded on the TS engine (`PAYLOAD_ENGINE=ts RECORD_GOLDEN=1`); it
+  passes on `ts`, the default, `PAYLOAD_RS_FUSE=shadow` and `off`, and an extra `await` in the
+  traversal fails it.

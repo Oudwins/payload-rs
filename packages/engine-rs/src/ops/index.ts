@@ -23,6 +23,7 @@ import type { Access, AccessResult } from '../../../payload/src/config/types.js'
 
 import { afterRead as tsAfterRead } from '../../../payload/src/fields/hooks/afterRead/index.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
+import { hookedRead } from '../fuse/hooked.js'
 import { fuseCount, fuseFind, fuseFindByID } from '../fuse/index.js'
 
 export { fusedOperationText } from '../fuse/index.js'
@@ -37,12 +38,13 @@ export type CoreOpsBinding = {
   /** Host-helper contract version (crates/payload-core-ops/src/binding.rs `API_VERSION`), checked
    * at load against `CORE_OPS_API_VERSION`. */
   apiVersion?: number
-  count: (args: unknown) => Promise<unknown>
+  /** `afterBeforeOperation`: continue after the `beforeOperation` hooks (the hooked read lane ran them) */
+  count: (args: unknown, afterBeforeOperation?: boolean) => Promise<unknown>
   countVersions: (args: unknown) => Promise<unknown>
   docAccess: (args: unknown) => Promise<unknown>
   executeAccess: (args: unknown, access?: Access) => Promise<AccessResult>
-  find: (args: unknown) => Promise<unknown>
-  findByID: (args: unknown) => Promise<unknown>
+  find: (args: unknown, afterBeforeOperation?: boolean) => Promise<unknown>
+  findByID: (args: unknown, afterBeforeOperation?: boolean) => Promise<unknown>
   findDistinct: (args: unknown) => Promise<unknown>
   findVersionByID: (args: unknown) => Promise<unknown>
   findVersions: (args: unknown) => Promise<unknown>
@@ -55,7 +57,7 @@ type OperationName = Exclude<keyof CoreOpsBinding, 'apiVersion' | 'init' | 'sani
 let binding: CoreOpsBinding | undefined
 
 /** The binding contract this host implements (crates/payload-core-ops/src/binding.rs `API_VERSION`). */
-const CORE_OPS_API_VERSION = 3
+const CORE_OPS_API_VERSION = 4
 
 export const getCoreOps = (): CoreOpsBinding => {
   if (binding) {
@@ -146,8 +148,9 @@ const operation =
   }
 
 /**
- * A read operation that first tries its fused lane (`../fuse`, FUSE_CONTRACT.md): the lane returns
- * the result's promise, or `undefined` when the call runs on the exact lane (the Rust operation).
+ * A read operation that first tries its fused lane (`../fuse`, FUSE_CONTRACT.md), then the hooked
+ * read lane (`../fuse/hooked.ts`, FUSE_CONTRACT.md section 11): each returns the result's promise, or `undefined`
+ * when the call runs on the exact lane (the Rust operation).
  */
 const fusedOperation =
   (name: 'count' | 'find' | 'findByID', fuse: typeof fuseFind) =>
@@ -168,6 +171,17 @@ const fusedOperation =
       fused = fuse(args, exact)
     } catch {
       // a defect of the lane's guards must not change the operation: run the exact lane
+      fused = undefined
+    }
+    if (fused) {
+      return fused
+    }
+    try {
+      fused = hookedRead(name, args, (next) => {
+        recordCall(name)
+        return ops[name](next, true) as Promise<Any>
+      })
+    } catch {
       fused = undefined
     }
     return fused ?? exact()

@@ -30,7 +30,7 @@ import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
 import { compiledAccess, laneFieldAccess } from './access.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
-import { getCollectionPlan, getGlobalPlan } from './plan.js'
+import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan } from './plan.js'
 import {
   comparePopulated,
   materializePopulated,
@@ -74,6 +74,14 @@ type Fused = {
    * result read may run beside the commit, crates/payload-fuse-write `read_then_finish`).
    */
   functions?: number[]
+  /**
+   * The hooked read lane (`./hooked.ts`): the operation's `payload.db` call (the request reads
+   * it, `raw`) and the `fullWhere` its hooks receive as `query`.
+   */
+  hooked?: {
+    db: { args: Record<string, unknown>; method: 'count' | 'find' | 'findOne' }
+    fullWhere: unknown
+  }
   op: Op
   payload: unknown
   /** set when the operation populates relationships */
@@ -232,7 +240,12 @@ type Prepared = {
  * collection read access the operation does not check; field read access and population follow
  * `args.overrideAccess` as in any read.
  */
-const prepare = (op: Op, args: Any, isOperationResult = false): Prepared | undefined => {
+const prepare = (
+  op: Op,
+  args: Any,
+  isOperationResult = false,
+  isHooked = false,
+): Prepared | undefined => {
   if (!isPlainObject(args)) {
     return guard('args:object')
   }
@@ -258,9 +271,14 @@ const prepare = (op: Op, args: Any, isOperationResult = false): Prepared | undef
   if (typeof payload !== 'object' || payload === null) {
     return guard('payload')
   }
-  const plan = getCollectionPlan(collection, payload)
+  const plan = isHooked
+    ? getHookedCollectionPlan(collection, payload)
+    : getCollectionPlan(collection, payload)
   if (!plan.eligible) {
-    count(stats.ineligible, plan.reason)
+    // the hooked lane runs after the fused lane counted it
+    if (!isHooked) {
+      count(stats.ineligible, plan.reason)
+    }
     return undefined
   }
   if (plan.beforeRead && !isOperationResult && op !== 'count') {
@@ -449,9 +467,12 @@ const isRequestValue = (value: unknown) =>
   value === false ||
   (Array.isArray(value) && value.every((item) => typeof item === 'string'))
 
-/** `isText`: the text lane's call (`fusedOperationText`), which does not populate. */
-const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
-  const prepared = prepare('find', args)
+/**
+ * `isText`: the text lane's call (`fusedOperationText`), which does not populate. `isHooked`: the
+ * hooked read lane's call (`raw`: the `payload.db.find` result, `afterRead` runs in JS).
+ */
+const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | undefined => {
+  const prepared = prepare('find', args, false, isHooked)
   if (!prepared) {
     return undefined
   }
@@ -479,6 +500,9 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
   // collection's permissions (`getEntityPermissions`: every read access function)
   if (isDrafts && !overrideAccess) {
     return guard('draft:access')
+  }
+  if (isDrafts && isHooked) {
+    return guard('hooked:draft')
   }
   if (
     !isOptionalBoolean(showHiddenFields) ||
@@ -518,7 +542,8 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
   if (!Number.isFinite(depth) || typeof currentDepth !== 'number') {
     return guard('depth')
   }
-  const isPopulated = Boolean(depth && currentDepth <= depth && plan.hasRelations)
+  // the hooked lane populates in JS (its `afterRead`)
+  const isPopulated = Boolean(depth && currentDepth <= depth && plan.hasRelations) && !isHooked
   if (isPopulated && isText) {
     // the dataloader / request state of a populated result needs its objects
     return guard('populate:text')
@@ -558,6 +583,19 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
     locale: req.locale,
     payloadAPI: req.payloadAPI,
   }
+  const findArgs = {
+    collection: config.slug,
+    draftsEnabled: draft,
+    joins: joinQuery.joins,
+    limit: limit ?? (usePagination ? 10 : 0),
+    locale: req.locale,
+    page: page || 1,
+    pagination,
+    req: dbReq,
+    select,
+    sort,
+    where: fullWhere,
+  }
   const db = isDrafts
     ? encodeDb(target, 'queryDrafts', {
         collection: config.slug,
@@ -571,21 +609,19 @@ const buildFindRequest = (args: Any, isText = false): Fused | undefined => {
         sort: getQueryDraftsSort({ collectionConfig: config, sort }),
         where: appendVersionToQueryKey(fullWhere),
       })
-    : encodeDb(target, 'find', {
-        collection: config.slug,
-        draftsEnabled: draft,
-        joins: joinQuery.joins,
-        limit: limit ?? (usePagination ? 10 : 0),
-        locale: req.locale,
-        page: page || 1,
-        pagination,
-        req: dbReq,
-        select,
-        sort,
-        where: fullWhere,
-      })
+    : encodeDb(target, 'find', findArgs)
   if (typeof db === 'string') {
     return guard(db)
+  }
+  if (isHooked) {
+    return {
+      hooked: { db: { args: findArgs, method: 'find' }, fullWhere },
+      op: 'find',
+      payload: db.payload,
+      replayJoins: joinQuery.replay,
+      request: `{"op":"find","plan":${planID},"db":${db.db},"auth":${plan.auth},"raw":true}`,
+      target,
+    }
   }
   const fieldAccess = compiledFieldAccess(prepared, fieldAccessIDs)
   if (typeof fieldAccess === 'string') {
@@ -676,8 +712,9 @@ const buildFindByIDRequest = (
   isText = false,
   storedAccess?: unknown,
   requestText?: RequestText,
+  isHooked = false,
 ): Fused | undefined => {
-  const prepared = prepare('findByID', args, isOperationResult)
+  const prepared = prepare('findByID', args, isOperationResult, isHooked)
   if (!prepared) {
     return undefined
   }
@@ -708,6 +745,10 @@ const buildFindByIDRequest = (
   if (isDrafts && !overrideAccess) {
     return guard('draft:access')
   }
+  // also upstream's `replaceWithDraftIfAvailable` (the hooked lane runs the operation in JS)
+  if (isHooked && replaceWithVersion && hasDraftsEnabled(config)) {
+    return guard('hooked:draft')
+  }
   const isValidID =
     (typeof id === 'string' && id.length > 0) || (typeof id === 'number' && Number.isFinite(id))
   if (!isValidID) {
@@ -734,7 +775,7 @@ const buildFindByIDRequest = (
   if (!Number.isFinite(depth) || typeof currentDepth !== 'number') {
     return guard('depth')
   }
-  const isPopulated = Boolean(depth && currentDepth <= depth && plan.hasRelations)
+  const isPopulated = Boolean(depth && currentDepth <= depth && plan.hasRelations) && !isHooked
   if (isPopulated && isText) {
     return guard('populate:text')
   }
@@ -815,6 +856,16 @@ const buildFindByIDRequest = (
   if (typeof db === 'string') {
     return guard(db)
   }
+  if (isHooked) {
+    return {
+      hooked: { db: { args: findOneArgs, method: 'findOne' }, fullWhere },
+      op: 'findByID',
+      payload: db.payload,
+      replayJoins: joinQuery.replay,
+      request: `{"op":"findByID","plan":${planID},"db":${db.db},"auth":${plan.auth},"raw":true}`,
+      target,
+    }
+  }
   const fieldAccess = compiledFieldAccess(prepared, fieldAccessIDs)
   if (typeof fieldAccess === 'string') {
     return guard(fieldAccess)
@@ -851,8 +902,8 @@ export const fuseFindByID = (args: Any, exact: Exact): Promise<Any> | undefined 
   return fused && runFused(fused, args, exact)
 }
 
-const buildCountRequest = (args: Any): Fused | undefined => {
-  const prepared = prepare('count', args)
+const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
+  const prepared = prepare('count', args, false, isHooked)
   if (!prepared) {
     return undefined
   }
@@ -871,18 +922,25 @@ const buildCountRequest = (args: Any): Fused | undefined => {
     trash,
     where: combineQueries(where, accessResult as never),
   })
-  const db = encodeDb(target, 'count', {
+  const countArgs = {
     collection: config.slug,
     locale: req.locale || undefined,
     req: { fallbackLocale: req.fallbackLocale, locale: req.locale, payloadAPI: req.payloadAPI },
     where: fullWhere,
-  })
+  }
+  const db = encodeDb(target, 'count', countArgs)
   if (typeof db === 'string') {
     return guard(db)
   }
   void plan
   const request = `{"op":"count","plan":${planID},"db":${db.db}}`
-  return { op: 'count', payload: db.payload, request, target }
+  return {
+    hooked: isHooked ? { db: { args: countArgs, method: 'count' }, fullWhere } : undefined,
+    op: 'count',
+    payload: db.payload,
+    request,
+    target,
+  }
 }
 
 export const fuseCount = (args: Any, exact: Exact): Promise<Any> | undefined => {
@@ -1387,6 +1445,20 @@ export const fusedPageRequest = (
     target,
   }
 }
+
+/**
+ * The hooked read lane (`./hooked.ts`): the request of `op` on the arguments the
+ * `beforeOperation` hooks returned (`undefined`: a guard failed), the native call and the mode.
+ */
+export const hookedRequestBuilders: Record<
+  Exclude<Op, 'findGlobal'>,
+  (args: Any) => Fused | undefined
+> = {
+  count: (args) => buildCountRequest(args, true),
+  find: (args) => buildFindRequest(args, false, true),
+  findByID: (args) => buildFindByIDRequest(args, false, false, undefined, undefined, true),
+}
+export { mode as fuseMode, runNative as runFusedNative }
 
 const textRequestBuilders: Record<Exclude<Op, 'findGlobal'>, (args: Any) => Fused | undefined> = {
   count: buildCountRequest,

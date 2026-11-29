@@ -9,19 +9,22 @@ use crate::host::{call, call_val, get, get_val, is_false, val};
 use crate::query;
 use crate::utilities::append_non_trashed_filter;
 
-/// `countOperation(incomingArgs)`: returns its promise.
-pub fn count(incoming_args: Local) -> JsResult<Local> {
+/// `countOperation(incomingArgs)`: returns its promise. `after_before_operation`: see
+/// [`crate::find::find`].
+pub fn count(incoming_args: Local, after_before_operation: bool) -> JsResult<Local> {
   let incoming_args = val(incoming_args)?;
-  spawn(run_count(incoming_args))
+  spawn(run_count(incoming_args, after_before_operation))
 }
 
-async fn run_count(incoming_args: Val) -> JsResult<Val> {
+async fn run_count(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> {
   let mut args = incoming_args;
 
   // beforeOperation - Collection
-  let collection = get_val(get(args.get(), "collection")?, "config")?;
-  let override_access = get_val(args.get(), "overrideAccess")?;
-  args = await_js(build_before_operation(args, collection, "count", override_access)?).await?;
+  if !after_before_operation {
+    let collection = get_val(get(args.get(), "collection")?, "config")?;
+    let override_access = get_val(args.get(), "overrideAccess")?;
+    args = await_js(build_before_operation(args, collection, "count", override_access)?).await?;
+  }
 
   let d = call("countArgs", &[args.get()])?;
   let collection_config = at(d, 0)?;

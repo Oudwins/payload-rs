@@ -34,6 +34,11 @@ export type CollectionPlan =
       fieldAccess: Any[]
       /** Relationship / upload fields: population would run with `depth && currentDepth <= depth`. */
       hasRelations: boolean
+      /**
+       * A plan of the hooked read lane (`getHookedCollectionPlan`): the read path holds user hooks
+       * (the first one found, as the reason the fused lanes give), run in JS by `./hooked.ts`.
+       */
+      hooked?: string
       /** The registered native plan, created on first use (`registerPlan`). */
       id?: number
       json: string
@@ -54,9 +59,12 @@ const ineligible = (reason: string): never => {
 }
 
 type Builder = {
+  /** hooks on the read path are recorded (`hooked`) instead of making the plan ineligible */
+  allowHooks: boolean
   blocks: Map<string, unknown>
   fieldAccess: Any[]
   hasRelations: boolean
+  hooked?: string
   payload: Any
   relations: Set<string>
   /** `config.upload` of an upload collection (its URL hooks read it). */
@@ -64,6 +72,14 @@ type Builder = {
   /** The upload URL hooks' `req.payload.config.serverURL` (`su`), when a field has one. */
   uploadServerURL?: { value: unknown }
   volatile: Volatile[]
+}
+
+/** A read hook: ineligible, or recorded on a hooked plan. */
+const readHook = (builder: Builder, reason: string) => {
+  if (!builder.allowHooks) {
+    ineligible(reason)
+  }
+  builder.hooked ??= reason
 }
 
 /** Records `object[key]` (and the length of arrays it holds) as an assumption of the plan. */
@@ -87,7 +103,10 @@ const watchEmptyHooks = (builder: Builder, owner: Any, names: readonly string[])
   for (const name of names) {
     const list = watch(builder, hooks, name) as Any
     if (list !== undefined && list !== null && (!Array.isArray(list) || list.length > 0)) {
-      ineligible(`hooks:${name}`)
+      if (!Array.isArray(list)) {
+        ineligible(`hooks:${name}`)
+      }
+      readHook(builder, `hooks:${name}`)
     }
   }
 }
@@ -123,7 +142,12 @@ const afterReadHookPlan = (builder: Builder, field: Any, out: Record<string, unk
     return
   }
   if (own?.kind !== 'uploadURLAfterRead' || !builder.upload || field.type !== 'text') {
-    return ineligible('hooks:afterRead')
+    if (!Array.isArray(list)) {
+      ineligible('hooks:afterRead')
+    }
+    // user hooks: run in JS by the hooked read lane (`readHook`), else ineligible
+    readHook(builder, 'hooks:afterRead')
+    return
   }
   for (const key of ['NEXT_BASE_PATH', 'NEXT_TRAILING_SLASH']) {
     builder.volatile.push([process.env, key, process.env[key]])
@@ -157,15 +181,18 @@ const richTextPlan = (builder: Builder, field: Any): string[] => {
     return []
   }
   if (!Array.isArray(afterRead) || afterRead.length !== 1) {
-    ineligible('richText:hooks')
+    readHook(builder, 'richText:hooks')
+    return []
   }
   const editorConfig = afterRead[0]?.[lexicalAfterReadMarker]
   if (!editorConfig) {
-    ineligible('richText:hooks')
+    readHook(builder, 'richText:hooks')
+    return []
   }
   const features = editorConfig.features
   if (features?.hooks?.afterRead?.length) {
-    ineligible('richText:featureHooks')
+    readHook(builder, 'richText:featureHooks')
+    return []
   }
   const active = new Set<string>()
   for (const map of [features?.nodeHooks?.afterRead, features?.getSubFields]) {
@@ -367,15 +394,19 @@ const globalBlock = (builder: Builder, slug: string) => {
   builder.blocks.set(slug, fieldsPlan(builder, block, 'fields'))
 }
 
-/** Builds the plan of `collection` (a `payload.collections[slug]` entry). */
-export const buildCollectionPlan = (collection: Any): CollectionPlan => {
+/**
+ * Builds the plan of `collection` (a `payload.collections[slug]` entry). `allowHooks`: the hooked
+ * read lane's plan (user hooks on the read path are recorded in `hooked`).
+ */
+export const buildCollectionPlan = (collection: Any, allowHooks = false): CollectionPlan => {
   const config = collection.config
-  return buildPlan(config, config && collectionPayload.get(collection))
+  return buildPlan(config, config && collectionPayload.get(collection), allowHooks)
 }
 
 /** The plan of a sanitized collection or global config (a global's `auth` and `joins` are absent). */
-const buildPlan = (config: Any, payload: Any): CollectionPlan => {
+const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPlan => {
   const builder: Builder = {
+    allowHooks,
     blocks: new Map(),
     fieldAccess: [],
     hasRelations: false,
@@ -398,14 +429,16 @@ const buildPlan = (config: Any, payload: Any): CollectionPlan => {
     let beforeRead = false
     if (Array.isArray(beforeReadHooks) && beforeReadHooks.length > 0) {
       if (
-        beforeReadHooks.length !== 1 ||
-        payloadOwnFunctions.get(beforeReadHooks[0])?.kind !== 'uploadLegacyFileDataBeforeRead' ||
-        !builder.upload ||
-        watch(builder, builder.upload, 'fileOperations')
+        beforeReadHooks.length === 1 &&
+        payloadOwnFunctions.get(beforeReadHooks[0])?.kind === 'uploadLegacyFileDataBeforeRead' &&
+        builder.upload &&
+        !watch(builder, builder.upload, 'fileOperations')
       ) {
-        ineligible('hooks:beforeRead')
+        beforeRead = true
+      } else {
+        // user hooks: run in JS by the hooked read lane (`readHook`), else ineligible
+        readHook(builder, 'hooks:beforeRead')
       }
-      beforeRead = true
     } else if (
       beforeReadHooks !== undefined &&
       beforeReadHooks !== null &&
@@ -445,6 +478,7 @@ const buildPlan = (config: Any, payload: Any): CollectionPlan => {
       eligible: true,
       fieldAccess: builder.fieldAccess,
       hasRelations: builder.hasRelations,
+      hooked: builder.hooked,
       json,
       relations: [...builder.relations],
       volatile: builder.volatile,
@@ -461,6 +495,7 @@ const buildPlan = (config: Any, payload: Any): CollectionPlan => {
 export const collectionPayload = new WeakMap<object, unknown>()
 
 const plans = new WeakMap<object, CollectionPlan>()
+const hookedPlans = new WeakMap<object, CollectionPlan>()
 
 const isCurrent = (plan: CollectionPlan): boolean => {
   const volatile = plan.volatile
@@ -496,5 +531,17 @@ export const getGlobalPlan = (globalConfig: Any, payload: unknown): CollectionPl
   }
   plan = buildPlan(globalConfig, payload)
   plans.set(globalConfig, plan)
+  return plan
+}
+
+/** The hooked read lane's plan of `collection` (`hooked` set when its read path has hooks). */
+export const getHookedCollectionPlan = (collection: Any, payload: unknown): CollectionPlan => {
+  let plan = hookedPlans.get(collection)
+  if (plan && isCurrent(plan)) {
+    return plan
+  }
+  collectionPayload.set(collection, payload)
+  plan = buildCollectionPlan(collection, true)
+  hookedPlans.set(collection, plan)
   return plan
 }

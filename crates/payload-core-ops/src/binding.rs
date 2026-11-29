@@ -16,7 +16,7 @@ use crate::{count, doc_access, find, find_by_id, find_distinct, find_version_by_
 type Body<const N: usize> = fn([Local; N]) -> JsResult<Local>;
 
 /// Version of the binding / host-helper contract with `packages/engine-rs/src/ops`.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Runs an exported function body: sets the env, converts `Err(Thrown)` into a JS throw and
 /// never lets a panic cross the FFI boundary.
@@ -59,6 +59,11 @@ macro_rules! export_async {
   };
 }
 
+/// `value === true`
+fn is_true(value: Local) -> bool {
+  js::type_of(value) == js::Type::Boolean && js::get_bool(value)
+}
+
 /// `Promise.reject(error)` (native promise).
 fn rejected(error: Local) -> JsResult<Local> {
   let (deferred, promise) = js::create_promise()?;
@@ -71,9 +76,10 @@ export!(init, 1, |[host_obj]| {
   Ok(js::undefined())
 });
 
-export_async!(find_export, 1, |[args]| find::find(args));
-export_async!(find_by_id_export, 1, |[args]| find_by_id::find_by_id(args));
-export_async!(count_export, 1, |[args]| count::count(args));
+// (args, afterBeforeOperation?): `true` continues after the `beforeOperation` hooks
+export_async!(find_export, 2, |[args, after]| find::find(args, is_true(after)));
+export_async!(find_by_id_export, 2, |[args, after]| find_by_id::find_by_id(args, is_true(after)));
+export_async!(count_export, 2, |[args, after]| count::count(args, is_true(after)));
 export_async!(count_versions_export, 1, |[args]| count::count_versions(args));
 export_async!(find_distinct_export, 1, |[args]| find_distinct::find_distinct(args));
 export_async!(find_versions_export, 1, |[args]| find_versions::find_versions(args));

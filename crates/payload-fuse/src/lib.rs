@@ -67,6 +67,9 @@ struct Request {
   auth: bool,
   /// RUST_HTTP_LANES.md 3.1: the result as canonical text.
   canonical: bool,
+  /// the hooked read lane (FUSE_CONTRACT.md section 11): the `payload.db` result (plus the auth
+  /// `collection` key) without `afterRead`, which runs in JS with the user's hooks
+  raw: bool,
   population: Option<Population>,
   /// `fieldAccess`: the compiled field `access.read` functions (`ReadArgs::field_access`)
   field_access: Option<Vec<AccessFn>>,
@@ -162,6 +165,7 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     select_mode,
     auth: flag("auth"),
     canonical: flag("canonical"),
+    raw: flag("raw"),
     population,
     field_access,
     access_req,
@@ -283,10 +287,15 @@ fn execute(request: Request, session: &mut dyn ReadSession) -> FuseResult<String
   write::with_raw_leaves(leaves, || write::with_canonical(request.canonical, || execute_in(&request, session)))
 }
 
-/// The collection plan and the canonical-text flag of a request, for a backend that prepares
-/// documents before the core runs (`None`: the request does not decode; `run` reports why).
-pub fn peek_request(request_json: &str) -> Option<(Arc<CollectionPlan>, bool)> {
-  decode_request(request_json).ok().map(|request| (request.plan, request.canonical))
+/// The collection plan, the canonical-text flag and whether the documents are written as read
+/// (a hooked read without the auth `collection` key: each may be one raw leaf) of a request, for a
+/// backend that prepares documents before the core runs (`None`: the request does not decode;
+/// `run` reports why).
+pub fn peek_request(request_json: &str) -> Option<(Arc<CollectionPlan>, bool, bool)> {
+  decode_request(request_json).ok().map(|request| {
+    let as_read = request.raw && !request.auth;
+    (request.plan, request.canonical, as_read)
+  })
 }
 
 fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<String> {
@@ -306,6 +315,9 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
     depth: request.depth,
     current_depth: request.current_depth,
   };
+  if request.raw {
+    return execute_raw(request, session);
+  }
   let select = request.select.as_ref();
   if matches!(request.op, Op::Find | Op::FindByID) {
     let direct = DirectRead {
@@ -373,6 +385,37 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       }
       write_result(&doc, run.as_ref())
     }
+  }
+}
+
+/// A hooked read's `payload.db.find` / `findOne` result (FUSE_CONTRACT.md section 11), with the
+/// auth `collection` key the operation adds before its hooks run.
+fn execute_raw(request: &Request, session: &mut dyn ReadSession) -> FuseResult<String> {
+  match request.op {
+    Op::Find => {
+      let mut result = session.find_planned(&request.db, &request.plan)?;
+      if request.auth {
+        let page = obj_mut(&mut result).ok_or_else(|| Bail::new("find:result"))?;
+        let Some(JsVal::Arr(docs)) = page.get_mut("docs") else { return Err(Bail::new("find:docs")) };
+        for doc in Arc::make_mut(docs).iter_mut() {
+          add_collection(doc, &request.plan.slug)?;
+        }
+      }
+      write::to_json(&result)
+    }
+    Op::FindByID => {
+      let mut doc = session.find_one_planned(&request.db, &request.plan)?;
+      if !doc.truthy() {
+        return Err(Bail::new("findByID:notFound"));
+      }
+      if request.auth {
+        add_collection(&mut doc, &request.plan.slug)?;
+      }
+      write::to_json(&doc)
+    }
+    Op::Count => write::to_json(&session.count(&request.db)?),
+    // the hooked lane reads collections only
+    Op::FindGlobal => Err(Bail::new("findGlobal:raw")),
   }
 }
 

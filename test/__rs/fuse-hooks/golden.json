@@ -1,0 +1,1148 @@
+[
+  {
+    "name": "find depth 0",
+    "log": [
+      "notes.beforeOperation read depth=0",
+      "notes.beforeRead#1 start third ctx override=true query={}",
+      "notes.beforeRead#1 start second ctx override=true query={}",
+      "notes.beforeRead#1 start first ctx override=true query={}",
+      "notes.beforeRead#1 end third",
+      "notes.beforeRead#1 end second",
+      "notes.beforeRead#1 end first",
+      "notes.beforeRead#2 third keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "notes.beforeRead#2 second keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "notes.beforeRead#2 first keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "field title third path=title value=\"third\"",
+      "field body third path=body schema=body index=[] value=\"third body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field views third path=views value=7",
+      "field hiddenNote third path=hiddenNote value=undefined",
+      "field author third path=author value=\"<author:ada!>\"",
+      "field meta third path=meta schema=meta index=[] value={\"summary\":\"third summary\",\"score\":2} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field rows third path=rows value=[{\"cell\":\"third a\",\"id\":\"<generated id>\"},{\"cell\":\"third b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text third path=layout.0.text schema=layout.quote.text index=[] value=\"third quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=true",
+      "field details.note third path=details.note schema=_index-10.details.note index=[] value=\"third note\" sibling=note op=read same=true depth=0/1 findMany=true",
+      "field flat third path=flat value=\"third flat\"",
+      "field inRow third path=inRow schema=_index-11.inRow index=[] value=\"third row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field title second path=title value=\"second\"",
+      "field body second path=body schema=body index=[] value=\"second body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field views second path=views value=1",
+      "field hiddenNote second path=hiddenNote value=undefined",
+      "field author second path=author value=\"<author:grace!>\"",
+      "field meta second path=meta schema=meta index=[] value={\"summary\":\"second summary\",\"score\":1} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field rows second path=rows value=[]",
+      "field quote.text second path=layout.0.text schema=layout.quote.text index=[] value=\"second quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=true",
+      "field details.note second path=details.note schema=_index-10.details.note index=[] value=\"second note\" sibling=note op=read same=true depth=0/1 findMany=true",
+      "field flat second path=flat value=\"second flat\"",
+      "field inRow second path=inRow schema=_index-11.inRow index=[] value=\"second row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field title first path=title value=\"first\"",
+      "field body first path=body schema=body index=[] value=\"first body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field views first path=views value=0",
+      "field hiddenNote first path=hiddenNote value=undefined",
+      "field author first path=author value=\"<author:ada!>\"",
+      "field meta first path=meta schema=meta index=[] value={\"summary\":\"first summary\",\"score\":0} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field rows first path=rows value=[{\"cell\":\"first a\",\"id\":\"<generated id>\"},{\"cell\":\"first b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text first path=layout.0.text schema=layout.quote.text index=[] value=\"first quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=true",
+      "field details.note first path=details.note schema=_index-10.details.note index=[] value=\"first note\" sibling=note op=read same=true depth=0/1 findMany=true",
+      "field flat first path=flat value=\"first flat\"",
+      "field inRow first path=inRow schema=_index-11.inRow index=[] value=\"first row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 third path=body schema=body index=[] value=\"third body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary third path=meta.summary schema=meta.summary index=[] value=\"third summary\" sibling=summary,score op=read same=true depth=0/1 findMany=true",
+      "field rows.cell third path=rows.0.cell schema=rows.cell index=[] value=\"third a\" sibling=cell,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell third path=rows.1.cell schema=rows.cell index=[] value=\"third b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 second path=body schema=body index=[] value=\"second body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary second path=meta.summary schema=meta.summary index=[] value=\"second summary\" sibling=summary,score op=read same=true depth=0/1 findMany=true",
+      "field body#2 first path=body schema=body index=[] value=\"first body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary first path=meta.summary schema=meta.summary index=[] value=\"first summary\" sibling=summary,score op=read same=true depth=0/1 findMany=true",
+      "field rows.cell first path=rows.0.cell schema=rows.cell index=[] value=\"first a\" sibling=cell,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell first path=rows.1.cell schema=rows.cell index=[] value=\"first b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 resumed third path=body",
+      "field rows.cell resumed third path=rows.0.cell",
+      "field rows.cell resumed third path=rows.1.cell",
+      "field body#2 resumed second path=body",
+      "field body#2 resumed first path=body",
+      "field rows.cell resumed first path=rows.0.cell",
+      "field rows.cell resumed first path=rows.1.cell",
+      "notes.afterRead#1 third ctx findMany=true override=true query={}",
+      "notes.afterRead#1 second ctx findMany=true override=true query={}",
+      "notes.afterRead#1 first ctx findMany=true override=true query={}",
+      "notes.afterRead#2 start third notes:third",
+      "notes.afterRead#2 start second notes:second",
+      "notes.afterRead#2 start first notes:first",
+      "notes.afterRead#2 end third",
+      "notes.afterRead#2 end second",
+      "notes.afterRead#2 end first",
+      "notes.afterOperation find depth=0 docs=3"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "third",
+          "body": "third body!!",
+          "views": 7,
+          "restricted": "third restricted",
+          "plain": "plain",
+          "author": "<author:ada!>",
+          "meta": {
+            "summary": "third summary!",
+            "score": 2
+          },
+          "rows": [
+            {
+              "cell": "third a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "third b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "third quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "third note!"
+          },
+          "flat": "third flat",
+          "inRow": "third row!",
+          "id": "<note:third>",
+          "afterReadMark": "notes:third"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "second",
+          "body": "second body!!",
+          "views": 1,
+          "restricted": "second restricted",
+          "plain": "plain",
+          "author": "<author:grace!>",
+          "meta": {
+            "summary": "second summary!",
+            "score": 1
+          },
+          "rows": [],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "second quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "second note!"
+          },
+          "flat": "second flat",
+          "inRow": "second row!",
+          "id": "<note:second>",
+          "afterReadMark": "notes:second"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "first",
+          "body": "first body!!",
+          "views": 0,
+          "restricted": "first restricted",
+          "plain": "plain",
+          "author": "<author:ada!>",
+          "meta": {
+            "summary": "first summary!",
+            "score": 0
+          },
+          "rows": [
+            {
+              "cell": "first a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "first b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "first quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "first note!"
+          },
+          "flat": "first flat",
+          "inRow": "first row!",
+          "id": "<note:first>",
+          "afterReadMark": "notes:first"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "find depth 1 sorted",
+    "log": [
+      "notes.beforeOperation read depth=1",
+      "notes.beforeRead#1 start first ctx override=true query={}",
+      "notes.beforeRead#1 start second ctx override=true query={}",
+      "notes.beforeRead#1 start third ctx override=true query={}",
+      "notes.beforeRead#1 end first",
+      "notes.beforeRead#1 end second",
+      "notes.beforeRead#1 end third",
+      "notes.beforeRead#2 first keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "notes.beforeRead#2 second keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "notes.beforeRead#2 third keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "field title first path=title value=\"first\"",
+      "field body first path=body schema=body index=[] value=\"first body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field views first path=views value=0",
+      "field hiddenNote first path=hiddenNote value=undefined",
+      "field author first path=author value=\"<author:ada!>\"",
+      "field meta first path=meta schema=meta index=[] value={\"summary\":\"first summary\",\"score\":0} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field rows first path=rows value=[{\"cell\":\"first a\",\"id\":\"<generated id>\"},{\"cell\":\"first b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text first path=layout.0.text schema=layout.quote.text index=[] value=\"first quote\" sibling=blockType,text,id op=read same=true depth=1/1 findMany=true",
+      "field details.note first path=details.note schema=_index-10.details.note index=[] value=\"first note\" sibling=note op=read same=true depth=1/1 findMany=true",
+      "field flat first path=flat value=\"first flat\"",
+      "field inRow first path=inRow schema=_index-11.inRow index=[] value=\"first row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field title second path=title value=\"second\"",
+      "field body second path=body schema=body index=[] value=\"second body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field views second path=views value=1",
+      "field hiddenNote second path=hiddenNote value=undefined",
+      "field author second path=author value=\"<author:grace!>\"",
+      "field meta second path=meta schema=meta index=[] value={\"summary\":\"second summary\",\"score\":1} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field rows second path=rows value=[]",
+      "field quote.text second path=layout.0.text schema=layout.quote.text index=[] value=\"second quote\" sibling=blockType,text,id op=read same=true depth=1/1 findMany=true",
+      "field details.note second path=details.note schema=_index-10.details.note index=[] value=\"second note\" sibling=note op=read same=true depth=1/1 findMany=true",
+      "field flat second path=flat value=\"second flat\"",
+      "field inRow second path=inRow schema=_index-11.inRow index=[] value=\"second row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field title third path=title value=\"third\"",
+      "field body third path=body schema=body index=[] value=\"third body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field views third path=views value=7",
+      "field hiddenNote third path=hiddenNote value=undefined",
+      "field author third path=author value=\"<author:ada!>\"",
+      "field meta third path=meta schema=meta index=[] value={\"summary\":\"third summary\",\"score\":2} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field rows third path=rows value=[{\"cell\":\"third a\",\"id\":\"<generated id>\"},{\"cell\":\"third b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text third path=layout.0.text schema=layout.quote.text index=[] value=\"third quote\" sibling=blockType,text,id op=read same=true depth=1/1 findMany=true",
+      "field details.note third path=details.note schema=_index-10.details.note index=[] value=\"third note\" sibling=note op=read same=true depth=1/1 findMany=true",
+      "field flat third path=flat value=\"third flat\"",
+      "field inRow third path=inRow schema=_index-11.inRow index=[] value=\"third row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field body#2 first path=body schema=body index=[] value=\"first body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field meta.summary first path=meta.summary schema=meta.summary index=[] value=\"first summary\" sibling=summary,score op=read same=true depth=1/1 findMany=true",
+      "field rows.cell first path=rows.0.cell schema=rows.cell index=[] value=\"first a\" sibling=cell,id op=read same=true depth=1/1 findMany=true",
+      "field rows.cell first path=rows.1.cell schema=rows.cell index=[] value=\"first b\" sibling=cell,extra,id op=read same=true depth=1/1 findMany=true",
+      "field body#2 second path=body schema=body index=[] value=\"second body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field meta.summary second path=meta.summary schema=meta.summary index=[] value=\"second summary\" sibling=summary,score op=read same=true depth=1/1 findMany=true",
+      "field body#2 third path=body schema=body index=[] value=\"third body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=true",
+      "field meta.summary third path=meta.summary schema=meta.summary index=[] value=\"third summary\" sibling=summary,score op=read same=true depth=1/1 findMany=true",
+      "field rows.cell third path=rows.0.cell schema=rows.cell index=[] value=\"third a\" sibling=cell,id op=read same=true depth=1/1 findMany=true",
+      "field rows.cell third path=rows.1.cell schema=rows.cell index=[] value=\"third b\" sibling=cell,extra,id op=read same=true depth=1/1 findMany=true",
+      "field body#2 resumed first path=body",
+      "field rows.cell resumed first path=rows.0.cell",
+      "field rows.cell resumed first path=rows.1.cell",
+      "field body#2 resumed second path=body",
+      "field body#2 resumed third path=body",
+      "field rows.cell resumed third path=rows.0.cell",
+      "field rows.cell resumed third path=rows.1.cell",
+      "authors.beforeOperation read depth=1",
+      "authors.beforeRead#1 start grace ctx override=true query={\"and\":[{\"id\":{\"in\":[\"<author:ada!>\",\"<author:grace!>\"]}}]}",
+      "authors.beforeRead#1 start ada ctx override=true query={\"and\":[{\"id\":{\"in\":[\"<author:ada!>\",\"<author:grace!>\"]}}]}",
+      "authors.beforeRead#1 end grace",
+      "authors.beforeRead#1 end ada",
+      "authors.beforeRead#2 grace keys=createdAt,updatedAt,name,bio,id",
+      "authors.beforeRead#2 ada keys=createdAt,updatedAt,name,bio,id",
+      "field authors.name grace path=name schema=name index=[] value=\"grace\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=1/2 findMany=true",
+      "field authors.name ada path=name schema=name index=[] value=\"ada\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=1/2 findMany=true",
+      "field authors.name resumed grace path=name",
+      "field authors.name resumed ada path=name",
+      "authors.afterRead#1 grace! ctx findMany=true override=true query={\"and\":[{\"id\":{\"in\":[\"<author:ada!>\",\"<author:grace!>\"]}}]}",
+      "authors.afterRead#1 ada! ctx findMany=true override=true query={\"and\":[{\"id\":{\"in\":[\"<author:ada!>\",\"<author:grace!>\"]}}]}",
+      "authors.afterRead#2 start grace! authors:grace!",
+      "authors.afterRead#2 start ada! authors:ada!",
+      "authors.afterRead#2 end grace!",
+      "authors.afterRead#2 end ada!",
+      "authors.afterOperation find depth=1 docs=2",
+      "notes.afterRead#1 first ctx findMany=true override=true query={}",
+      "notes.afterRead#1 second ctx findMany=true override=true query={}",
+      "notes.afterRead#1 third ctx findMany=true override=true query={}",
+      "notes.afterRead#2 start first notes:first",
+      "notes.afterRead#2 start second notes:second",
+      "notes.afterRead#2 start third notes:third",
+      "notes.afterRead#2 end first",
+      "notes.afterRead#2 end second",
+      "notes.afterRead#2 end third",
+      "notes.afterOperation find depth=1 docs=3"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "first",
+          "body": "first body!!",
+          "views": 0,
+          "restricted": "first restricted",
+          "plain": "plain",
+          "author": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "name": "ada!",
+            "bio": "ada bio",
+            "id": "<author:ada!>",
+            "afterReadMark": "authors:ada!"
+          },
+          "meta": {
+            "summary": "first summary!",
+            "score": 0
+          },
+          "rows": [
+            {
+              "cell": "first a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "first b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "first quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "first note!"
+          },
+          "flat": "first flat",
+          "inRow": "first row!",
+          "id": "<note:first>",
+          "afterReadMark": "notes:first"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "second",
+          "body": "second body!!",
+          "views": 1,
+          "restricted": "second restricted",
+          "plain": "plain",
+          "author": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "name": "grace!",
+            "bio": "grace bio",
+            "id": "<author:grace!>",
+            "afterReadMark": "authors:grace!"
+          },
+          "meta": {
+            "summary": "second summary!",
+            "score": 1
+          },
+          "rows": [],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "second quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "second note!"
+          },
+          "flat": "second flat",
+          "inRow": "second row!",
+          "id": "<note:second>",
+          "afterReadMark": "notes:second"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "third",
+          "body": "third body!!",
+          "views": 7,
+          "restricted": "third restricted",
+          "plain": "plain",
+          "author": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "name": "ada!",
+            "bio": "ada bio",
+            "id": "<author:ada!>",
+            "afterReadMark": "authors:ada!"
+          },
+          "meta": {
+            "summary": "third summary!",
+            "score": 2
+          },
+          "rows": [
+            {
+              "cell": "third a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "third b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "third quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "third note!"
+          },
+          "flat": "third flat",
+          "inRow": "third row!",
+          "id": "<note:third>",
+          "afterReadMark": "notes:third"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "find where + limit",
+    "log": [
+      "notes.beforeOperation read depth=0",
+      "notes.beforeRead#1 start third ctx override=true query={\"and\":[{\"title\":{\"not_equals\":\"zzz\"}}]}",
+      "notes.beforeRead#1 start second ctx override=true query={\"and\":[{\"title\":{\"not_equals\":\"zzz\"}}]}",
+      "notes.beforeRead#1 end third",
+      "notes.beforeRead#1 end second",
+      "notes.beforeRead#2 third keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "notes.beforeRead#2 second keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "field title third path=title value=\"third\"",
+      "field body third path=body schema=body index=[] value=\"third body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field views third path=views value=7",
+      "field hiddenNote third path=hiddenNote value=undefined",
+      "field author third path=author value=\"<author:ada!>\"",
+      "field meta third path=meta schema=meta index=[] value={\"summary\":\"third summary\",\"score\":2} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field rows third path=rows value=[{\"cell\":\"third a\",\"id\":\"<generated id>\"},{\"cell\":\"third b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text third path=layout.0.text schema=layout.quote.text index=[] value=\"third quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=true",
+      "field details.note third path=details.note schema=_index-10.details.note index=[] value=\"third note\" sibling=note op=read same=true depth=0/1 findMany=true",
+      "field flat third path=flat value=\"third flat\"",
+      "field inRow third path=inRow schema=_index-11.inRow index=[] value=\"third row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field title second path=title value=\"second\"",
+      "field body second path=body schema=body index=[] value=\"second body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field views second path=views value=1",
+      "field hiddenNote second path=hiddenNote value=undefined",
+      "field author second path=author value=\"<author:grace!>\"",
+      "field meta second path=meta schema=meta index=[] value={\"summary\":\"second summary\",\"score\":1} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field rows second path=rows value=[]",
+      "field quote.text second path=layout.0.text schema=layout.quote.text index=[] value=\"second quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=true",
+      "field details.note second path=details.note schema=_index-10.details.note index=[] value=\"second note\" sibling=note op=read same=true depth=0/1 findMany=true",
+      "field flat second path=flat value=\"second flat\"",
+      "field inRow second path=inRow schema=_index-11.inRow index=[] value=\"second row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 third path=body schema=body index=[] value=\"third body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary third path=meta.summary schema=meta.summary index=[] value=\"third summary\" sibling=summary,score op=read same=true depth=0/1 findMany=true",
+      "field rows.cell third path=rows.0.cell schema=rows.cell index=[] value=\"third a\" sibling=cell,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell third path=rows.1.cell schema=rows.cell index=[] value=\"third b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 second path=body schema=body index=[] value=\"second body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary second path=meta.summary schema=meta.summary index=[] value=\"second summary\" sibling=summary,score op=read same=true depth=0/1 findMany=true",
+      "field body#2 resumed third path=body",
+      "field rows.cell resumed third path=rows.0.cell",
+      "field rows.cell resumed third path=rows.1.cell",
+      "field body#2 resumed second path=body",
+      "notes.afterRead#1 third ctx findMany=true override=true query={\"and\":[{\"title\":{\"not_equals\":\"zzz\"}}]}",
+      "notes.afterRead#1 second ctx findMany=true override=true query={\"and\":[{\"title\":{\"not_equals\":\"zzz\"}}]}",
+      "notes.afterRead#2 start third notes:third",
+      "notes.afterRead#2 start second notes:second",
+      "notes.afterRead#2 end third",
+      "notes.afterRead#2 end second",
+      "notes.afterOperation find depth=0 docs=2"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "third",
+          "body": "third body!!",
+          "views": 7,
+          "restricted": "third restricted",
+          "plain": "plain",
+          "author": "<author:ada!>",
+          "meta": {
+            "summary": "third summary!",
+            "score": 2
+          },
+          "rows": [
+            {
+              "cell": "third a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "third b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "third quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "third note!"
+          },
+          "flat": "third flat",
+          "inRow": "third row!",
+          "id": "<note:third>",
+          "afterReadMark": "notes:third"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "second",
+          "body": "second body!!",
+          "views": 1,
+          "restricted": "second restricted",
+          "plain": "plain",
+          "author": "<author:grace!>",
+          "meta": {
+            "summary": "second summary!",
+            "score": 1
+          },
+          "rows": [],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "second quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "second note!"
+          },
+          "flat": "second flat",
+          "inRow": "second row!",
+          "id": "<note:second>",
+          "afterReadMark": "notes:second"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 2,
+      "totalPages": 2,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": true,
+      "prevPage": null,
+      "nextPage": 2
+    }
+  },
+  {
+    "name": "find select",
+    "log": [
+      "notes.beforeOperation read depth=0",
+      "notes.beforeRead#1 start third ctx override=true query={}",
+      "notes.beforeRead#1 start second ctx override=true query={}",
+      "notes.beforeRead#1 start first ctx override=true query={}",
+      "notes.beforeRead#1 end third",
+      "notes.beforeRead#1 end second",
+      "notes.beforeRead#1 end first",
+      "notes.beforeRead#2 third keys=title,meta,rows,id",
+      "notes.beforeRead#2 second keys=title,meta,rows,id",
+      "notes.beforeRead#2 first keys=title,meta,rows,id",
+      "field title third path=title value=\"third\"",
+      "field meta third path=meta schema=meta index=[] value={\"summary\":\"third summary\"} sibling=title,meta,rows,id op=read same=true depth=0/1 findMany=true",
+      "field rows third path=rows value=[{\"cell\":\"third a\",\"id\":\"<generated id>\"},{\"cell\":\"third b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field title second path=title value=\"second\"",
+      "field meta second path=meta schema=meta index=[] value={\"summary\":\"second summary\"} sibling=title,meta,rows,id op=read same=true depth=0/1 findMany=true",
+      "field rows second path=rows value=[]",
+      "field title first path=title value=\"first\"",
+      "field meta first path=meta schema=meta index=[] value={\"summary\":\"first summary\"} sibling=title,meta,rows,id op=read same=true depth=0/1 findMany=true",
+      "field rows first path=rows value=[{\"cell\":\"first a\",\"id\":\"<generated id>\"},{\"cell\":\"first b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field meta.summary third path=meta.summary schema=meta.summary index=[] value=\"third summary\" sibling=summary op=read same=true depth=0/1 findMany=true",
+      "field rows.cell third path=rows.0.cell schema=rows.cell index=[] value=\"third a\" sibling=cell,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell third path=rows.1.cell schema=rows.cell index=[] value=\"third b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary second path=meta.summary schema=meta.summary index=[] value=\"second summary\" sibling=summary op=read same=true depth=0/1 findMany=true",
+      "field meta.summary first path=meta.summary schema=meta.summary index=[] value=\"first summary\" sibling=summary op=read same=true depth=0/1 findMany=true",
+      "field rows.cell first path=rows.0.cell schema=rows.cell index=[] value=\"first a\" sibling=cell,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell first path=rows.1.cell schema=rows.cell index=[] value=\"first b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell resumed third path=rows.0.cell",
+      "field rows.cell resumed third path=rows.1.cell",
+      "field rows.cell resumed first path=rows.0.cell",
+      "field rows.cell resumed first path=rows.1.cell",
+      "notes.afterRead#1 third ctx findMany=true override=true query={}",
+      "notes.afterRead#1 second ctx findMany=true override=true query={}",
+      "notes.afterRead#1 first ctx findMany=true override=true query={}",
+      "notes.afterRead#2 start third notes:third",
+      "notes.afterRead#2 start second notes:second",
+      "notes.afterRead#2 start first notes:first",
+      "notes.afterRead#2 end third",
+      "notes.afterRead#2 end second",
+      "notes.afterRead#2 end first",
+      "notes.afterOperation find depth=0 docs=3"
+    ],
+    "result": {
+      "docs": [
+        {
+          "title": "third",
+          "meta": {
+            "summary": "third summary!"
+          },
+          "rows": [
+            {
+              "cell": "third a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "third b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<note:third>",
+          "afterReadMark": "notes:third"
+        },
+        {
+          "title": "second",
+          "meta": {
+            "summary": "second summary!"
+          },
+          "rows": [],
+          "id": "<note:second>",
+          "afterReadMark": "notes:second"
+        },
+        {
+          "title": "first",
+          "meta": {
+            "summary": "first summary!"
+          },
+          "rows": [
+            {
+              "cell": "first a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "first b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<note:first>",
+          "afterReadMark": "notes:first"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "find showHiddenFields",
+    "log": [
+      "notes.beforeOperation read depth=0",
+      "notes.beforeRead#1 start first ctx override=true query={\"and\":[{\"title\":{\"equals\":\"first\"}}]}",
+      "notes.beforeRead#1 end first",
+      "notes.beforeRead#2 first keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "field title first path=title value=\"first\"",
+      "field body first path=body schema=body index=[] value=\"first body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field views first path=views value=0",
+      "field hiddenNote first path=hiddenNote value=\"hidden\"",
+      "field author first path=author value=\"<author:ada!>\"",
+      "field meta first path=meta schema=meta index=[] value={\"summary\":\"first summary\",\"score\":0} sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field rows first path=rows value=[{\"cell\":\"first a\",\"id\":\"<generated id>\"},{\"cell\":\"first b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text first path=layout.0.text schema=layout.quote.text index=[] value=\"first quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=true",
+      "field details.note first path=details.note schema=_index-10.details.note index=[] value=\"first note\" sibling=note op=read same=true depth=0/1 findMany=true",
+      "field flat first path=flat value=\"first flat\"",
+      "field inRow first path=inRow schema=_index-11.inRow index=[] value=\"first row\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 first path=body schema=body index=[] value=\"first body!\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=true",
+      "field meta.summary first path=meta.summary schema=meta.summary index=[] value=\"first summary\" sibling=summary,score op=read same=true depth=0/1 findMany=true",
+      "field rows.cell first path=rows.0.cell schema=rows.cell index=[] value=\"first a\" sibling=cell,id op=read same=true depth=0/1 findMany=true",
+      "field rows.cell first path=rows.1.cell schema=rows.cell index=[] value=\"first b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=true",
+      "field body#2 resumed first path=body",
+      "field rows.cell resumed first path=rows.0.cell",
+      "field rows.cell resumed first path=rows.1.cell",
+      "notes.afterRead#1 first ctx findMany=true override=true query={\"and\":[{\"title\":{\"equals\":\"first\"}}]}",
+      "notes.afterRead#2 start first notes:first",
+      "notes.afterRead#2 end first",
+      "notes.afterOperation find depth=0 docs=1"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "first",
+          "body": "first body!!",
+          "views": 0,
+          "hiddenNote": "hidden",
+          "restricted": "first restricted",
+          "plain": "plain",
+          "author": "<author:ada!>",
+          "meta": {
+            "summary": "first summary!",
+            "score": 0
+          },
+          "rows": [
+            {
+              "cell": "first a!",
+              "id": "<generated id>"
+            },
+            {
+              "cell": "first b!",
+              "extra": "x",
+              "id": "<generated id>"
+            }
+          ],
+          "layout": [
+            {
+              "blockType": "quote",
+              "text": "first quote!",
+              "id": "<generated id>"
+            }
+          ],
+          "details": {
+            "note": "first note!"
+          },
+          "flat": "first flat",
+          "inRow": "first row!",
+          "id": "<note:first>",
+          "afterReadMark": "notes:first"
+        }
+      ],
+      "totalDocs": 1,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "findByID depth 0",
+    "log": [
+      "notes.beforeOperation read depth=0",
+      "notes.beforeRead#1 start first ctx override=true query={\"and\":[{\"id\":{\"equals\":\"<note:first>\"}}]}",
+      "notes.beforeRead#1 end first",
+      "notes.beforeRead#2 first keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "field title first path=title value=\"first\"",
+      "field body first path=body schema=body index=[] value=\"first body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field views first path=views value=0",
+      "field hiddenNote first path=hiddenNote value=undefined",
+      "field author first path=author value=\"<author:ada!>\"",
+      "field meta first path=meta schema=meta index=[] value={\"summary\":\"first summary\",\"score\":0} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field rows first path=rows value=[{\"cell\":\"first a\",\"id\":\"<generated id>\"},{\"cell\":\"first b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text first path=layout.0.text schema=layout.quote.text index=[] value=\"first quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=undefined",
+      "field details.note first path=details.note schema=_index-10.details.note index=[] value=\"first note\" sibling=note op=read same=true depth=0/1 findMany=undefined",
+      "field flat first path=flat value=\"first flat\"",
+      "field inRow first path=inRow schema=_index-11.inRow index=[] value=\"first row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field body#2 first path=body schema=body index=[] value=\"first body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field meta.summary first path=meta.summary schema=meta.summary index=[] value=\"first summary\" sibling=summary,score op=read same=true depth=0/1 findMany=undefined",
+      "field rows.cell first path=rows.0.cell schema=rows.cell index=[] value=\"first a\" sibling=cell,id op=read same=true depth=0/1 findMany=undefined",
+      "field rows.cell first path=rows.1.cell schema=rows.cell index=[] value=\"first b\" sibling=cell,extra,id op=read same=true depth=0/1 findMany=undefined",
+      "field body#2 resumed first path=body",
+      "field rows.cell resumed first path=rows.0.cell",
+      "field rows.cell resumed first path=rows.1.cell",
+      "notes.afterRead#1 first ctx override=true query={\"and\":[{\"id\":{\"equals\":\"<note:first>\"}}]}",
+      "notes.afterRead#2 start first notes:first",
+      "notes.afterRead#2 end first",
+      "notes.afterOperation findByID depth=0 doc=first"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "first",
+      "body": "first body!!",
+      "views": 0,
+      "restricted": "first restricted",
+      "plain": "plain",
+      "author": "<author:ada!>",
+      "meta": {
+        "summary": "first summary!",
+        "score": 0
+      },
+      "rows": [
+        {
+          "cell": "first a!",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "first b!",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "first quote!",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "first note!"
+      },
+      "flat": "first flat",
+      "inRow": "first row!",
+      "id": "<note:first>",
+      "afterReadMark": "notes:first"
+    }
+  },
+  {
+    "name": "findByID depth 1",
+    "log": [
+      "notes.beforeOperation read depth=1",
+      "notes.beforeRead#1 start third ctx override=true query={\"and\":[{\"id\":{\"equals\":\"<note:third>\"}}]}",
+      "notes.beforeRead#1 end third",
+      "notes.beforeRead#2 third keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id",
+      "field title third path=title value=\"third\"",
+      "field body third path=body schema=body index=[] value=\"third body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=undefined",
+      "field views third path=views value=7",
+      "field hiddenNote third path=hiddenNote value=undefined",
+      "field author third path=author value=\"<author:ada!>\"",
+      "field meta third path=meta schema=meta index=[] value={\"summary\":\"third summary\",\"score\":2} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=undefined",
+      "field rows third path=rows value=[{\"cell\":\"third a\",\"id\":\"<generated id>\"},{\"cell\":\"third b\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text third path=layout.0.text schema=layout.quote.text index=[] value=\"third quote\" sibling=blockType,text,id op=read same=true depth=1/1 findMany=undefined",
+      "field details.note third path=details.note schema=_index-10.details.note index=[] value=\"third note\" sibling=note op=read same=true depth=1/1 findMany=undefined",
+      "field flat third path=flat value=\"third flat\"",
+      "field inRow third path=inRow schema=_index-11.inRow index=[] value=\"third row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=undefined",
+      "field body#2 third path=body schema=body index=[] value=\"third body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=1/1 findMany=undefined",
+      "field meta.summary third path=meta.summary schema=meta.summary index=[] value=\"third summary\" sibling=summary,score op=read same=true depth=1/1 findMany=undefined",
+      "field rows.cell third path=rows.0.cell schema=rows.cell index=[] value=\"third a\" sibling=cell,id op=read same=true depth=1/1 findMany=undefined",
+      "field rows.cell third path=rows.1.cell schema=rows.cell index=[] value=\"third b\" sibling=cell,extra,id op=read same=true depth=1/1 findMany=undefined",
+      "field body#2 resumed third path=body",
+      "field rows.cell resumed third path=rows.0.cell",
+      "field rows.cell resumed third path=rows.1.cell",
+      "authors.beforeOperation read depth=1",
+      "authors.beforeRead#1 start ada ctx override=true query={\"and\":[{\"id\":{\"in\":[\"<author:ada!>\"]}}]}",
+      "authors.beforeRead#1 end ada",
+      "authors.beforeRead#2 ada keys=createdAt,updatedAt,name,bio,id",
+      "field authors.name ada path=name schema=name index=[] value=\"ada\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=1/2 findMany=true",
+      "field authors.name resumed ada path=name",
+      "authors.afterRead#1 ada! ctx findMany=true override=true query={\"and\":[{\"id\":{\"in\":[\"<author:ada!>\"]}}]}",
+      "authors.afterRead#2 start ada! authors:ada!",
+      "authors.afterRead#2 end ada!",
+      "authors.afterOperation find depth=1 docs=1",
+      "notes.afterRead#1 third ctx override=true query={\"and\":[{\"id\":{\"equals\":\"<note:third>\"}}]}",
+      "notes.afterRead#2 start third notes:third",
+      "notes.afterRead#2 end third",
+      "notes.afterOperation findByID depth=1 doc=third"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "third",
+      "body": "third body!!",
+      "views": 7,
+      "restricted": "third restricted",
+      "plain": "plain",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "ada!",
+        "bio": "ada bio",
+        "id": "<author:ada!>",
+        "afterReadMark": "authors:ada!"
+      },
+      "meta": {
+        "summary": "third summary!",
+        "score": 2
+      },
+      "rows": [
+        {
+          "cell": "third a!",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "third b!",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "third quote!",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "third note!"
+      },
+      "flat": "third flat",
+      "inRow": "third row!",
+      "id": "<note:third>",
+      "afterReadMark": "notes:third"
+    }
+  },
+  {
+    "name": "findByID disableErrors missing",
+    "log": ["notes.beforeOperation read depth=undefined"],
+    "result": null
+  },
+  {
+    "name": "findByID missing throws",
+    "log": ["notes.beforeOperation read depth=undefined"],
+    "result": "thrown NotFound: Not Found"
+  },
+  {
+    "name": "count",
+    "log": [
+      "notes.beforeOperation count depth=undefined",
+      "notes.afterOperation count depth=undefined doc=undefined"
+    ],
+    "result": {
+      "totalDocs": 3
+    }
+  },
+  {
+    "name": "count where",
+    "log": [
+      "notes.beforeOperation count depth=undefined",
+      "notes.afterOperation count depth=undefined doc=undefined"
+    ],
+    "result": {
+      "totalDocs": 1
+    }
+  },
+  {
+    "name": "find authors depth 0",
+    "log": [
+      "authors.beforeOperation read depth=0",
+      "authors.beforeRead#1 start grace ctx override=true query={}",
+      "authors.beforeRead#1 start ada ctx override=true query={}",
+      "authors.beforeRead#1 end grace",
+      "authors.beforeRead#1 end ada",
+      "authors.beforeRead#2 grace keys=createdAt,updatedAt,name,bio,id",
+      "authors.beforeRead#2 ada keys=createdAt,updatedAt,name,bio,id",
+      "field authors.name grace path=name schema=name index=[] value=\"grace\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=0/1 findMany=true",
+      "field authors.name ada path=name schema=name index=[] value=\"ada\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=0/1 findMany=true",
+      "field authors.name resumed grace path=name",
+      "field authors.name resumed ada path=name",
+      "authors.afterRead#1 grace! ctx findMany=true override=true query={}",
+      "authors.afterRead#1 ada! ctx findMany=true override=true query={}",
+      "authors.afterRead#2 start grace! authors:grace!",
+      "authors.afterRead#2 start ada! authors:ada!",
+      "authors.afterRead#2 end grace!",
+      "authors.afterRead#2 end ada!",
+      "authors.afterOperation find depth=0 docs=2"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "name": "grace!",
+          "bio": "grace bio",
+          "id": "<author:grace!>",
+          "afterReadMark": "authors:grace!"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "name": "ada!",
+          "bio": "ada bio",
+          "id": "<author:ada!>",
+          "afterReadMark": "authors:ada!"
+        }
+      ],
+      "totalDocs": 2,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "find beforeOperation returning new args",
+    "log": ["plainNotes.beforeOperation read"],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "p",
+          "id": "<generated id>"
+        }
+      ],
+      "totalDocs": 1,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "find auth collection",
+    "log": [
+      "field nick undefined path=nick schema=nick index=[] value=\"mem\" sibling=createdAt,updatedAt,nick,email,salt,hash,loginAttempts,id,collection op=read same=true depth=0/1 findMany=true",
+      "members.afterRead member@payloadcms.com collection=members"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "nick": "mem!",
+          "email": "member@payloadcms.com",
+          "id": "<generated id>",
+          "collection": "members",
+          "sessions": "<sessions>"
+        }
+      ],
+      "totalDocs": 1,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "concurrent finds",
+    "log": [
+      "authors.afterOperation find depth=0 docs=2",
+      "authors.afterRead#1 ada! ctx findMany=true override=true query={}",
+      "authors.afterRead#1 grace! ctx findMany=true override=true query={}",
+      "authors.afterRead#2 end ada!",
+      "authors.afterRead#2 end grace!",
+      "authors.afterRead#2 start ada! authors:ada!",
+      "authors.afterRead#2 start grace! authors:grace!",
+      "authors.beforeOperation read depth=0",
+      "authors.beforeRead#1 end ada",
+      "authors.beforeRead#1 end grace",
+      "authors.beforeRead#1 start ada ctx override=true query={}",
+      "authors.beforeRead#1 start grace ctx override=true query={}",
+      "authors.beforeRead#2 ada keys=createdAt,updatedAt,name,bio,id",
+      "authors.beforeRead#2 grace keys=createdAt,updatedAt,name,bio,id",
+      "field author second path=author value=\"<author:grace!>\"",
+      "field authors.name ada path=name schema=name index=[] value=\"ada\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=0/1 findMany=true",
+      "field authors.name grace path=name schema=name index=[] value=\"grace\" sibling=createdAt,updatedAt,name,bio,id op=read same=true depth=0/1 findMany=true",
+      "field authors.name resumed ada path=name",
+      "field authors.name resumed grace path=name",
+      "field body second path=body schema=body index=[] value=\"second body\" sibling=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field body#2 resumed second path=body",
+      "field body#2 second path=body schema=body index=[] value=\"second body!\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field details.note second path=details.note schema=_index-10.details.note index=[] value=\"second note\" sibling=note op=read same=true depth=0/1 findMany=undefined",
+      "field flat second path=flat value=\"second flat\"",
+      "field hiddenNote second path=hiddenNote value=undefined",
+      "field inRow second path=inRow schema=_index-11.inRow index=[] value=\"second row\" sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field meta second path=meta schema=meta index=[] value={\"summary\":\"second summary\",\"score\":1} sibling=createdAt,updatedAt,title,body,views,restricted,plain,author,meta,rows,layout,details,flat,inRow,id op=read same=true depth=0/1 findMany=undefined",
+      "field meta.summary second path=meta.summary schema=meta.summary index=[] value=\"second summary\" sibling=summary,score op=read same=true depth=0/1 findMany=undefined",
+      "field quote.text second path=layout.0.text schema=layout.quote.text index=[] value=\"second quote\" sibling=blockType,text,id op=read same=true depth=0/1 findMany=undefined",
+      "field rows second path=rows value=[]",
+      "field title second path=title value=\"second\"",
+      "field views second path=views value=1",
+      "notes.afterOperation findByID depth=0 doc=second",
+      "notes.afterRead#1 second ctx override=true query={\"and\":[{\"id\":{\"equals\":\"<note:second>\"}}]}",
+      "notes.afterRead#2 end second",
+      "notes.afterRead#2 start second notes:second",
+      "notes.beforeOperation read depth=0",
+      "notes.beforeRead#1 end second",
+      "notes.beforeRead#1 start second ctx override=true query={\"and\":[{\"id\":{\"equals\":\"<note:second>\"}}]}",
+      "notes.beforeRead#2 second keys=createdAt,updatedAt,title,body,views,hiddenNote,restricted,plain,author,meta,rows,layout,details,flat,inRow,id"
+    ],
+    "result": [
+      {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "title": "second",
+        "body": "second body!!",
+        "views": 1,
+        "restricted": "second restricted",
+        "plain": "plain",
+        "author": "<author:grace!>",
+        "meta": {
+          "summary": "second summary!",
+          "score": 1
+        },
+        "rows": [],
+        "layout": [
+          {
+            "blockType": "quote",
+            "text": "second quote!",
+            "id": "<generated id>"
+          }
+        ],
+        "details": {
+          "note": "second note!"
+        },
+        "flat": "second flat",
+        "inRow": "second row!",
+        "id": "<note:second>",
+        "afterReadMark": "notes:second"
+      },
+      {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "name": "grace!",
+            "bio": "grace bio",
+            "id": "<author:grace!>",
+            "afterReadMark": "authors:grace!"
+          },
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "name": "ada!",
+            "bio": "ada bio",
+            "id": "<author:ada!>",
+            "afterReadMark": "authors:ada!"
+          }
+        ],
+        "totalDocs": 2,
+        "limit": 10,
+        "totalPages": 1,
+        "page": 1,
+        "pagingCounter": 1,
+        "hasPrevPage": false,
+        "hasNextPage": false,
+        "prevPage": null,
+        "nextPage": null
+      }
+    ]
+  }
+]

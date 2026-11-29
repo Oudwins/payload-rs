@@ -128,7 +128,8 @@ for (const category of options.categories) {
  * the fused MongoDB writes, packages/engine-rs/FUSED_WRITES.md), `rs-merge-off` (the fused writes
  * one command per statement, `PAYLOAD_RS_FUSE_WRITES_MERGE=off`), `rs-busy-poll-off` (no busy
  * polling while engine calls are pending, `PAYLOAD_RS_BUSY_POLL_US=0`, src/busyPoll.ts),
- * `rs-globals-off` (globals on the exact lane, `PAYLOAD_RS_FUSE_GLOBALS=off`), `rs-overlap-read-off` /
+ * `rs-globals-off` (globals on the exact lane, `PAYLOAD_RS_FUSE_GLOBALS=off`), `rs-hooked-off` (no
+ * hooked read lane, `PAYLOAD_RS_FUSE_HOOKED=off`, src/fuse/hooked.ts), `rs-overlap-read-off` /
  * `rs-versions-index-off` / `rs-levers-off` (owner decisions D11 / D12 / both turned off:
  * `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off`, `PAYLOAD_RS_MONGO_VERSIONS_INDEX=off`,
  * packages/engine-rs/DB_LEVERS_PROPOSAL.md), `rs-threads-<n>` (the default
@@ -150,6 +151,7 @@ const engineVariants = {
   'rs-due-flags-off': { PAYLOAD_RS_FN_DUE_FLAGS: 'off' },
   'rs-wpaq-off': { PAYLOAD_MONGO_DRIVER_WRITES: 'off', PAYLOAD_RS_FN_DUE_FLAGS: 'off' },
   'rs-globals-off': { PAYLOAD_RS_FUSE_GLOBALS: 'off' },
+  'rs-hooked-off': { PAYLOAD_RS_FUSE_HOOKED: 'off' },
   'rs-overlap-read-off': { PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ: 'off' },
   'rs-versions-index-off': { PAYLOAD_RS_MONGO_VERSIONS_INDEX: 'off' },
   'rs-levers-off': {

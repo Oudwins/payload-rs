@@ -15,19 +15,22 @@ use crate::utilities::{
   lock_duration_ms, lock_status_of,
 };
 
-/// `findByIDOperation(incomingArgs)`: returns its promise.
-pub fn find_by_id(incoming_args: Local) -> JsResult<Local> {
+/// `findByIDOperation(incomingArgs)`: returns its promise. `after_before_operation`: see
+/// [`crate::find::find`].
+pub fn find_by_id(incoming_args: Local, after_before_operation: bool) -> JsResult<Local> {
   let incoming_args = val(incoming_args)?;
-  spawn(run(incoming_args))
+  spawn(run(incoming_args, after_before_operation))
 }
 
-async fn run(incoming_args: Val) -> JsResult<Val> {
+async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> {
   let mut args = incoming_args;
 
   // beforeOperation - Collection
-  let collection = get_val(get(args.get(), "collection")?, "config")?;
-  let override_access = get_val(args.get(), "overrideAccess")?;
-  args = await_js(build_before_operation(args, collection, "read", override_access)?).await?;
+  if !after_before_operation {
+    let collection = get_val(get(args.get(), "collection")?, "config")?;
+    let override_access = get_val(args.get(), "overrideAccess")?;
+    args = await_js(build_before_operation(args, collection, "read", override_access)?).await?;
+  }
 
   let d = call("findByIDArgs", &[args.get()])?;
   let id = at(d, 0)?;
