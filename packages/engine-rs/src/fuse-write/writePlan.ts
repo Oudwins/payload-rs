@@ -149,7 +149,7 @@ export const buildWritePlan = ({
   payload: Any
 }) => {
   const builder: Builder = {
-    slug: collection.config.slug,
+    slug: (global ?? collection.config).slug,
     fieldAccess: [],
     isGlobal: Boolean(global),
     isInRows: false,
