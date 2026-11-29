@@ -484,12 +484,65 @@ test.suite('fuse-writes drafts localized', { config: './drafts-localized.config.
     }
   })
 
+  test('should restore versions with a localized status under where access', async ({
+    payload,
+  }) => {
+    const created = await payload.create({
+      collection: 'users',
+      data: { email: 'restore@localized.test', password: 'secret' },
+      overrideAccess: true,
+    })
+    const user = { ...created, collection: 'users' }
+    const doc = await payload.create({
+      collection: 'guarded',
+      data: { _status: 'published', title: 'en 1' },
+      locale: 'en',
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'guarded',
+      data: { title: 'de 1' },
+      draft: true,
+      locale: 'de',
+      overrideAccess: true,
+    })
+    const restoredTitles = []
+    // past guard sampling's first calls of the access function
+    for (let i = 0; i < 48; i++) {
+      const versions = await payload.findVersions({
+        collection: 'guarded',
+        locale: 'all',
+        overrideAccess: true,
+        sort: 'createdAt',
+        where: { parent: { equals: doc.id } },
+      })
+      const restored = await payload.restoreVersion({
+        id: versions.docs[1]!.id,
+        collection: 'guarded',
+        overrideAccess: false,
+        user,
+      })
+      restoredTitles.push(restored.title)
+    }
+    const main = await payload.findByID({
+      id: doc.id,
+      collection: 'guarded',
+      locale: 'all',
+      overrideAccess: true,
+    })
+
+    expect(new Set(restoredTitles)).toStrictEqual(new Set(['en 1']))
+    expect(main.title).toMatchObject({ en: 'en 1' })
+  })
+
   test('should have served writes without lane differences', () => {
     if (process.env.PAYLOAD_RS_FUSE_WRITES === 'off' || process.env.PAYLOAD_ENGINE === 'ts') {
       return
     }
     const stats = fuseWriteStats()
 
+    expect(stats?.hits.restoreVersion).toBeGreaterThan(0)
     expect(stats?.hits.create).toBeGreaterThan(0)
     expect(stats?.hits.updateByID).toBeGreaterThan(0)
     expect(stats?.hits.deleteByID).toBeGreaterThan(0)

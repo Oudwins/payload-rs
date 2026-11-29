@@ -1274,8 +1274,8 @@ type CheckedRestore = { access: unknown } & Checked
 /**
  * A fused restore's run (`target.runRestore`). Its `authorize`, given the version's `parent` and
  * `_status`: restoreVersion.ts's access calls without `overrideAccess` (`access.update` once per
- * restored status, `data: { _status }`, compiled; at most one where constraint, which the main
- * document's read combines with the parent's id) and the result read of the parent (its
+ * restored status, `data: { _status }`, compiled; the where constraints, which the main document's
+ * read combines with the parent's id) and the result read of the parent (its
  * `afterRead`: `draft: undefined`).
  */
 const fusedRestore = async ({ access, target }: CheckedRestore, args: Any, isShadow: boolean) => {
@@ -1295,6 +1295,7 @@ const fusedRestore = async ({ access, target }: CheckedRestore, args: Any, isSha
         return 'restore:status:locales'
       }
       const statuses = args.draft ? ['draft'] : getRestoredStatusesToAuthorize(status)
+      const wheres: unknown[] = []
       for (const restored of statuses.length > 0 ? statuses : [undefined]) {
         const evaluated = evaluateCompiledAccess(
           access,
@@ -1305,13 +1306,12 @@ const fusedRestore = async ({ access, target }: CheckedRestore, args: Any, isSha
           return evaluated.reason
         }
         if (evaluated.value !== true) {
-          if (accessWhere !== undefined) {
-            // `combineQueries` of several constraints: not modelled
-            return 'restore:access:wheres'
-          }
-          accessWhere = evaluated.value
+          wheres.push(evaluated.value)
         }
       }
+      // upstream reduces the results with `combineQueries` onto the parent's id (`true` adds
+      // nothing): the same documents as the id combined with all of them
+      accessWhere = wheres.length > 1 ? { and: wheres } : wheres[0]
       if (
         accessWhere !== undefined &&
         req.payload.config.localization &&

@@ -144,9 +144,20 @@ A collection is eligible for reads when:
   a non-hidden, non-virtual field through groups, tabs, arrays and one string relationship hop,
   operators are valid, `like` / `contains` values are not objects; anything else (the exact lane
   would throw a `QueryError` or rewrite the query) runs on the exact lane;
+- `draft` with drafts without `overrideAccess` (WP-AL): the draft read's `validateQueryPaths` of
+  the version paths (findByID always, find for a `where` with a path) runs `getEntityPermissions({
+  fetchData: false, operations: ['read'] })`, i.e. calls the collection's `access.read` (`{ id,
+  slug, data, req, skipCompilation }`) and the field `access.read` functions (`{ id, collection,
+  data, doc, req }`), no document, `req` as `getAccessOperationRequest({ operation: 'read' })`
+  makes it. Without `overrideAccess` the lanes accept `id` paths only, whose version path `parent`
+  reads none of the computed permissions, so the read depends only on these calls not throwing:
+  `draftReadPermissions` (src/fuse/access.ts) evaluates the collection's and the read plan's
+  `fieldAccess` functions on those arguments through `evaluateOnLane` (guard sampling; a sampled,
+  uncompiled or bailing function guards `draft:access:*`). `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`
+  keeps the `draft:access` guard (a measurement switch). Population's nested finds with `draft`
+  still need `overrideAccess`;
 - options the core does not implement send the call to the exact lane: `includeLockStatus`,
-  `draft` with drafts without `overrideAccess` (`draft:access`: the draft read's
-  `validateQueryPaths` of the version paths runs `getEntityPermissions`) or on a backend without
+  `draft` on a backend without
   `encode` (SQLite, `draft`), `joins` with values, `data` (findByID), `disableErrors` misses, `locale`
   `'all'` with localized blocks; a join query (section 8) whose `where` the validator refuses, or
   with a sort without `overrideAccess`;
@@ -425,8 +436,8 @@ matched on `parent`.
   `relatedBackend` (MongoDB) receive it; elsewhere a where result still bails
   `populate:access:result`.
 
-Draft reads (WP-AK, 2026-11-29): `find` / `findByID` with `draft` on a collection with drafts
-(with `overrideAccess`) read db-mongodb's `queryDrafts`, re-stated by `queryDraftsReads`: the
+Draft reads (WP-AK, 2026-11-29; without `overrideAccess` since WP-AL, section 3): `find` /
+`findByID` with `draft` on a collection with drafts read db-mongodb's `queryDrafts`, re-stated by `queryDraftsReads`: the
 versions model, the version fields (`buildQuery` without a collection slug of `combineQueries({
 latest: { equals: true } }, appendVersionToQueryKey(fullWhere))`, `buildSortParam` with `versions`
 of `getQueryDraftsSort`, the projection of `getQueryDraftsSelect`), `Model.paginate` or, with join

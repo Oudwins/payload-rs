@@ -37,6 +37,17 @@ export default buildConfigWithDefaults({
         versions: { drafts: true },
       },
       {
+        // a localized status and a where-constraint update access (restores authorize each
+        // restored status)
+        slug: 'guarded',
+        access: { read: () => true, update: () => ({ views: { greater_than_equal: 0 } }) },
+        fields: [
+          { name: 'title', type: 'text', localized: true },
+          { name: 'views', type: 'number', defaultValue: 0 },
+        ],
+        versions: { drafts: true },
+      },
+      {
         // test/versions' `Drafts`: an unnamed group holding a localized, unique title, a radio
         slug: 'draftPosts',
         fields: [
