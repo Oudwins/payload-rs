@@ -2114,6 +2114,9 @@ by the `globalUpdate` drop-in of src/ops-global), target `prepareGlobalUpdate`
 - **Readings** (`captureUpdateReadings`): row ids, `dataToUpdate`'s `now`, mongoose's `now` of the
   `findOneAndUpdate` (the base globals schema has timestamps), with versions `saveVersion`'s `now`
   and the version's `_id`.
+- **Population**: data relating to a collection the result read's population does not serve
+  guards `populate:unserved`; a stored value of such a relationship bails after the stored read,
+  before any write (`up`, as updateByID's).
 - **Shadow**: as updateByID's, with the state reads of the global's document, its versions and its
   locks, and the fused `caller_data` replayed onto the data before the call compared with what the
   exact lane left in `args.data`.
@@ -2127,3 +2130,36 @@ test/__rs/fuse-writes/harness.ts, TS engine): 23 cases, 21 equal (20 written, 1 
 (a malformed relationship id: `transform:objectId`; a number field given `'many'`: `cast:count`), 0
 differences. Lane suite: test/__rs/fuse-globals/int.spec.ts (reads and writes, also passes on the
 TS engine; 0 differences with `PAYLOAD_RS_FUSE=shadow PAYLOAD_RS_FUSE_WRITES=shadow`).
+
+Measured (test/__rs/perf, MongoDB 8.2 rs0, 1k posts, release addon, packed install verified
+against the builds, CPUs 16-31, category `globals`, 4 interleaved rounds of `ts`, `rs` and
+`rs-globals-off` (`PAYLOAD_RS_FUSE_GLOBALS=off`: globals on the exact lane, the code path before
+this work); `ts/<engine>`, geometric mean over the scenarios per round, 95% interval over the
+rounds; the machine's load average was about 11 during the run):
+
+| shape   | surface | before (`rs-globals-off`) | after (`rs`)     |
+| ------- | ------- | ------------------------- | ---------------- |
+| typical | local   | 1.22 [1.20-1.25]          | 1.85 [1.65-2.08] |
+| typical | rest    | 1.32 [1.21-1.45]          | 1.55 [1.49-1.62] |
+| typical | graphql | 1.23 [1.17-1.29]          | 1.65 [1.54-1.77] |
+| typical | all     | 1.25 [1.23-1.27]          | 1.72 [1.60-1.86] |
+| complex | local   | 1.21 [1.13-1.29]          | 1.82 [1.69-1.97] |
+| complex | rest    | 1.22 [1.05-1.42]          | 1.42 [1.06-1.91] |
+| complex | graphql | 1.16 [1.11-1.22]          | 1.52 [1.43-1.60] |
+| complex | all     | 1.20 [1.15-1.25]          | 1.64 [1.45-1.84] |
+| hooks   | local   | 1.19 [1.04-1.36]          | 1.36 [1.19-1.55] |
+| hooks   | rest    | 1.22 [1.04-1.43]          | 1.57 [1.44-1.72] |
+| hooks   | graphql | 1.34 [0.94-1.92]          | 1.62 [1.21-2.19] |
+| hooks   | all     | 1.23 [1.15-1.33]          | 1.47 [1.40-1.55] |
+
+Per scenario (typical, ts / rs medians): `updateGlobal (one field)` 0.90 → 1.86 (8.7 / 4.7 ms),
+`updateGlobal (relationship)` 0.91 → 1.83 (9.4 / 4.8 ms), `POST /globals/settings` 0.95 → 1.62
+(9.8 / 6.1 ms), `mutation updateSetting` 1.01 → 1.68 (9.6 / 5.9 ms); complex and hooks alike
+(complex `updateGlobal (relationship)` 2.00). The reads were already served by the driver lane
+and move within the spread: `findGlobal` 1.71 → 1.88 (0.44 → 0.32 ms), `findGlobal depth 1`
+1.58 → 1.84, `query Setting` 1.50 → 1.62, `GET /globals/settings` 1.84 → 1.49 [1.33-1.68] (REST
+evaluates the compiled read access per call; the intervals overlap in complex and hooks). The one
+regression of this run, hooks `updateGlobal (relationship)` 0.63 (14.7 ms), was the result read
+bailing after the statements on every call (the hooks shape's `posts` have collection hooks, which
+fused population does not serve): fixed afterwards by the `populate:unserved` guard and the
+stored-value check (`up`), which send these calls to the exact lane before any statement.
