@@ -43,6 +43,11 @@ export type FnIrBinding = {
   ) => null | string
   fnIrDeoptimize: (id: number) => void
   fnIrDescribe: (id: number) => null | string
+  /**
+   * `guard::due_flags` over the addon's memory, once per process (`null` afterwards): not 0 for a
+   * function id while `fnIrTakeVerify(id)` may return true. Absent on an addon without it.
+   */
+  fnIrDueFlags?: () => null | Uint8Array
   /** The result, or the reason the evaluation handed the call back to JS. */
   fnIrEvaluate: (id: number, args: unknown[]) => CompiledResult | string
   /**

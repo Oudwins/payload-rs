@@ -11,6 +11,7 @@
 //! fnIrCompare(result: External, jsResult: unknown): 0 | 1 | 2    // match, mismatch, unverifiable
 //! fnIrResultToJs(result: External): unknown                      // undefined if not representable
 //! fnIrShouldVerify(id) / fnIrTakeVerify(id) / fnIrRecord(id, outcome) / fnIrStats(id) / fnIrSetPolicy(first, every)
+//! fnIrDueFlags(): Uint8Array | null                              // once per process
 //! fnIrIsActive(id) / fnIrLaneInWarmup(id) / fnIrDescribe(id)
 //! ```
 //!
@@ -482,6 +483,21 @@ pub fn fn_ir_lane_should_verify(id: u32) -> bool {
 #[napi]
 pub fn fn_ir_take_verify(id: u32) -> bool {
   guard::take_verify(id)
+}
+
+/// `guard::due_flags` as a `Uint8Array` over the addon's memory (one byte per function id, not 0
+/// while `fnIrTakeVerify(id)` may return true), created once per process (an external buffer's
+/// memory may back one `ArrayBuffer` only); `null` on later calls (another thread's isolate) and
+/// where external buffers are not allowed: the guard then asks `fnIrTakeVerify` on every call.
+#[napi]
+pub fn fn_ir_due_flags() -> Option<napi::bindgen_prelude::Uint8Array> {
+  static IS_TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+  if IS_TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    return None;
+  }
+  // SAFETY: the flags are a static of the addon, alive as long as the process; the finalizer
+  // frees nothing
+  Some(unsafe { napi::bindgen_prelude::Uint8Array::with_external_data(guard::due_flags(), guard::DUE_CAPACITY, |_, _| {}) })
 }
 
 #[napi]

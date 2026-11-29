@@ -4,7 +4,7 @@
 //! one in [`Policy::sample_every`] (0: none). `Policy { first: u64::MAX, .. }` verifies every call.
 
 use std::sync::RwLock;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::{FnId, registry};
 
@@ -24,6 +24,29 @@ static POLICY: RwLock<Policy> = RwLock::new(Policy { first: 32, sample_every: 25
 
 pub fn set_policy(policy: Policy) {
   *POLICY.write().expect("policy") = policy;
+  // the halfway mark moved: every function may be due ([`take_verify`] decides)
+  for flag in &DUE {
+    flag.store(1, Ordering::Relaxed);
+  }
+}
+
+/// Functions with an id below this have a [`due_flags`] byte.
+pub const DUE_CAPACITY: usize = 8192;
+
+static DUE: [AtomicU8; DUE_CAPACITY] = [const { AtomicU8::new(0) }; DUE_CAPACITY];
+
+/// One byte per function id: not 0 whenever [`take_verify`] may return true for it (a lane left a
+/// call to the exact lane, or half of [`Policy::sample_every`] lane calls passed). The JS call-site
+/// guard reads it to skip the addon crossing of [`take_verify`] for every other call: a 0 is only
+/// written by [`take_verify`] itself, after it consumed what made the function due.
+pub fn due_flags() -> *mut u8 {
+  DUE.as_ptr().cast_mut().cast()
+}
+
+fn mark_due(id: FnId) {
+  if let Some(flag) = DUE.get(id as usize) {
+    flag.store(1, Ordering::Release);
+  }
 }
 
 pub fn policy() -> Policy {
@@ -72,10 +95,14 @@ pub fn lane_should_verify(id: FnId) -> bool {
   }
   let n = e.lane_calls.fetch_add(1, Ordering::Relaxed) + 1;
   if p.sample_every == 0 || n < p.sample_every {
+    if p.sample_every > 0 && n >= p.sample_every.div_ceil(2) {
+      mark_due(id);
+    }
     return false;
   }
   e.lane_calls.store(0, Ordering::Relaxed);
   e.verify_due.store(true, Ordering::Relaxed);
+  mark_due(id);
   mark_halfway_due(p);
   true
 }
@@ -96,6 +123,7 @@ fn mark_halfway_due(p: Policy) {
     {
       e.lane_calls.store(0, Ordering::Relaxed);
       e.verify_due.store(true, Ordering::Relaxed);
+      mark_due(id);
     }
   }
 }
@@ -114,6 +142,15 @@ pub fn take_verify(id: FnId) -> bool {
     || (p.sample_every > 0 && e.lane_calls.load(Ordering::Relaxed) >= p.sample_every.div_ceil(2));
   if is_due {
     e.lane_calls.store(0, Ordering::Relaxed);
+  }
+  if let Some(flag) = DUE.get(id as usize) {
+    flag.store(0, Ordering::Relaxed);
+    // still (or meanwhile again) due: a lane call marked it after the reads above
+    if e.verify_due.load(Ordering::Acquire)
+      || (p.sample_every > 0 && e.lane_calls.load(Ordering::Acquire) >= p.sample_every.div_ceil(2))
+    {
+      flag.store(1, Ordering::Release);
+    }
   }
   is_due
 }

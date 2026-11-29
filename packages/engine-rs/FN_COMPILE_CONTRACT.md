@@ -146,7 +146,15 @@ The real function is the authority. Two places verify:
   (which reach their own sample there before the exact lane calls them) to the exact lane. A
   marked function the exact lane does not call is verified at its next JS call, or samples again
   after `sample_every` more lane calls. A lane may only use a compiled function
-  when guards are installed and `lane_should_verify` says false.
+  when guards are installed and `lane_should_verify` says false. The call-site guard asks
+  `fnIrTakeVerify` only for a function whose byte in `fnIrDueFlags()` (`guard::due_flags`, a
+  `Uint8Array` over the addon's memory, one byte per function id below `DUE_CAPACITY`, created
+  once per process) is not 0 (WP-AQ): the lanes set it whenever they make the function due (a
+  sample, `mark_halfway_due`, half of `sample_every` lane calls), `set_policy` sets every byte,
+  and only `take_verify` clears it, after re-reading what made it due. Without the flags (another
+  isolate of the process, external buffers not allowed, an id beyond the capacity) every call asks.
+  On `/access` (getAccessResults' access functions and field access functions, several hundred
+  calls per request on the perf suite's typical shape) the crossing was 17% of its JS time.
 - On the exact lane compiled functions are only verified, never substituted: tick counts there stay
   upstream's.
 - The fused writes' prepare (FUSED_WRITES.md section 12.7) evaluates compiled field validators

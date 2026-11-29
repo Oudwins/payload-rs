@@ -166,6 +166,21 @@ const bail = (record: Tracked, reason: string) => {
 }
 
 /** `Reflect.apply(fn, thisArg, args)`, verifying `fn` when it is a guarded compiled function. */
+/**
+ * `fnIrDueFlags()`: one byte per function id, not 0 while `fnIrTakeVerify(id)` may return true,
+ * so a call that is not due does not cross into the addon (`null`: every call asks).
+ */
+let dueFlags: null | Uint8Array | undefined
+
+const loadDueFlags = () => {
+  try {
+    return getFnIr().fnIrDueFlags?.() ?? null
+  } catch {
+    // external buffers not allowed in this runtime
+    return null
+  }
+}
+
 const guardCall = (fn: AnyFunction, thisArg: unknown, args: unknown[]): unknown => {
   const entry = guarded.get(fn) ?? compilePending(fn)
   if (!entry) {
@@ -173,6 +188,7 @@ const guardCall = (fn: AnyFunction, thisArg: unknown, args: unknown[]): unknown 
   }
   const { id, record } = entry
   const fnIr = getFnIr()
+  dueFlags ??= loadDueFlags()
   const calls = ++record.calls
   scheduleFlush()
   let compiled: CompiledResult | undefined
@@ -182,7 +198,7 @@ const guardCall = (fn: AnyFunction, thisArg: unknown, args: unknown[]): unknown 
   const shouldVerify =
     calls <= verifyPolicy.first ||
     (verifyPolicy.sampleEvery > 0 && calls % verifyPolicy.sampleEvery === 0) ||
-    fnIr.fnIrTakeVerify(id)
+    ((dueFlags === null || id >= dueFlags.length || dueFlags[id] !== 0) && fnIr.fnIrTakeVerify(id))
   if (shouldVerify && fnIr.fnIrIsActive(id)) {
     snapArgs = snapshotArgs(args, entry.argKeys)
     const evaluated = fnIr.fnIrEvaluate(id, snapArgs)
