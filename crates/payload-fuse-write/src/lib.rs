@@ -7,6 +7,7 @@
 //! The statements arrive as the commands the Node driver would send (BSON as the TS side
 //! serialized them, packages/engine-rs/src/fuse-write).
 
+pub mod auth;
 pub mod bulk;
 pub mod by_id;
 pub mod ops;
@@ -393,7 +394,7 @@ pub(crate) fn written_collections<'a>(commands: impl IntoIterator<Item = &'a Raw
 
 /// Sends one statement (in transaction `txn` where `in_txn`, else without a session) and checks
 /// its reply; `Err` is the bail reason (the caller aborts).
-async fn send(client: u32, txn: u32, database: Option<String>, command: RawDocumentBuf, in_txn: bool) -> Result<Document, String> {
+pub(crate) async fn send(client: u32, txn: u32, database: Option<String>, command: RawDocumentBuf, in_txn: bool) -> Result<Document, String> {
   let reply =
     if in_txn { txn_command_raw(txn, database, command).await } else { command_raw(client, database, command).await };
   let reply = reply.map_err(|error| format!("!statement:{error}"))?;

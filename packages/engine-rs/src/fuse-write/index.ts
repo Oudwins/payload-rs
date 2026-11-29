@@ -18,9 +18,14 @@ import type { FusedRead } from '../fuse/index.js'
 import type { RecordedReadings } from '../shadow-mongo/replay.js'
 import type { FusedWriteTarget, WriteResult } from './targets.js'
 
+import { applyUserReadAccess } from '../../../payload/src/auth/applyUserReadAccess.js'
+import { sessionsFieldConfig } from '../../../payload/src/auth/baseFields/sessions.js'
+import { getFieldsToSign } from '../../../payload/src/auth/getFieldsToSign.js'
+import { jwtSign } from '../../../payload/src/auth/jwt.js'
 import { sanitizeSortQuery } from '../../../payload/src/collections/operations/utilities/sanitizeSortQuery.js'
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { sanitizeWhereQuery } from '../../../payload/src/database/sanitizeWhereQuery.js'
+import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { requestTextMemo } from '../compile/snapshot.js'
@@ -2149,3 +2154,402 @@ const shadowGlobalUpdate = async (checked: CheckedGlobal, args: Any, exact: Exac
   }
   return result
 }
+
+// ------------------------------------------------------------------------------------------
+// auth: the session updates of refresh and logout (FUSED_WRITES.md section 15)
+
+const isAuthOff = process.env.PAYLOAD_RS_FUSE_AUTH === 'off'
+
+/** The functions of Payload's own `sessions` field (its read access, a row's `createdAt` default). */
+const sessionsOwnFunctions = new Set<unknown>(
+  [
+    sessionsFieldConfig.access?.read,
+    ...sessionsFieldConfig.fields.map((field) =>
+      'defaultValue' in field ? field.defaultValue : undefined,
+    ),
+  ].filter((fn) => typeof fn === 'function'),
+)
+
+/**
+ * Why `applyUserReadAccess` (afterRead) could run a user function or read the database on
+ * `fields`, if it could: then it could see that upstream's transaction is not there. Payload's
+ * own functions (the `sessions` field's, row ids) run on both lanes alike.
+ */
+const afterReadUserCode = (fields: Any[], isPopulating: boolean): string | undefined => {
+  for (const field of fields) {
+    if (typeof field !== 'object' || field === null) {
+      return 'auth:afterRead:field'
+    }
+    if (field.hooks?.afterRead?.length) {
+      return 'auth:afterRead:hooks'
+    }
+    const read = field.access?.read
+    if (read !== undefined && !sessionsOwnFunctions.has(read)) {
+      return 'auth:afterRead:access'
+    }
+    const defaultValue = field.defaultValue
+    if (
+      typeof defaultValue === 'function' &&
+      !sessionsOwnFunctions.has(defaultValue) &&
+      !payloadOwnFunctions.has(defaultValue)
+    ) {
+      return 'auth:afterRead:defaultValue'
+    }
+    if (field.virtual) {
+      return 'auth:afterRead:virtual'
+    }
+    if (field.type === 'richText' || field.type === 'join' || field.blockReferences) {
+      return `auth:afterRead:${field.type}`
+    }
+    if ((field.type === 'relationship' || field.type === 'upload') && isPopulating) {
+      return 'auth:afterRead:populate'
+    }
+    const nested = [
+      ...(Array.isArray(field.fields) ? [field.fields] : []),
+      ...(Array.isArray(field.tabs) ? [field.tabs] : []),
+      ...(Array.isArray(field.blocks) ? field.blocks.map((block: Any) => block?.fields ?? []) : []),
+    ]
+    for (const list of nested) {
+      const reason = afterReadUserCode(list, isPopulating)
+      if (reason) {
+        return reason
+      }
+    }
+  }
+  return undefined
+}
+
+/** Plain operation arguments whose `keys` are data properties (no narrowing of `args`). */
+const isPlainArgs = (args: Any, keys: string[]) =>
+  isPlainObject(args) && hasDataProperties(args, keys)
+
+type CheckedSessions = {
+  depth: unknown
+  id: string
+  sid?: string
+  slug: string
+  target: FusedWriteTarget
+}
+
+/**
+ * The guards both session updates share: an auth collection with sessions and the local
+ * strategy, no trash, `req.user` of the collection with an ObjectId id, no transaction, no
+ * validation request (upstream throws), a fused write target.
+ */
+const checkSessions = (args: Any, argKeys: string[], hookNames: string[]) => {
+  if (!isPlainArgs(args, argKeys)) {
+    return guard('auth:args')
+  }
+  const { collection, req } = args
+  const config = collection?.config
+  if (typeof config !== 'object' || config === null || !config.auth || !isAcceptedRequest(req)) {
+    return guard('auth:args:req')
+  }
+  if (req.operation === 'validate') {
+    return guard('auth:validate')
+  }
+  if (req.transactionID) {
+    return guard('transaction')
+  }
+  const hooks = config.hooks
+  if (hookNames.some((name) => hooks?.[name]?.length)) {
+    return guard('auth:hooks')
+  }
+  if (!config.auth.useSessions || config.auth.disableLocalStrategy) {
+    return guard('auth:sessions')
+  }
+  if (config.trash) {
+    return guard('auth:trash')
+  }
+  const user = req.user
+  if (!user || user.collection !== config.slug) {
+    return guard('auth:user')
+  }
+  if (typeof user.id !== 'string' || !objectIDHex.test(user.id)) {
+    return guard('auth:id')
+  }
+  const target = getFusedWriteTarget(req.payload?.db)
+  if (typeof target === 'string') {
+    return guard(target)
+  }
+  return { config, req, target, user }
+}
+
+/**
+ * The guards of a fused `refresh`: besides `checkSessions`', a session id and an afterRead
+ * without user code.
+ */
+const checkRefresh = (args: Any): CheckedSessions | undefined => {
+  const checked = checkSessions(
+    args,
+    ['collection', 'req'],
+    ['beforeOperation', 'refresh', 'afterRead', 'afterRefresh', 'afterOperation'],
+  )
+  if (!checked) {
+    return undefined
+  }
+  const { config, req, target, user } = checked
+  if (typeof user._sid !== 'string' || user._sid === '') {
+    return guard('auth:sid')
+  }
+  if (typeof config.auth.tokenExpiration !== 'number') {
+    return guard('auth:tokenExpiration')
+  }
+  let isGraphQL: boolean
+  try {
+    isGraphQL = new URL(req.url).pathname === req.payload.config.routes.graphQL
+  } catch {
+    return guard('auth:url')
+  }
+  const depth = isGraphQL ? 0 : config.auth.depth
+  const reason = afterReadUserCode(config.fields, Boolean(depth))
+  if (reason) {
+    return guard(reason)
+  }
+  return { id: user.id, slug: config.slug, depth, sid: user._sid, target }
+}
+
+/** The guards of a fused `logout`: besides `checkSessions`', a session id unless `allSessions`. */
+const checkLogout = (args: Any): CheckedSessions | undefined => {
+  const checked = checkSessions(args, ['allSessions', 'collection', 'req'], ['afterLogout'])
+  if (!checked) {
+    return undefined
+  }
+  const { config, target, user } = checked
+  if (!args.allSessions && typeof user._sid !== 'string') {
+    return guard('auth:sid')
+  }
+  return {
+    id: user.id,
+    slug: config.slug,
+    depth: undefined,
+    sid: args.allSessions ? undefined : user._sid,
+    target,
+  }
+}
+
+type SessionsOutcome = { bail: string } | { bail?: undefined; state: string; value: Any }
+
+/**
+ * refresh.ts after `extendSession` and the second `findOne` (the native call's user document):
+ * the token, `applyUserReadAccess`, then the commit (upstream's order; `isShadow`: the native call
+ * aborted the transaction already).
+ */
+const fusedRefresh = async (
+  { id, depth, sid, target }: CheckedSessions,
+  args: Any,
+  isShadow: boolean,
+): Promise<SessionsOutcome> => {
+  const prepared = await target.prepareSessions(args, { id, kind: 'extend', sid })
+  if (typeof prepared === 'string') {
+    return { bail: prepared }
+  }
+  const { result, txn } = target.runSessions({
+    op: prepared.op,
+    state: isShadow ? prepared.state() : undefined,
+  })
+  const [text, state] = await result
+  if (isBail(text)) {
+    return { bail: text.slice(1) }
+  }
+  let value: Any
+  try {
+    const {
+      collection: { config: collectionConfig },
+      req,
+    } = args
+    const user = JSON.parse(text!)
+    user.collection = req.user.collection
+    user._strategy = req.user._strategy
+    const fieldsToSign = getFieldsToSign({
+      collectionConfig,
+      email: user?.email,
+      sid,
+      user: req.user,
+    })
+    const { exp, token: refreshedToken } = await jwtSign({
+      fieldsToSign,
+      secret: req.payload.secret,
+      tokenExpiration: collectionConfig.auth.tokenExpiration,
+    })
+    value = { exp, refreshedToken, setCookie: true, user }
+    value.user = await applyUserReadAccess({
+      collection: collectionConfig,
+      depth: depth as number,
+      overrideAccess: false,
+      req,
+      showHiddenFields: false,
+      user: value.user,
+    })
+  } catch (error) {
+    if (!isShadow) {
+      await target.endTransaction(txn, false)
+    }
+    throw error
+  }
+  if (!isShadow) {
+    const error = await target.endTransaction(txn, true)
+    if (error) {
+      // the commit failed after the statements were sent: its outcome is unknown, like upstream's
+      count(stats.bails, 'commit')
+      throw new Error(safeMessage(error))
+    }
+  }
+  return { state: state ?? '', value }
+}
+
+/** logout.ts's `findOne`, the session removal's `updateOne` and the commit, in one native call. */
+const fusedLogout = async (
+  { id, sid, target }: CheckedSessions,
+  args: Any,
+  isShadow: boolean,
+): Promise<SessionsOutcome> => {
+  const prepared = await target.prepareSessions(args, {
+    id,
+    kind: args.allSessions ? 'removeAll' : 'remove',
+    sid,
+  })
+  if (typeof prepared === 'string') {
+    return { bail: prepared }
+  }
+  const [text, state] = await target.runSessions({
+    op: prepared.op,
+    state: isShadow ? prepared.state() : undefined,
+  }).result
+  if (isBail(text)) {
+    if (text.charCodeAt(1) === 33) {
+      count(stats.bails, 'commit')
+      throw new Error(safeMessage(text.slice(2)))
+    }
+    return { bail: text.slice(1) }
+  }
+  return { state: state ?? '', value: true }
+}
+
+type FusedSessions = (
+  checked: CheckedSessions,
+  args: Any,
+  isShadow: boolean,
+) => Promise<SessionsOutcome>
+
+const runSessions = async (
+  name: 'logout' | 'refresh',
+  fused: FusedSessions,
+  checked: CheckedSessions,
+  args: Any,
+  exact: Exact,
+) => {
+  let outcome: SessionsOutcome
+  try {
+    outcome = await fused(checked, args, false)
+  } catch (error) {
+    // upstream's `killTransaction` deletes the id `initTransaction` set
+    delete args.req.transactionID
+    throw error
+  }
+  if (outcome.bail !== undefined) {
+    count(stats.bails, outcome.bail)
+    return exact()
+  }
+  count(stats.hits, name)
+  // upstream's `commitTransaction` deletes the id `initTransaction` set
+  delete args.req.transactionID
+  return outcome.value
+}
+
+const shadowSessions = async (
+  name: 'logout' | 'refresh',
+  fused: FusedSessions,
+  checked: CheckedSessions,
+  args: Any,
+  exact: Exact,
+) => {
+  installReplay()
+  installObjectIdReplay(checked.target.objectIdClass)
+  installBsonObjectIdReplay(checked.target.rowIdClass)
+  const tapes = createReplayTapes()
+  let outcome: SessionsOutcome | undefined
+  let fusedError: unknown
+  try {
+    outcome = await tapes.reference(() => fused(checked, args, true))
+  } catch (error) {
+    fusedError = error
+  }
+  const report = (difference: Record<string, unknown>) =>
+    recordDiff({ ...difference, collection: checked.slug, op: name })
+  if (outcome?.bail !== undefined) {
+    count(stats.bails, outcome.bail)
+    return exact()
+  }
+  let result: Any
+  try {
+    result = await tapes.candidate(exact)
+  } catch (error) {
+    if (fusedError === undefined) {
+      report({ kind: 'exact-threw', message: errorSummary(error) })
+    } else if (errorSummary(fusedError) === errorSummary(error)) {
+      count(stats.sameError, name)
+    } else {
+      report({ exact: errorSummary(error), fused: errorSummary(fusedError), kind: 'error' })
+    }
+    throw error
+  }
+  if (fusedError !== undefined || !outcome) {
+    report({ fused: errorSummary(fusedError), kind: 'fused-threw' })
+    return result
+  }
+  count(stats.hits, name)
+  const unmatched = Object.fromEntries(
+    Object.entries(tapes.unmatched()).filter(
+      ([channel, reads]) => channel !== 'uuids' || reads.recorded > 0,
+    ),
+  )
+  if (Object.keys(unmatched).length > 0) {
+    report({ kind: 'readings', unmatched })
+  }
+  const exactState = await checked.target.readState(
+    checked.target.sessionsState(checked.slug, checked.id),
+  )
+  if (exactState !== outcome.state) {
+    report({ kind: 'state', ...firstDifference(exactState, outcome.state) })
+  }
+  const exactText = canonical(result)
+  const fusedText = canonical(outcome.value)
+  if (exactText !== fusedText) {
+    report({ kind: 'result', ...firstDifference(exactText, fusedText) })
+  }
+  return result
+}
+
+const fuseSessions =
+  (
+    name: 'logout' | 'refresh',
+    check: (args: Any) => CheckedSessions | undefined,
+    fused: FusedSessions,
+  ) =>
+  (args: Any, exact: Exact) => {
+    if (mode === 'off' || isAuthOff) {
+      return undefined
+    }
+    let checked: CheckedSessions | undefined
+    try {
+      checked = check(args)
+    } catch {
+      return guard('error')
+    }
+    if (!checked) {
+      return undefined
+    }
+    const sessions = checked
+    return mode === 'shadow'
+      ? serializedPerDocument(`auth:${sessions.slug}:${sessions.id}`, () =>
+          shadowSessions(name, fused, sessions, args, exact),
+        )
+      : runSessions(name, fused, sessions, args, exact)
+  }
+
+/** `refreshOperation` (auth/operations/refresh.ts) with its session update fused. */
+export const fuseRefresh = fuseSessions('refresh', checkRefresh, fusedRefresh)
+
+/** `logoutOperation` (auth/operations/logout.ts) with its session update fused. */
+export const fuseLogout = fuseSessions('logout', checkLogout, fusedLogout)

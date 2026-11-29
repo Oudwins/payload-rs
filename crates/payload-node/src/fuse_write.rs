@@ -47,6 +47,26 @@ pub fn fuse_write_mongo_op<'env>(
   let (deferred, promise) = env.create_deferred::<Vec<Either<String, Buffer>>, OpResolver>()?;
   payload_mongo_driver::runtime().spawn(async move {
     let raw = payload_mongo_driver::mongodb::bson::RawDocument::from_bytes(&op);
+    if let Ok(doc) = raw {
+      if matches!(doc.get_str("op"), Ok("authSessions")) {
+        let state = state.map(|state| payload_fuse_write::state::decode_state_reads(&state));
+        let outcome = match (payload_fuse_write::auth::decode(doc), state) {
+          (Ok(request), None) => payload_fuse_write::auth::exec(client, txn, request, None).await,
+          (Ok(request), Some(Ok(state))) => payload_fuse_write::auth::exec(client, txn, request, Some(state)).await,
+          (Err(reason), _) => {
+            let _ = payload_mongo_driver::txn_end(txn, false).await;
+            vec![format!("!{reason}"), String::new()]
+          }
+          (_, Some(Err(_))) => {
+            let _ = payload_mongo_driver::txn_end(txn, false).await;
+            vec!["!fuse-write:args".to_string(), String::new()]
+          }
+        };
+        let outcome: Vec<_> = outcome.into_iter().map(Either::A).collect();
+        deferred.resolve(Box::new(move |_| Ok(outcome)));
+        return;
+      }
+    }
     let is_global = matches!(&raw, Ok(doc) if matches!(doc.get_str("op"), Ok("updateGlobal")));
     let by_id = match raw {
       Ok(doc) if matches!(doc.get_str("op"), Ok("updateByID" | "deleteByID" | "updateGlobal")) => {

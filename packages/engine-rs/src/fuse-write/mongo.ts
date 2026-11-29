@@ -62,6 +62,7 @@ import {
   findSpec,
   isPristineModel,
   mongooseBlocksLane,
+  planFor,
 } from '../mongo-driver/lane.js'
 import { verifyMode } from '../mongo-driver/verify.js'
 import { isTracing } from '../shadow-mongo/trace.js'
@@ -204,6 +205,7 @@ export const registerFusedMongoWriteTarget = ({
       committed: (text, slug) => committedDocuments(lane, text, slug),
       contextWrites: (text) =>
         JSON.parse(text).map(([key, value]: Any) => [key, decodeTree(value)]),
+      endTransaction: (txn, shouldCommit) => lane.binding.txnEnd(txn, shouldCommit),
       objectIdClass: lane.mongoose.Types.ObjectId,
       prepareByID: (name, args, unserved, accessWhere) =>
         prepareByID(lane, name, args, unserved, accessWhere),
@@ -216,6 +218,7 @@ export const registerFusedMongoWriteTarget = ({
         globalWatchedMethods.some((name, index) => current[name] !== globalMethods[index])
           ? Promise.resolve('mongo:adapter-methods:global')
           : prepareGlobalUpdate(lane, args, unserved),
+      prepareSessions: (args, change) => prepareSessions(lane, args, change),
       readState: (state) => busyPoll(fuseWriteMongoState(lane.clientID, state)),
       rowIdClass: rowIdClass(),
       run: ({ op, read, state }) => {
@@ -290,6 +293,22 @@ export const registerFusedMongoWriteTarget = ({
           ),
         )
       },
+      runSessions: ({ op, state }) => {
+        const txn = lane.binding.txnBegin(lane.clientID)
+        return {
+          result: busyPoll(
+            fuseWriteMongoOp(lane.clientID, txn, op, undefined, undefined, undefined, state),
+          ),
+          txn,
+        }
+      },
+      sessionsState: (slug, id) =>
+        documentState(
+          lane,
+          getCollection({ adapter: lane.view, collectionSlug: slug }).Model,
+          undefined,
+          new lane.mongoose.Types.ObjectId(id),
+        ),
     }
     return target
   })
@@ -1835,6 +1854,113 @@ const prepareGlobalUpdate = async (lane: DriverLane, args: Any, unserved?: strin
       : []),
   ]
   return { op: lane.BSON.serialize(request), state: () => lane.BSON.serialize({ r: reads }) }
+}
+
+const sessionsTemplates = new WeakMap<object, Promise<string | Template>>()
+
+/** `{ q }`: db-mongodb's cast filter of `{ id: { equals } }` for the sentinel id, once per model. */
+const sessionsTemplate = (lane: DriverLane, slug: string, Model: Any) => {
+  let template = sessionsTemplates.get(Model)
+  if (!template) {
+    const adapter = lane.view
+    const { collectionConfig } = getCollection({ adapter, collectionSlug: slug })
+    template = buildQuery({
+      adapter,
+      collectionSlug: slug,
+      fields: collectionConfig.flattenedFields,
+      where: { id: { equals: sentinelHex } },
+    })
+      .then((query) => toTemplate(lane.BSON.serialize({ q: castFilter(Model, query) })))
+      .catch(() => 'template')
+    sessionsTemplates.set(Model, template)
+  }
+  return template
+}
+
+const storagePlans = new WeakMap<object, WritePlanResult>()
+
+/** The storage plan of `collection` (writePlan.ts `isStorageOnly`). */
+const storagePlanOf = (collection: Any, payload: Any) => {
+  let plan = storagePlans.get(collection)
+  if (!plan || plan.volatile.some(([object, key, expected]) => object[key] !== expected)) {
+    plan = buildWritePlan({ collection, isStorageOnly: true, payload })
+    storagePlans.set(collection, plan)
+  }
+  return plan
+}
+
+/**
+ * A session update of `refresh` / `logout` (crates/payload-fuse-write `auth`, FUSED_WRITES.md
+ * section 15): the cast filter of the user, the storage plan, for `extend` the result's read plan
+ * and the readings of `extendSession` (its `Date.now()`, `removeExpiredSessions`' `new Date()`),
+ * then mongoose's `now` of the `updateOne` (schemas with timestamps; unused, as upstream passes
+ * `timestamps: false`), in upstream's order.
+ */
+const prepareSessions = async (
+  lane: DriverLane,
+  args: Any,
+  change: { id: string; kind: 'extend' | 'remove' | 'removeAll'; sid?: string },
+) => {
+  const collection = args.collection
+  const slug = collection.config.slug
+  const resolved = entity(lane, slug)
+  if (typeof resolved === 'string') {
+    return `mongo:${resolved}`
+  }
+  const { collectionConfig, Model } = resolved
+  const template = await sessionsTemplate(lane, slug, Model)
+  if (typeof template === 'string') {
+    return `mongo:${template}`
+  }
+  const plan = storagePlanOf(collection, lane.view.payload)
+  if (plan.json === undefined) {
+    return `plan:${plan.reason}`
+  }
+  const planID = writePlanID(plan, plan.json)
+  if (planID === undefined) {
+    return 'prepare:addon'
+  }
+  const timestamps = Model.schema.options.timestamps
+  if (typeof timestamps === 'object' && timestamps !== null && 'currentTime' in timestamps) {
+    return 'mongo:currentTime'
+  }
+  const request: Record<string, unknown> = {
+    c: Model.collection.collectionName,
+    k: change.kind,
+    op: 'authSessions',
+    t: withID(template, change.id),
+    wp: planID,
+  }
+  if (change.sid !== undefined) {
+    request.sid = change.sid
+  }
+  if (change.kind === 'extend') {
+    let resultPlan: number
+    try {
+      resultPlan = planFor(
+        lane,
+        'collection',
+        collectionConfig,
+        lane.view.payload.config,
+        () => collectionConfig.fields,
+      )
+    } catch {
+      return 'mongo:plan'
+    }
+    request.rp = resultPlan
+    request.aak = Boolean(lane.view.allowAdditionalKeys)
+    request.e = collectionConfig.auth.tokenExpiration
+    request.n = Date.now()
+    request.x = Date.now()
+  }
+  if (timestamps) {
+    Date.now()
+  }
+  const id = new lane.mongoose.Types.ObjectId(change.id)
+  return {
+    op: lane.BSON.serialize(request),
+    state: () => documentState(lane, Model, undefined, id),
+  }
 }
 
 const globalWritePlans = new WeakMap<object, WritePlanResult>()

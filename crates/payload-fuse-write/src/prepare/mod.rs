@@ -3,6 +3,7 @@
 //! hooks), the operation's own steps, db-mongodb's write transform and mongoose's casting, from a
 //! [`WritePlan`]. No Node-API, no JS, no I/O.
 
+mod auth;
 mod before_change;
 mod before_validate;
 mod exec;
@@ -26,6 +27,7 @@ use payload_core_validate::Translate;
 use payload_engine::js::JsVal;
 use payload_mongo_driver::mongodb::bson::{Document, oid::ObjectId};
 
+pub use auth::{SessionChange, prepare_session_update};
 pub use ops::{prepare_create, prepare_global_update, prepare_update};
 pub use plan::{WritePlan, register_write_plan, write_plan};
 pub use text::{DriverPrepared, prepare_create_request, prepare_global_update_request, prepare_json, prepare_update_request};

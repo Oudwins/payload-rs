@@ -54,6 +54,8 @@ export type FusedWriteTarget = {
   committed: (text: string, slug: string) => { afterChange?: [Any, Any][]; docs: Any[] }
   /** The `req.context` writes an `updateByID` result carries (`run`'s third text). */
   contextWrites: (text: string) => [string, unknown][]
+  /** Commits or aborts the Rust-owned transaction `txn`: the commit's error JSON, or empty. */
+  endTransaction: (txn: number, shouldCommit: boolean) => Promise<string>
   /** The bson `ObjectId` class the adapter generates ids with (shadow replay). */
   objectIdClass: unknown
   /**
@@ -91,6 +93,17 @@ export type FusedWriteTarget = {
    * for `prepareByID`.
    */
   prepareGlobalUpdate: (args: Any, unserved?: string[]) => Promise<PreparedByID | string>
+  /**
+   * Prepares the session update of a `refresh` (`extend`) or `logout` (`remove`, `removeAll`) of
+   * the user `id` of `args.collection` (FUSED_WRITES.md section 15): the cast filter, the storage
+   * plan, the clock readings upstream takes (`extendSession`'s `Date.now()`, its
+   * `removeExpiredSessions`' `new Date()`, mongoose's `now` of the `updateOne`). A string is a
+   * bail (nothing ran).
+   */
+  prepareSessions: (
+    args: Any,
+    change: { id: string; kind: 'extend' | 'remove' | 'removeAll'; sid?: string },
+  ) => Promise<PreparedByID | string>
   /** The touched collections' state outside any transaction (shadow, after the exact lane). */
   readState: (state: Uint8Array) => Promise<string>
   /** payload's `bson-objectid` class (array / block row ids; shadow replay). */
@@ -134,6 +147,17 @@ export type FusedWriteTarget = {
     read: { functions?: number[]; payload: unknown; request: string }
     state?: Uint8Array
   }) => Promise<WriteResult>
+  /**
+   * Runs a prepared session update in a new Rust-owned transaction (`txn`): `[text, state | '']`,
+   * `text` the user document (`extend`, the transaction left open for `endTransaction`) or `true`
+   * (committed), `!<reason>` a bail (aborted), `!!<error JSON>` a failed commit.
+   */
+  runSessions: (input: { op: Uint8Array; state?: Uint8Array }) => {
+    result: Promise<string[]>
+    txn: number
+  }
+  /** The state reads of a session update's user document (`readState`'s input). */
+  sessionsState: (slug: string, id: string) => Uint8Array
 }
 
 export type FusedWriteTargetLookup = (adapter: object) => FusedWriteTarget | string

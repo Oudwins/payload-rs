@@ -17,7 +17,7 @@ import path from 'node:path'
 
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
 import { fuseFindGlobal } from '../fuse/index.js'
-import { fuseGlobalUpdate } from '../fuse-write/index.js'
+import { fuseGlobalUpdate, fuseLogout, fuseRefresh } from '../fuse-write/index.js'
 import { getCoreOps } from '../ops/index.js'
 import { getCoreOpsWrite } from '../ops-write/index.js'
 import { createOpsGlobalHost } from './host.js'
@@ -184,9 +184,9 @@ export const globalValidateOperation = operation('globalValidate')
 
 // auth/operations
 export const loginOperation = operation('login')
-export const logoutOperation = operation('logout')
+export const logoutOperation = fusedOperation('logout', fuseLogout)
 export const meOperation = operation('me')
-export const refreshOperation = operation('refresh')
+export const refreshOperation = fusedOperation('refresh', fuseRefresh)
 export const forgotPasswordOperation = operation('forgotPassword')
 export const resetPasswordOperation = operation('resetPassword')
 export const registerFirstUserOperation = operation('registerFirstUser')

@@ -116,6 +116,8 @@ type Builder = {
   isGlobal: boolean
   /** Planning the fields of array / block rows (their functions run per row). */
   isInRows: boolean
+  /** A storage plan (`isStorageOnly`): no hooks, access, defaults or validators. */
+  isStorageOnly: boolean
   payload: Any
   readsReq: boolean
   relations: Set<string>
@@ -141,11 +143,18 @@ const watch = (builder: Builder, object: Any, key: PropertyKey) => {
 export const buildWritePlan = ({
   collection,
   global,
+  isStorageOnly = false,
   payload,
 }: {
   collection?: Any
   /** a global's sanitized config instead of `collection` (FUSED_WRITES.md section 14) */
   global?: Any
+  /**
+   * Only what db-mongodb's read and write transforms and mongoose's casting need: the plan of a
+   * database-level write of a whole document (the auth session updates, FUSED_WRITES.md section
+   * 15), which runs none of the collection's hooks, access, defaults or validators.
+   */
+  isStorageOnly?: boolean
   payload: Any
 }) => {
   const builder: Builder = {
@@ -153,6 +162,7 @@ export const buildWritePlan = ({
     fieldAccess: [],
     isGlobal: Boolean(global),
     isInRows: false,
+    isStorageOnly,
     payload,
     readsReq: false,
     relations: new Set(),
@@ -165,11 +175,11 @@ export const buildWritePlan = ({
     // `localization.filterAvailableLocales` (a user function) runs on the eligible write paths only
     // in the all-locales publish validation (`resolveValidationLocales`), where the prepare bails
     const localization = payload.config.localization
-    if (config.auth) {
+    if (config.auth && !isStorageOnly) {
       ineligible('auth')
     }
     // upload collections: only updates without a file reach the lane (plan.ts, index.ts)
-    if (config.upload && watch(builder, config.upload, 'fileOperations')) {
+    if (!isStorageOnly && config.upload && watch(builder, config.upload, 'fileOperations')) {
       ineligible('upload:fileOperations')
     }
     const drafts =
@@ -178,7 +188,7 @@ export const buildWritePlan = ({
     if (collection?.customIDType) {
       ineligible('customID')
     }
-    const hooks = watch(builder, config, 'hooks')
+    const hooks = isStorageOnly ? undefined : watch(builder, config, 'hooks')
     for (const name of collectionHookNames) {
       const list = hooks ? watch(builder, hooks, name) : undefined
       if (list !== undefined && list !== null && (!Array.isArray(list) || list.length > 0)) {
@@ -186,7 +196,7 @@ export const buildWritePlan = ({
       }
     }
     const rootHooks = payload.config.hooks
-    if (rootHooks?.afterError?.length) {
+    if (!isStorageOnly && rootHooks?.afterError?.length) {
       ineligible('hooks:root.afterError')
     }
     const fields = fieldsPlan(builder, config.fields)
@@ -200,7 +210,7 @@ export const buildWritePlan = ({
     }
     const max = getVersionsMax(config)
     let versions: unknown = null
-    if (config.versions) {
+    if (config.versions && !isStorageOnly) {
       const VersionModel = adapter.versions?.[config.slug]
       if (!VersionModel?.schema) {
         ineligible('versionModel')
@@ -403,6 +413,9 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
   if (field.virtual) {
     return ineligible('field:virtual')
   }
+  if (builder.isStorageOnly) {
+    return storageFieldPlan(builder, field, type, out, named)
+  }
   const admin = watch(builder, field, 'admin')
   const condition = admin ? watch(builder, admin, 'condition') : undefined
   if (condition) {
@@ -529,6 +542,31 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
     // validateUniqueConstraints (on-demand validation) reads the database for these
     out.u = 1
   }
+  return withSubFields(builder, field, type, out, named)
+}
+
+/** A field of a storage plan: its type, name, localization and sub fields. */
+const storageFieldPlan = (
+  builder: Builder,
+  field: Any,
+  type: string,
+  out: Record<string, unknown>,
+  named: boolean,
+) => {
+  if (type === 'richText') {
+    // the editor plan is a validation plan
+    return ineligible('storage:richText')
+  }
+  return withSubFields(builder, field, type, out, named)
+}
+
+const withSubFields = (
+  builder: Builder,
+  field: Any,
+  type: string,
+  out: Record<string, unknown>,
+  named: boolean,
+) => {
   switch (type) {
     case 'array':
     case 'collapsible':
