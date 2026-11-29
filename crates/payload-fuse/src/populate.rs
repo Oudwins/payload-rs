@@ -247,6 +247,12 @@ fn nested_find(run: &mut PopRun<'_>, session: &mut dyn ReadSession, args: &ReadA
       crate::add_collection(doc, &related.plan.slug)?;
     }
   }
+  // the nested find's collection `beforeRead` hook
+  if let Some(parts) = &related.plan.legacy_file {
+    for doc in docs.iter_mut() {
+      crate::after_read::legacy_file_data(doc, parts)?;
+    }
+  }
   let loads = after_read_docs(&nested_args, &mut docs, related.select.as_ref(), related.select_mode, Some(&mut *run))?;
   resolve_level(run, session, &nested_args, &mut docs, loads)?;
   for doc in docs {

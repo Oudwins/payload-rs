@@ -345,10 +345,18 @@ impl<'a> Walk<'a, '_, '_, '_> {
   /// An upload collection's own `afterRead` hook of `field` on the current sibling document,
   /// called with `data` and `originalDoc` the document (`root`).
   fn upload_hook(&self, hook: &UploadHook, name: &str, root: &JsVal) -> FuseResult<JsVal> {
-    let UploadHook::Url { original, before, after } = hook else {
-      return Ok(JsVal::Null);
+    let (holder, before, after, value) = match hook {
+      UploadHook::Null => return Ok(JsVal::Null),
+      UploadHook::Url { holder, before, after } => {
+        let value = resolve_ref(root, &self.path).and_then(|doc| get(Some(doc), name)).cloned().unwrap_or(JsVal::Undefined);
+        (holder, before, after, value)
+      }
+      UploadHook::Thumbnail { holder, before, after } => {
+        // `originalDoc.variants?.[adminThumbnail]?.url`
+        let value = get(optional_path(root, holder)?, "url").cloned().unwrap_or(JsVal::Undefined);
+        (holder, before, after, value)
+      }
     };
-    let value = resolve_ref(root, &self.path).and_then(|doc| get(Some(doc), name)).cloned().unwrap_or(JsVal::Undefined);
     if value.truthy() {
       let Some(url) = value.as_str() else {
         // `urlOrPath.startsWith` of a non-string throws
@@ -360,8 +368,7 @@ impl<'a> Walk<'a, '_, '_, '_> {
         return Ok(value);
       }
     }
-    let holder = if *original { get(Some(root), "original") } else { Some(root) };
-    let filename = get(holder, "filename").cloned().unwrap_or(JsVal::Undefined);
+    let filename = get(optional_path(root, holder)?, "filename").cloned().unwrap_or(JsVal::Undefined);
     if !filename.truthy() {
       return Ok(JsVal::Null);
     }
@@ -1184,6 +1191,71 @@ fn lexical_nodes(children: Option<&JsVal>, active: &std::collections::HashSet<St
     }
   }
   Ok(())
+}
+
+/// `root?.[k1]?.[k2]...` of an upload hook's holder keys: `None` for `undefined`. A primitive or
+/// array on the way bails (its own properties, e.g. `length`, are not modelled).
+fn optional_path<'v>(root: &'v JsVal, keys: &[String]) -> FuseResult<Option<&'v JsVal>> {
+  let mut value = root;
+  for key in keys {
+    value = match value {
+      JsVal::Obj(o) => match o.get(key.as_str()) {
+        Some(next) => next,
+        None => return Ok(None),
+      },
+      JsVal::Undefined | JsVal::Null => return Ok(None),
+      _ => return Err(Bail::new("uploadURL:holder")),
+    };
+  }
+  Ok(Some(value))
+}
+
+/// An upload collection's own `beforeRead` hook without file operations
+/// (`withLegacyCloudUploadFileData`, i.e. `withLegacyUploadFileData`, uploads/fileVersioning/
+/// storedFiles.ts) on a document the find operations read: a local file stored before originals
+/// were kept gets its `original` (`{ ...doc, original }`). `url_parts`: the relative URL of a
+/// stored file around its encoded filename (`generateFilePathOrURL({ relative: true })`); the
+/// plan has none when `disableLocalStorage` or `adapter` leave every document as it is.
+pub(crate) fn legacy_file_data(doc: &mut JsVal, (before, after): &(String, String)) -> FuseResult<()> {
+  let props = obj_mut(doc).ok_or_else(|| Bail::new("doc:not-object"))?;
+  if let Some(original @ JsVal::Obj(values)) = props.get("original") {
+    if original.typed().is_some() || original.bson().is_some() || is_raw_leaf(original) {
+      return Err(Bail::new("beforeRead:original"));
+    }
+    if values.values().any(|value| !matches!(value, JsVal::Undefined | JsVal::Null)) {
+      return Ok(());
+    }
+  }
+  let (Some(JsVal::Str(filename)), Some(JsVal::Str(url)), Some(filesize @ JsVal::Num(_)), Some(mime_type @ JsVal::Str(_))) =
+    (props.get("filename"), props.get("url"), props.get("filesize"), props.get("mimeType"))
+  else {
+    return Ok(());
+  };
+  // `generateFilePathOrURL` of an empty filename is `null`
+  if filename.is_empty() || **url != *format!("{before}{}{after}", encode_uri_component(filename)) || !is_storage_key(filename) {
+    return Ok(());
+  }
+  let mut original = Obj::new();
+  original.insert("filename".to_string(), JsVal::Str(filename.clone()));
+  original.insert("filesize".to_string(), filesize.clone());
+  original.insert("mimeType".to_string(), mime_type.clone());
+  original.insert("url".to_string(), JsVal::Str(url.clone()));
+  for key in ["width", "height"] {
+    if let Some(value @ JsVal::Num(_)) = props.get(key) {
+      original.insert(key.to_string(), value.clone());
+    }
+  }
+  props.insert("original".to_string(), JsVal::obj(original));
+  Ok(())
+}
+
+/// `normalizeStorageKey` does not throw (uploads/fileVersioning/naming.ts).
+fn is_storage_key(key: &str) -> bool {
+  !key.is_empty()
+    && !key.starts_with('/')
+    && !key.contains('\\')
+    && !key.contains('\0')
+    && key.split('/').all(|segment| !segment.is_empty() && segment != "." && segment != "..")
 }
 
 /// JS `encodeURIComponent` of a well-formed string: UTF-8 percent-encoding of everything but

@@ -87,12 +87,25 @@ type UploadOwnFunction =
       path: 'original.url' | 'url'
     }
   | {
+      /**
+       * An upload collection's image size `url` field (`variants.<variant>.url`) `afterRead`
+       * hook: `generateFilePathOrURL` of the size's filename with `relative: false`.
+       */
+      kind: 'uploadVariantURLAfterRead'
+      variant: string
+    }
+  | {
       /** An upload collection's `filename` field `validate` (`validateUploadFilename`). */
       kind: 'uploadFilenameValidate'
     }
   | {
       /** An upload collection's `thumbnailURL` field `afterRead` hook. */
       kind: 'uploadThumbnailURLAfterRead'
+    }
+  | {
+      /** The same field's `beforeChange` hook (`relative: true`). */
+      kind: 'uploadVariantURLBeforeChange'
+      variant: string
     }
 
 /**

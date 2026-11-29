@@ -281,11 +281,6 @@ const prepare = (
     }
     return undefined
   }
-  if (plan.beforeRead && !isOperationResult && op !== 'count') {
-    // find / findByID run the collection's `beforeRead` hooks
-    count(stats.ineligible, 'hooks:beforeRead')
-    return undefined
-  }
   const overrideAccess = Boolean(args.overrideAccess)
   let accessResult: unknown
   if (isOperationResult) {
@@ -384,6 +379,7 @@ const isSelectTree = (select: unknown, depth = 16): boolean => {
  * `req` as they see it (`requestSnapshotText`).
  */
 const readRequest = ({
+  beforeRead,
   currentDepth,
   depth,
   fallbackLocale,
@@ -397,6 +393,11 @@ const readRequest = ({
   select,
   showHiddenFields,
 }: {
+  /**
+   * A find / findByID operation: it runs the collection's `beforeRead` hooks (the plan's upload
+   * legacy file data, crates/payload-fuse `legacy_file_data`), a write's result read does not.
+   */
+  beforeRead?: boolean
   currentDepth: number
   depth: number
   /** `afterRead`'s `fallbackLocale` when it is not the request's (a global update's: `null`) */
@@ -416,6 +417,7 @@ const readRequest = ({
     fieldAccessIDs.size > 0 ? requestText(req, laneRequestSpec(fieldAccessIDs.keys())) : undefined
   const rest = JSON.stringify({
     auth: plan.auth,
+    beforeRead: beforeRead || undefined,
     currentDepth,
     depth,
     fallbackLocale: fallbackLocale === undefined ? req.fallbackLocale : fallbackLocale,
@@ -628,6 +630,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     return guard(fieldAccess)
   }
   const request = `{"op":"find","plan":${planID},"db":${db.db},${readRequest({
+    beforeRead: true,
     currentDepth,
     depth,
     fieldAccess,
@@ -871,6 +874,7 @@ const buildFindByIDRequest = (
     return guard(fieldAccess)
   }
   const request = `{"op":"findByID","plan":${planID},"db":${db.db},${readRequest({
+    beforeRead: !isOperationResult,
     currentDepth,
     depth,
     fieldAccess,

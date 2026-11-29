@@ -20,7 +20,12 @@ export type FuseStats = {
   populated: Record<string, number>
 }
 
-export const stats: FuseStats = {
+/**
+ * One table per process, on `globalThis` (every copy of this module, source or dist entry, counts
+ * into it; the lane suites of test/__rs read it there).
+ */
+const statsKey = Symbol.for('@payloadcms/engine-rs/fuse-stats')
+const created: FuseStats = {
   bails: {},
   diffs: 0,
   guards: {},
@@ -28,6 +33,8 @@ export const stats: FuseStats = {
   ineligible: {},
   populated: {},
 }
+export const stats: FuseStats = Reflect.get(globalThis, statsKey) ?? created
+Reflect.set(globalThis, statsKey, stats)
 
 const statsDir = process.env.PAYLOAD_RS_FUSE_STATS_DIR
 let lastWrite = 0

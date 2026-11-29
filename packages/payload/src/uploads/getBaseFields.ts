@@ -291,30 +291,36 @@ export const getBaseUploadFields = ({ collection, config }: Options): Field[] =>
               },
               hooks: {
                 afterRead: [
-                  ({ collection, data, originalDoc, req, value }) =>
-                    generateFilePathOrURL({
-                      collectionSlug: collection?.slug as string,
-                      config,
-                      filename:
-                        data?.variants?.[size.name]?.filename ||
-                        originalDoc?.variants?.[size.name]?.filename,
-                      relative: false,
-                      serverURL: req.payload.config.serverURL,
-                      urlOrPath: value,
-                    }),
+                  registerPayloadOwnFunction(
+                    ({ collection, data, originalDoc, req, value }) =>
+                      generateFilePathOrURL({
+                        collectionSlug: collection?.slug as string,
+                        config,
+                        filename:
+                          data?.variants?.[size.name]?.filename ||
+                          originalDoc?.variants?.[size.name]?.filename,
+                        relative: false,
+                        serverURL: req.payload.config.serverURL,
+                        urlOrPath: value,
+                      }),
+                    { kind: 'uploadVariantURLAfterRead', variant: size.name },
+                  ),
                 ],
                 beforeChange: [
-                  ({ collection, data, originalDoc, req, value }) =>
-                    generateFilePathOrURL({
-                      collectionSlug: collection?.slug as string,
-                      config,
-                      filename:
-                        data?.variants?.[size.name]?.filename ||
-                        originalDoc?.variants?.[size.name]?.filename,
-                      relative: true,
-                      serverURL: req.payload.config.serverURL,
-                      urlOrPath: value,
-                    }),
+                  registerPayloadOwnFunction(
+                    ({ collection, data, originalDoc, req, value }) =>
+                      generateFilePathOrURL({
+                        collectionSlug: collection?.slug as string,
+                        config,
+                        filename:
+                          data?.variants?.[size.name]?.filename ||
+                          originalDoc?.variants?.[size.name]?.filename,
+                        relative: true,
+                        serverURL: req.payload.config.serverURL,
+                        urlOrPath: value,
+                      }),
+                    { kind: 'uploadVariantURLBeforeChange', variant: size.name },
+                  ),
                 ],
               },
             },

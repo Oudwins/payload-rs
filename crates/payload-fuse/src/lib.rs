@@ -85,6 +85,9 @@ struct Request {
   /// A global update's result read: the `fallbackLocale` of its `originalDoc`
   /// (`originalFallbackLocale`, the request's; [`after_read_global_original`])
   original_fallback: Fallback,
+  /// find / findByID run the collection's `beforeRead` hook (`beforeRead`; a write operation's
+  /// result read does not): the plan's [`CollectionPlan::legacy_file`]
+  before_read: bool,
 }
 
 /// A `fallbackLocale` of the request (`req.fallbackLocale` as the operation passes it).
@@ -173,6 +176,7 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     missing_empty: matches!(request.get("missing").as_str(), Some("empty")),
     original_fallback: fallback_of(request.get("originalFallbackLocale"))?,
     drop_global_type: flag("dropGlobalType"),
+    before_read: flag("beforeRead"),
   })
 }
 
@@ -319,7 +323,8 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
     return execute_raw(request, session);
   }
   let select = request.select.as_ref();
-  if matches!(request.op, Op::Find | Op::FindByID) {
+  let legacy_file = request.plan.legacy_file.as_ref().filter(|_| request.before_read);
+  if matches!(request.op, Op::Find | Op::FindByID) && legacy_file.is_none() {
     let direct = DirectRead {
       read: &args,
       select,
@@ -345,6 +350,11 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
           add_collection(doc, &request.plan.slug)?;
         }
       }
+      if let Some(parts) = legacy_file {
+        for doc in docs.iter_mut() {
+          after_read::legacy_file_data(doc, parts)?;
+        }
+      }
       let loads = after_read_docs(&args, docs, select, request.select_mode, run.as_mut())?;
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, docs, loads)?;
@@ -358,6 +368,9 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       }
       if request.auth {
         add_collection(&mut doc, &request.plan.slug)?;
+      }
+      if let Some(parts) = legacy_file {
+        after_read::legacy_file_data(&mut doc, parts)?;
       }
       let mut run = request.population.as_ref().map(|pop| PopRun::new(pop, &request.checked));
       let loads = after_read_docs(&args, std::slice::from_mut(&mut doc), select, request.select_mode, run.as_mut())?;

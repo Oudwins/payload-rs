@@ -18,11 +18,15 @@
 //!   "m": 1,               // hasMany
 //!   "md": 2,              // maxDepth
 //!   "lx": [..],           // rich text: lexical node types with afterRead work (bail when present)
-//!   "uh": "url" | "original.url" | "null", // an upload collection's own afterRead URL hook
-//!   "uu": ["<before>", "<after>"] }       // its URL around the encoded filename
+//!   "uh": "url" | "thumbnail" | "null", // an upload collection's own afterRead URL hook
+//!   "uk": ["variants", "<size>"],      // the object holding the file's `filename` (and the
+//!                                      // thumbnail's `url`) from the document root
+//!   "uu": ["<before>", "<after>"] }    // its URL around the encoded filename
 //! ```
 //!
-//! Collection JSON adds `"su"`: `req.payload.config.serverURL` when a field has a URL hook.
+//! Collection JSON adds `"su"`: `req.payload.config.serverURL` when a field has a URL hook, and
+//! `"lf": ["<before>", "<after>"]` for an upload collection's own `beforeRead` hook (the stored
+//! file's relative URL around the encoded filename, `withLegacyUploadFileData`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -92,10 +96,13 @@ pub struct Field {
 /// The upload collections' own field `afterRead` hooks (uploads/getBaseFields.ts).
 #[derive(Debug)]
 pub enum UploadHook {
-  /// `url` / `original.url`: `generateFilePathOrURL({ filename: data?.filename ||
-  /// originalDoc?.filename, relative: false, ... })` (`original`: of `original.filename`), its
-  /// URL of a filename the text around `encodeURIComponent(filename)`.
-  Url { original: bool, before: String, after: String },
+  /// `url` / `original.url` / `variants.<size>.url`: `generateFilePathOrURL({ filename:
+  /// data?.<holder>?.filename || originalDoc?.<holder>?.filename, relative: false, urlOrPath:
+  /// value, ... })`, its URL of a filename the text around `encodeURIComponent(filename)`.
+  Url { holder: Vec<String>, before: String, after: String },
+  /// `thumbnailURL` with a string `adminThumbnail`: as `Url` of `originalDoc.variants?.[size]`,
+  /// whose `url` is the `urlOrPath`.
+  Thumbnail { holder: Vec<String>, before: String, after: String },
   /// `thumbnailURL` without `adminThumbnail`: `null`.
   Null,
 }
@@ -112,6 +119,10 @@ pub struct CollectionPlan {
   pub trash_collections: HashSet<String>,
   /// `req.payload.config.serverURL` as the upload URL hooks read it (`""` / absent: none).
   pub server_url: Option<String>,
+  /// An upload collection's own `beforeRead` hook (`withLegacyCloudUploadFileData` without file
+  /// operations): the stored file's relative URL around the encoded filename. The find
+  /// operations run it, a write operation's result read does not.
+  pub legacy_file: Option<(String, String)>,
 }
 
 fn flag(json: &Json, key: &str) -> bool {
@@ -165,12 +176,16 @@ fn decode_field(json: &Json) -> Result<Field, String> {
   let upload_hook = match json.get("uh").and_then(Json::as_str) {
     None => None,
     Some("null") => Some(UploadHook::Null),
-    Some(path @ ("url" | "original.url")) => {
-      let parts = json.get("uu").and_then(Json::as_array).ok_or("upload hook without uu")?;
-      let [Json::String(before), Json::String(after)] = parts.as_slice() else {
-        return Err("upload hook uu".into());
-      };
-      Some(UploadHook::Url { original: path == "original.url", before: before.clone(), after: after.clone() })
+    Some(kind @ ("url" | "thumbnail")) => {
+      let (before, after) = around(json.get("uu")).ok_or("upload hook uu")?;
+      let holder = json
+        .get("uk")
+        .and_then(Json::as_array)
+        .ok_or("upload hook uk")?
+        .iter()
+        .map(|key| key.as_str().map(str::to_string).ok_or("upload hook uk"))
+        .collect::<Result<Vec<_>, _>>()?;
+      Some(if kind == "url" { UploadHook::Url { holder, before, after } } else { UploadHook::Thumbnail { holder, before, after } })
     }
     Some(_) => return Err("upload hook".into()),
   };
@@ -211,7 +226,19 @@ pub fn decode_plan(json: &Json) -> Result<CollectionPlan, String> {
     collections: strings("collections"),
     trash_collections: strings("trashCollections"),
     server_url: json.get("su").and_then(Json::as_str).filter(|url| !url.is_empty()).map(str::to_string),
+    legacy_file: match json.get("lf") {
+      None => None,
+      parts => Some(around(parts).ok_or("legacy file lf")?),
+    },
   })
+}
+
+/// `["<before>", "<after>"]`: the text around an encoded filename.
+fn around(json: Option<&Json>) -> Option<(String, String)> {
+  match json?.as_array()?.as_slice() {
+    [Json::String(before), Json::String(after)] => Some((before.clone(), after.clone())),
+    _ => None,
+  }
 }
 
 fn registry() -> &'static Mutex<Vec<Arc<CollectionPlan>>> {
