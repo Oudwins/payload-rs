@@ -56,6 +56,8 @@ const modelledTypes = new Set([
   'array',
   'blocks',
   'checkbox',
+  // a String path with the `code` validator, otherwise like text
+  'code',
   'collapsible',
   'date',
   'email',
@@ -72,6 +74,9 @@ const modelledTypes = new Set([
   'tabs',
   'text',
   'textarea',
+  // presentational (`fieldAffectsData` is false): the traversals pass it by, beforeChange
+  // evaluates its `admin.condition`
+  'ui',
   'upload',
 ])
 
@@ -336,7 +341,7 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
   if (label !== undefined) {
     out.label = label
   }
-  if (named && type !== 'row' && type !== 'collapsible' && type !== 'tabs') {
+  if (named && type !== 'row' && type !== 'collapsible' && type !== 'tabs' && type !== 'ui') {
     const hooks = watch(builder, field, 'hooks')
     if (hooks !== undefined && hooks !== null) {
       const own: Record<string, unknown[]> = {}

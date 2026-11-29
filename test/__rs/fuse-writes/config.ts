@@ -275,6 +275,30 @@ export default buildConfigWithDefaults({
         ],
       },
       {
+        // code and ui fields (FUSED_WRITES.md section 12.6): a code field is a String path with
+        // the `code` validator; a ui field holds no data, its compiled condition still runs
+        slug: 'codes',
+        fields: [
+          { name: 'snippet', type: 'code', admin: { language: 'js' } },
+          { name: 'required', type: 'code', required: true },
+          { name: 'withDefault', type: 'code', defaultValue: 'x = 1' },
+          { name: 'banner', type: 'ui' },
+          {
+            name: 'conditional',
+            type: 'ui',
+            admin: { condition: (data: any) => Boolean(data.snippet) },
+          },
+          {
+            name: 'rows',
+            type: 'array',
+            fields: [
+              { name: 'line', type: 'code' },
+              { name: 'hint', type: 'ui' },
+            ],
+          },
+        ],
+      },
+      {
         // json fields with a `jsonSchema` (FUSED_WRITES.md section 12.6): test/fields' schema and
         // the keywords the prepare's conversion models
         slug: 'schemaJsons',

@@ -15,6 +15,8 @@ pub enum Kind {
   Array,
   Blocks,
   Checkbox,
+  /// A `code` field: a String path with the `code` validator, otherwise like text.
+  Code,
   Collapsible,
   Date,
   Email,
@@ -31,6 +33,8 @@ pub enum Kind {
   Tabs,
   Text,
   Textarea,
+  /// A `ui` field: presentational (`fieldAffectsData` is false).
+  Ui,
 }
 
 impl Kind {
@@ -39,6 +43,7 @@ impl Kind {
       "array" => Kind::Array,
       "blocks" => Kind::Blocks,
       "checkbox" => Kind::Checkbox,
+      "code" => Kind::Code,
       "collapsible" => Kind::Collapsible,
       "date" => Kind::Date,
       "email" => Kind::Email,
@@ -54,6 +59,7 @@ impl Kind {
       "tabs" => Kind::Tabs,
       "text" => Kind::Text,
       "textarea" => Kind::Textarea,
+      "ui" => Kind::Ui,
       _ => return None,
     })
   }
@@ -64,6 +70,7 @@ impl Kind {
       Kind::Array => "array",
       Kind::Blocks => "blocks",
       Kind::Checkbox => "checkbox",
+      Kind::Code => "code",
       Kind::Collapsible => "collapsible",
       Kind::Date => "date",
       Kind::Email => "email",
@@ -79,6 +86,7 @@ impl Kind {
       Kind::Tabs => "tabs",
       Kind::Text => "text",
       Kind::Textarea => "textarea",
+      Kind::Ui => "ui",
     }
   }
 }
@@ -300,7 +308,7 @@ impl WritePlan {
 impl Field {
   /// payload's `fieldAffectsData`.
   pub fn affects_data(&self) -> bool {
-    self.name.is_some() && !matches!(self.kind, Kind::Row | Kind::Collapsible | Kind::Tabs)
+    self.name.is_some() && !matches!(self.kind, Kind::Row | Kind::Collapsible | Kind::Tabs | Kind::Ui)
   }
 }
 

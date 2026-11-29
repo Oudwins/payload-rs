@@ -732,6 +732,25 @@ const jsonUpdates = (): Case[] =>
     { name: 'untouched', data: { rows: [] }, seed: { data: { required: { deep: [1] } } } },
   ].map((c) => ({ ...c, collection: 'jsons' }))
 
+const codeCases = (): Case[] =>
+  [
+    { name: 'full', data: { required: 'a()', rows: [{ line: 'b' }, {}], snippet: 'let x' } },
+    { name: 'missing required', data: { snippet: 'y' } },
+    { name: 'empty required', data: { required: '' } },
+    { name: 'ui keys in data', data: { banner: 'b', conditional: 1, required: 'r' } },
+    { name: 'null code', data: { required: 'r', snippet: null } },
+    { name: 'number code', data: { required: 5 } },
+    { name: 'condition false', data: { required: 'r', snippet: '' } },
+  ].map((c) => ({ ...c, collection: 'codes' }))
+
+const codeUpdates = (): Case[] =>
+  [
+    { name: 'replace', data: { snippet: 'z' }, seed: { data: { required: 'r', snippet: 'a' } } },
+    { name: 'clear required', data: { required: '' }, seed: { data: { required: 'r' } } },
+    { name: 'untouched', data: { rows: [] }, seed: { data: { required: 'r', withDefault: 'q' } } },
+    { name: 'ui key', data: { banner: 'x' }, seed: { data: { required: 'r' } } },
+  ].map((c) => ({ ...c, collection: 'codes' }))
+
 const schemaJsonCases = (): Case[] =>
   [
     { name: 'valid enum', data: { json: { foo: 'bar' }, typed: { name: 'ab' } } },
@@ -1220,6 +1239,18 @@ test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
     const f = await fixtures(payload)
     await runAll(payload, 'json update', jsonUpdates(), f)
     finish('json update')
+  })
+
+  test('code and ui field creates', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'code create', codeCases(), f)
+    finish('code create')
+  })
+
+  test('code and ui field updates', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'code update', codeUpdates(), f)
+    finish('code update')
   })
 
   test('json schema creates', async ({ payload }) => {

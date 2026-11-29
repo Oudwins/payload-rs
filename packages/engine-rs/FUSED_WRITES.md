@@ -545,6 +545,8 @@ Ported and in the corpus, per field kind (no drafts):
 | createdAt / updatedAt                      | -                                      | none                          | Date cast, stamps from the readings                                |
 | richText (lexical, features without hooks) | `req.context.internal.richText[path]`  | `hasText`, `validateNodes`    | Mixed                                                              |
 | localized fields and containers            | -                                      | localized array / blocks skip | `mergeLocaleActions`, locale-keyed transforms, locale subdocuments |
+| code (WP-AK)                               | fallback, defaults                     | code                          | String cast                                                        |
+| ui (WP-AK)                                 | - (no data)                            | none; `admin.condition` runs  | none (no schema path)                                              |
 
 Lexical node validations ported (registered in `payloadOwnFunctions` by richtext-lexical):
 heading (enabled tags), list, listItem, relationship (enabled collections), upload (enabled
