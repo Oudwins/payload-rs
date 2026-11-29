@@ -243,6 +243,16 @@ writes.int.spec.ts runs the queue / runner / preferences calls on two instances,
 the lane, and compares results and stored documents (BSON types and key order; generated values
 by kind).
 
+Measured (WP-AQ, perf suite, MongoDB, 1k posts, typical / complex / hooks, 3 rounds, interleaved
+`ts,rs,rs-wpaq-off`, machine heavily loaded by other jobs: wide intervals): category geomeans vs
+TS, before (`rs-wpaq-off`: neither these writes nor the guard's due flags) -> after: jobs 1.02
+[0.80-1.31] -> 1.13 [1.08-1.19], meta 1.22 [1.18-1.26] -> 1.43 [1.38-1.48]. Per scenario
+(typical): jobs queue 1.13x, runByID 1.16x, `POST /payload-preferences/:key` 1.32x, `GET
+/access` 1.26x (the due flags), `GET /payload-preferences/:key` 1.72x (unchanged: a driver lane
+read). The jobs writes are bound by the server: an `insert` / `findAndModify` with the default
+majority write concern waits about 1 ms for the journal on this machine, `jobs.runByID` sends four;
+the JS-thread CPU of a lane write is about 35% below mongoose's (busy polling spends it again).
+
 ## Command parity
 
 Commands are the Node driver's for the replaced calls: `find` (filter, sort, projection, skip,
