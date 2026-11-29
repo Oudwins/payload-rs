@@ -31,6 +31,18 @@ export type DriverBinding = {
   txnBegin: (client: number) => number
   txnCommand: (txn: number, database: null | string, command: Uint8Array) => Promise<Uint8Array>
   txnEnd: (txn: number, shouldCommit: boolean) => Promise<string>
+  /**
+   * A write of the lane's write methods (writes.ts), outside any transaction: the result text, or
+   * `!<error JSON>` (never rejects). Absent on an addon without it.
+   */
+  write?: (
+    client: number,
+    database: null | string,
+    command: Uint8Array,
+    plan: null | number,
+    result: number,
+    allowAdditionalKeys: boolean,
+  ) => Promise<string>
 }
 
 type DriverAddon = {
@@ -49,6 +61,7 @@ type DriverAddon = {
   mongoDriverTxnBegin?: DriverBinding['txnBegin']
   mongoDriverTxnCommand?: DriverBinding['txnCommand']
   mongoDriverTxnEnd?: DriverBinding['txnEnd']
+  mongoDriverWrite?: DriverBinding['write']
 }
 
 let binding: DriverBinding | null | undefined
@@ -84,6 +97,7 @@ export const getDriverBinding = (): DriverBinding | null => {
     txnBegin: addon.mongoDriverTxnBegin!,
     txnCommand: busyPolled(addon.mongoDriverTxnCommand!),
     txnEnd: busyPolled(addon.mongoDriverTxnEnd!),
+    write: addon.mongoDriverWrite ? busyPolled(addon.mongoDriverWrite) : undefined,
   }
   return binding
 }

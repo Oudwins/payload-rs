@@ -21,6 +21,7 @@ import {
 } from './rustTxn.js'
 import { verifyMode, verifyStats } from './verify.js'
 import { awaitVersionsIndexes, isVersionsIndexOn } from './versionsIndex.js'
+import { createWriteMethod, writeMethods } from './writes.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- adapter objects are untyped here */
 type Any = any
@@ -180,6 +181,15 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const fallback = adapter[method]
     if (typeof fallback === 'function') {
       adapter[method] = createLaneMethod({ fallback, lane: getDriverLane, method })
+    }
+  }
+  // the writes Payload itself makes at the database level (jobs, preferences: writes.ts)
+  if (process.env.PAYLOAD_MONGO_DRIVER_WRITES !== 'off') {
+    for (const method of writeMethods) {
+      const fallback = adapter[method]
+      if (typeof fallback === 'function') {
+        adapter[method] = createWriteMethod({ fallback, lane: getDriverLane, method })
+      }
     }
   }
   if (isRustTransactionEnabled) {

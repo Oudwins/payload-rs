@@ -218,6 +218,40 @@ pub fn mongo_driver_command<'env>(
   Ok(promise)
 }
 
+/// A write of the lane's write methods (crates/payload-mongo-driver `write`): `command` (js-bson
+/// bytes, sent as they are) outside any transaction; `result` 0 = counts, 1 = `findAndModify`'s
+/// `value`, 2 = the inserted document, transformed with `plan` (`null`: none, `#<hex>` instead). Resolves with the result
+/// text, or `!<error JSON>` (never rejects).
+#[napi]
+pub fn mongo_driver_write<'env>(
+  env: &'env Env,
+  client: u32,
+  database: Option<String>,
+  command: BufferSlice,
+  plan: Option<u32>,
+  result: u32,
+  allow_additional_keys: bool,
+) -> Result<Object<'env>> {
+  let command = payload_mongo_driver::mongodb::bson::RawDocumentBuf::from_bytes(command.to_vec())
+    .map_err(|e| Error::new(Status::InvalidArg, e.to_string()))?;
+  let result = match result {
+    0 => payload_mongo_driver::WriteResult::Counts,
+    1 => payload_mongo_driver::WriteResult::Value,
+    2 => payload_mongo_driver::WriteResult::Inserted,
+    _ => return Err(Error::new(Status::InvalidArg, "unknown write result")),
+  };
+  let flags = payload_mongo_driver::Flags { allow_additional_keys };
+  let (deferred, promise) = env.create_deferred::<String, Resolver<String>>()?;
+  payload_mongo_driver::runtime().spawn(async move {
+    let text = match payload_mongo_driver::write(client, database, command, plan, flags, result).await {
+      Ok(text) => text,
+      Err(error) => format!("!{error}"),
+    };
+    deferred.resolve(Box::new(move |_| Ok(text)));
+  });
+  Ok(promise)
+}
+
 /// Begins a Rust-owned transaction on `client` (RUST_PERF_PLAN.md D4 prototype, off by default):
 /// returns its id (reads take it as `txn`, writes run through `mongoDriverTxnCommand`).
 #[napi]

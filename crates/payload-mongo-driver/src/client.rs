@@ -747,3 +747,89 @@ pub async fn command_raw(
   let database = state.client.database(database.as_deref().unwrap_or(&state.default_database));
   database.run_raw_command(command).await.map_err(|error| command_error_json(&error))
 }
+
+/// What a lane write ([`write`]) resolves with after a successful command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriteResult {
+  /// `[n, nModified]` of the reply (`insert` / `update` / `delete`).
+  Counts,
+  /// `findAndModify`: its `value` transformed with the plan, or `null`.
+  Value,
+  /// `insert` of one document: the inserted `documents[0]` transformed with the plan.
+  Inserted,
+}
+
+/// A write of the driver lane's write methods (MONGO_DRIVER_CONTRACT.md "Write methods"): the
+/// command as the JS glue serialized it (mongoose's cast statement in the Node driver's command
+/// shape), outside any transaction, then its result per `result`:
+///
+/// - `Err(json)`: nothing the reply reports was written. `{ message, code?, codeName? }`: with a
+///   `code` the server refused the statement (a command error, or the `writeErrors` of a
+///   one-statement write), so the mongoose lane may run it instead and report upstream's error;
+///   without one the outcome is unknown (network).
+/// - `Ok(text)`: `?<relaxed extended JSON of the reply>` when it carries a `writeConcernError` (the
+///   write happened), `#<hex BSON>` of the document when the transform bailed (JS transforms it),
+///   else the result JSON.
+pub async fn write(
+  client_id: u32,
+  database: Option<String>,
+  command: RawDocumentBuf,
+  plan_id: Option<u32>,
+  flags: Flags,
+  result: WriteResult,
+) -> std::result::Result<String, String> {
+  let message = |e: LaneError| serde_json::json!({ "message": e.to_string() }).to_string();
+  let plan = match plan_id {
+    Some(id) => Some(plan(id).map_err(message)?),
+    None => None,
+  };
+  let inserted = match result {
+    WriteResult::Inserted => {
+      let documents = command.get_array("documents").map_err(|e| message(LaneError::Driver(e.to_string())))?;
+      let first = documents.into_iter().next().and_then(|v| v.ok()).and_then(|v| v.as_document().map(|d| d.to_owned()));
+      Some(first.ok_or_else(|| message(LaneError::Bail("insert without documents")))?)
+    }
+    _ => None,
+  };
+  let reply = command_raw(client_id, database, command).await?;
+  if let Ok(errors) = reply.get_array("writeErrors") {
+    let first = errors.first().and_then(|e| e.as_document());
+    let code = first.and_then(|e| e.get_i32("code").ok());
+    let text = first.and_then(|e| e.get_str("errmsg").ok()).unwrap_or("write error");
+    return Err(serde_json::json!({ "message": text, "code": code.unwrap_or(-1) }).to_string());
+  }
+  if reply.contains_key("writeConcernError") {
+    return Ok(format!("?{}", mongodb::bson::Bson::Document(reply).into_relaxed_extjson()));
+  }
+  let raw = match result {
+    WriteResult::Counts => {
+      let count = |key: &str| reply.get(key).and_then(mongodb::bson::Bson::as_f64).or_else(|| reply.get_i32(key).ok().map(f64::from)).or_else(|| reply.get_i64(key).ok().map(|n| n as f64)).unwrap_or(0.0);
+      return Ok(format!("[{},{}]", count("n"), count("nModified")));
+    }
+    WriteResult::Value => match reply.get("value") {
+      Some(mongodb::bson::Bson::Document(doc)) => {
+        RawDocumentBuf::from_document(doc).map_err(|e| message(LaneError::Driver(e.to_string())))?
+      }
+      _ => return Ok("null".to_string()),
+    },
+    WriteResult::Inserted => inserted.expect("inserted document"),
+  };
+  let Some(plan) = plan else {
+    return Ok(format!("#{}", hex(raw.as_bytes())));
+  };
+  let mut out = String::with_capacity(raw.as_bytes().len() + 16);
+  match write_doc(&mut out, &raw, &plan, flags, ReadShape { lean_with_id: false }) {
+    Ok(()) => Ok(out),
+    Err(_) => Ok(format!("#{}", hex(raw.as_bytes()))),
+  }
+}
+
+fn hex(bytes: &[u8]) -> String {
+  const DIGITS: &[u8; 16] = b"0123456789abcdef";
+  let mut out = String::with_capacity(bytes.len() * 2);
+  for byte in bytes {
+    out.push(DIGITS[(byte >> 4) as usize] as char);
+    out.push(DIGITS[(byte & 15) as usize] as char);
+  }
+  out
+}

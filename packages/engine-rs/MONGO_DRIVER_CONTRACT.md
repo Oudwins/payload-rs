@@ -193,6 +193,56 @@ the same `this` and arguments, before any observable step, or re-run there after
 
 Counters per method and reason: the engine stats file's `driverLane` (`served`, `fallback`).
 
+## Write methods
+
+src/mongo-driver/writes.ts (WP-AQ), for the writes Payload itself makes at the database level:
+`create`, `updateJobs` and `deleteMany` of `payload-jobs` (the jobs queue: `jobs.queue`,
+`runJobs`' claims and task updates, `deleteJobOnComplete`), `updateOne` (the `upsert` of the
+preferences endpoint) and `deleteMany` of `payload-preferences`. Every other collection reaches
+the method installed before synchronously, in the same tick. `PAYLOAD_MONGO_DRIVER_WRITES=off`
+installs none of them.
+
+Each is upstream's db-mongodb method statement by statement (its own `buildQuery`,
+`buildSortParam`, `buildProjectionFromSelect`, write `transform` with the operator extraction,
+`getSession`, `handleError`); only the mongoose statement's I/O moves. mongoose builds and casts
+it as its own exec path does: `Model.findOneAndUpdate(...)` with `_applyTranslateAliases`,
+`_castConditions`, `_optionsForExec`, `_castUpdate`, `decorateUpdateWithVersionKey`,
+`setDefaultsOnInsert` (mongoose's helpers), the empty-`$set` removal; `Model.deleteMany(...)` with
+`_castConditions`; `Model.create([data])` as `new Model(data)`, `$validate()`, the object
+`$__handleSave` inserts (`toObject(saveToObjectOptions)` or `$__toObjectShallow()`) and
+`$__version(true, obj)`. The Rust client sends the Node driver's command for it (`findAndModify`
+with `remove: false, new, upsert, sort?, fields?, update`; `delete` with `{ q, limit: 0 }`;
+`insert` with the one document, `ordered: true`) outside any session, with no write concern of its
+own (the server's default, as the Node driver sends none for a collection without one), and
+`mongoDriverWrite` returns the `findAndModify` value or the inserted document transformed by the
+lane's read transform (the result db-mongodb returns after its own read `transform` of the lean
+document / `doc.toObject()`), or the document's BSON (`#hex`) for JS to transform when the plan
+or the transform bails. Statements differ from the Node driver's only in what the Node driver adds
+for retryable writes (`txnNumber`, which also makes the server record a session entry for a write
+that changed nothing).
+
+A call stays on the mongoose lane, decided before upstream's method changes anything: in a
+transaction (`req.transactionID`), with a trace or the lane differential on, when
+`mongooseBlocksLane` says so, for updateJobs without `id` or `limit: 1` and with `id` and
+`returning: false`, for updateOne with `returning: false` or options beyond `upsert`, for creates
+with a custom id, `customID` or `allowIDOnCreate` data ids, and when the model is not pristine for
+writes: its read statics (`isPristineModel`), `create` / `deleteMany` / `findOneAndUpdate` /
+`insertMany` / `updateOne` own or not mongoose's, own collection write methods, schema
+`writeConcern` / `toObject` options, mongoose's global `toObject` / `writeConcern`, a write
+concern on the Node collection (e.g. from the connection string), child schemas with timestamps,
+or `deleteMany` / `findOneAndUpdate` query middleware and `save` / `validate` / `init` document
+middleware other than mongoose's built-in (`symbols.builtInMiddleware`). Inside a served call, a
+statement the lane does not send (a cast error, options beyond the known ones, `runValidators`, an
+empty update, a mongoose validation error) or one the server refused (a command error or the
+`writeErrors` of the one-statement write: nothing was written) runs as mongoose's own statement,
+which produces upstream's result or error. A reply with a `writeConcernError` throws the Node
+driver's `MongoWriteConcernError` (the write happened); an outcome the client cannot know (no
+reply) throws its error. Counters: `driverLane.served` per method, `fallback` per method and
+reason (statements: `findOneAndUpdate`, `create`, `deleteMany`). test/__rs/mongo-driver/
+writes.int.spec.ts runs the queue / runner / preferences calls on two instances, with and without
+the lane, and compares results and stored documents (BSON types and key order; generated values
+by kind).
+
 ## Command parity
 
 Commands are the Node driver's for the replaced calls: `find` (filter, sort, projection, skip,

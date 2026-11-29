@@ -101,7 +101,7 @@ export const laneStats = {
   served: {} as Record<string, number>,
 }
 
-const fallbackTo = (method: string, reason: string) => {
+export const fallbackTo = (method: string, reason: string) => {
   const reasons = (laneStats.fallback[method] ??= {})
   reasons[reason] = (reasons[reason] ?? 0) + 1
 }
