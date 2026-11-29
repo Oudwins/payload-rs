@@ -580,6 +580,74 @@ x64's interval is one slow round).
   - SQLite `--fuse shadow`: 134/135 identical, 0 lane differences (create-payload-app: failed ->
     passed, as before). PostgreSQL 131/135 (= baseline). Packaging and default-path check: OK.
 
+WP-AM (2026-11-29), the `req` snapshot from the compiler's read paths (MongoDB, typical, 1k posts,
+cores 16-31; every perf run inside a `/tmp/rs-heavy.sh` slot, load average 3-16):
+
+- **Landed** (FN_COMPILE_CONTRACT.md section 1, `reqReads`):
+  - The compiler reports per parameter what a function reads of the argument's `req`
+    (`Analysis::req_reads`, as a capture spec `compile::req_capture`): through destructuring,
+    locals bound to its members and static member chains. A whole-value use reads all of it, a
+    truthiness test (`if`, `?:`, `!`, `Boolean(...)`, the left of `&&`) only its presence, and
+    below a captured leaf the members read: `{ user: { id: true } }` for the auth `sessions`
+    field's read access, `{ user: {} }` for `({ req: { user } }) => Boolean(user)`, `{}` for
+    `() => true`.
+  - Lanes snapshot only that part (`argsSnapshotText(..., reqReads)`; `laneRequestSpec`, the union
+    over the functions of a fused `afterRead`'s shared `accessReq`; a `withBaseAccess` wrapper
+    reads `payload.config.baseAccess` plus its access function's part). Below a captured leaf a
+    spec object is a partial snapshot of a plain object's own data properties.
+  - Exactness does not rest on the analysis: the snapshot stays partial, so a read of anything it
+    leaves out bails to the exact lane. The corpus evaluates every case on its reported part and
+    on the whole snapshot and requires the same value or a bail on both.
+- **Profile** (inspector at 100 µs, x64, µs of JS thread per request under the profiler, base ->
+  this tree): `requestSnapshotText` 49 -> 7 (REST POST) and 50 -> 7 (REST PATCH), the result
+  read's `readRequest` 54 -> 15 / 53 -> 14. REST GET builds no `req` snapshot (unchanged). The
+  REST costs left are spread thin (this tree, same profiles): the JWT user lookup's `findByID`
+  52-56 (its native `fuseRunMongo` call about 18, its request building about 25),
+  `createPayloadRequestFromWebRequest` 44-49, undici `Response` 36-41 (the byte lane's inner
+  `Response`, mostly the body stream's extraction) and the bench's `Request` 32, the population
+  request 40 (mostly its `JSON.stringify`), the fused create's guards 132 and prepare 108.
+- **Throughput** (base app and this tree's app back to back, 3 rounds, rs req/s new / base with the
+  95% interval, rs JS-thread ms per request, rs / ts):
+
+| scenario                 | x64 new/base     | JS ms x64     | x64 rs/ts   | x8 new/base      | JS ms x8      |
+| ------------------------ | ---------------- | ------------- | ----------- | ---------------- | ------------- |
+| find limit 10            | 1.01 [0.95-1.06] | 0.116 > 0.116 | 12.3 > 12.4 | 1.04 [0.77-1.40] | 0.139 > 0.132 |
+| findByID                 | 1.03 [0.94-1.12] | 0.047 > 0.046 | 10.8 > 11.1 | 1.03 [0.84-1.26] | 0.054 > 0.053 |
+| REST GET /posts limit 10 | 1.02 [0.94-1.11] | 0.405 > 0.397 | 5.7 > 5.8   | 1.00 [0.86-1.16] | 0.429 > 0.428 |
+| create                   | 0.98 [0.82-1.17] | 0.332 > 0.338 | 13.2 > 12.6 | 1.02 [0.91-1.15] | 0.414 > 0.402 |
+| update scalar field      | 1.03 [0.96-1.10] | 0.337 > 0.328 | 14.8 > 15.4 | 1.03 [0.93-1.13] | 0.531 > 0.527 |
+| REST POST /posts         | 1.09 [1.00-1.19] | 0.796 > 0.732 | 7.0 > 7.7   | 1.04 [1.02-1.06] | 1.039 > 1.000 |
+| REST PATCH /posts/:id    | 1.10 [0.98-1.25] | 0.767 > 0.694 | 8.9 > 9.4   | 1.17 [1.05-1.30] | 1.251 > 1.082 |
+
+REST POST / PATCH use 8-10% less JS-thread time; the others are unchanged. Update x8 is a
+separate 3-round rerun (the first had one round on a slow journal: 670 req/s at the same JS
+time). JS-thread times are higher than WP-AH's (cores 0-15) on these cores for both trees.
+
+- Single-request REST latency (rs, base / this tree back to back, 3 rounds, 31 scenarios): geomean
+  new / base 1.068, rs / ts 1.67 -> 1.73. `GET /access` was 0.91 there; a focused 4-round rerun
+  has it at 1.08 (rs median 1.657 -> 1.539 ms).
+- **Not done**: REST stays JS-thread bound (0.40-0.73 ms per request at x64 on these cores);
+  what is left is listed under Profile. Speculative auth (RUST_HTTP_LANES.md 3.4) would cut REST
+  latency, not JS-thread time.
+- **Verification** (final tree, cores 16-31):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 18/18, 41/41, 9/9. Parity
+    503/503 in 2 of 2 runs.
+  - Corpus 41/41 and lane suites 112/112 with and without `--fuse shadow --fuse-writes shadow`
+    (one test timed out in each at load average 350 and passed rerun alone). Default-path check:
+    OK.
+  - MongoDB `--engine default` = baseline (3330 / 164 / 422) once the known differences are
+    counted: test/cli by the worktree path, three files flaky under load and clean on their rerun,
+    create-payload-app timed out at load average 200+ and passed alone (11/11); 8,937 fused read
+    hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 0 lane differences, 0 fused-write
+    differences (4,732 creates, 578 updateByID, 246 deleteByID, 216 deleteMany, 236 REST creates
+    through the byte lane); joins, tanstack and create-payload-app failed to load under load and
+    were clean on their rerun.
+  - Shadow 8/8 files, 22,519 calls, 0 divergences. SQLite `--fuse shadow`: 134/135 identical, 0
+    lane differences (create-payload-app: failed -> passed, as before). PostgreSQL 130/135: test/cli
+    by the worktree path and one trash hook timeout that was clean on its rerun (= baseline).
+    Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
