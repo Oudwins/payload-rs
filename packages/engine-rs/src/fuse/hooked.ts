@@ -8,9 +8,9 @@
  * decode, transform and the result JSON in Rust, materialized with one `JSON.parse`), instead of
  * the query building, the driver lane and the field traversal on the exact lane.
  *
- * The lane is taken only when the fused lanes refused the call for its hooks and the call passes
- * the lane's guards up to the database call (the same guards as the fused lanes, without the
- * `afterRead` ones). After the `beforeOperation` hooks ran, anything the lane does not serve (a
+ * The lane is taken only when the fused lanes refused the call for its hooks and the caller's
+ * arguments pass the lane's guards up to the database call (the same guards as the fused lanes,
+ * without the `afterRead` ones). After the `beforeOperation` hooks ran, anything the lane does not serve (a
  * guard on the arguments they returned, a native bail) continues on the exact lane after the
  * `beforeOperation` hooks (`continueExact`), so every hook runs once.
  *
@@ -58,7 +58,13 @@ export const hookedRead = (
   if (isOff || fuseMode === 'off' || !isCandidate(args)) {
     return undefined
   }
-  return run(op, args, continueExact)
+  // the guards on the caller's arguments: a call they refuse runs on the exact lane whole, before
+  // any hook ran (with `beforeOperation` hooks they are checked again on what the hooks return)
+  const fused = hookedRequestBuilders[op](args)
+  if (!fused?.hooked) {
+    return undefined
+  }
+  return run(op, args, fused, continueExact)
 }
 
 /** The call's collection has hooks on its read path and could be read on a fused target now. */
@@ -81,7 +87,16 @@ const isCandidate = (args: Any) => {
   )
 }
 
-const run = async (op: Op, incomingArgs: Any, continueExact: ContinueExact): Promise<Any> => {
+const run = async (
+  op: Op,
+  incomingArgs: Any,
+  incomingRead: FusedRead,
+  continueExact: ContinueExact,
+): Promise<Any> => {
+  if (!incomingArgs.collection.config.hooks?.beforeOperation?.length) {
+    // `buildBeforeOperation` would return the arguments: nothing ran since the guards
+    return readAndFinish(op, incomingArgs, incomingRead, continueExact)
+  }
   // beforeOperation - Collection
   const args: Any =
     op === 'count'
@@ -107,17 +122,28 @@ const run = async (op: Op, incomingArgs: Any, continueExact: ContinueExact): Pro
   if (!fused?.hooked) {
     return continueExact(args)
   }
+  return readAndFinish(op, args, fused, continueExact)
+}
+
+/** The native read, then the operation's rest in JS (`continueExact` when the read bailed). */
+const readAndFinish = async (
+  op: Op,
+  args: Any,
+  fused: FusedRead,
+  continueExact: ContinueExact,
+): Promise<Any> => {
   const read = await (fuseMode === 'shadow' ? shadowRead(fused, args) : nativeRead(fused))
   if (read === undefined) {
     return continueExact(args)
   }
   count(stats.hits, `${op}:hooked`)
   fused.replayJoins?.(args.joins)
+  const fullWhere = fused.hooked!.fullWhere
   if (op === 'find') {
-    return findTail(args, read, fused.hooked.fullWhere)
+    return findTail(args, read, fullWhere)
   }
   if (op === 'findByID') {
-    return findByIDTail(args, read, fused.hooked.fullWhere)
+    return findByIDTail(args, read, fullWhere)
   }
   return buildAfterOperation({
     args,

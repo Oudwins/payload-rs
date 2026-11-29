@@ -508,7 +508,9 @@ hook runs where upstream runs it.
 - **Taken** when the fused lanes refused the call (`ops/index.ts`: first the fused lane, then this
   one) and the hooked plan (`getHookedCollectionPlan`: the section 2 plan with the read hooks
   recorded in `hooked` instead of ineligible) is eligible with hooks, `req` is accepted, no
-  `transactionID`, and a fused target serves the adapter. `PAYLOAD_RS_FUSE_HOOKED=off` (and
+  `transactionID`, a fused target serves the adapter, and the request of step 2 can be built from
+  the caller's arguments (a call the guards refuse runs on the exact lane whole, before any hook
+  ran; without `beforeOperation` hooks that request is the one read). `PAYLOAD_RS_FUSE_HOOKED=off` (and
   `PAYLOAD_RS_FUSE=off`) turns it off.
 - **Order of a call**, upstream's statements in upstream's order:
   1. `buildBeforeOperation` (upstream's own function) on the caller's arguments;
