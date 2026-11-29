@@ -13,10 +13,12 @@
  * `data` and `req.context` are compared).
  */
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 
 import type { FusedRead } from '../fuse/index.js'
 import type { RecordedReadings } from '../shadow-mongo/replay.js'
 import type { DuplicateSource, FusedWriteTarget, WriteResult } from './targets.js'
+import type { UploadCreate } from './upload.js'
 
 import { applyUserReadAccess } from '../../../payload/src/auth/applyUserReadAccess.js'
 import { sessionsFieldConfig } from '../../../payload/src/auth/baseFields/sessions.js'
@@ -56,6 +58,17 @@ import { committedResult } from './committed.js'
 import { getWritePlan } from './plan.js'
 import { count, recordDiff, stats } from './stats.js'
 import { getFusedWriteTarget } from './targets.js'
+import {
+  cleanUpDeletedFiles,
+  completeUploadScope,
+  expectedStoredFiles,
+  removeStaged,
+  stageUploadFiles,
+  uploadCreateGuard,
+  uploadDeleteGuard,
+  uploadFileData,
+  UpstreamError,
+} from './upload.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- operation args keep upstream's generics */
 type Any = any
@@ -305,7 +318,8 @@ type Checked = { payload: Any; target: FusedWriteTarget }
  * A create past its guards; `documentID` / `read`: the document's ObjectId and its result read;
  * `requestText`: the `req` snapshot texts the guards took, for the prepare (nothing that runs
  * between the guards and the prepare's synchronous start changes `req`, unless `copyMutable`'s
- * copies ran, after which it is not used).
+ * copies ran, after which it is not used); `upload`: an upload collection's create (its file
+ * steps, upload.ts).
  */
 type CheckedCreate = {
   documentID?: Any
@@ -317,14 +331,16 @@ type CheckedCreate = {
   requestText: (req: unknown) => string
   /** A duplicate's source (its read runs in the write's transaction). */
   source?: DuplicateSource
+  upload?: UploadCreate
 } & Checked
 
 /**
  * A by-id write past its guards; `accessWhere`: the update / delete access result when it is a
  * where constraint (upstream combines it into the stored-document read); `read`: the result read
- * the guards built (`resultRead`).
+ * the guards built (`resultRead`); `isUploadDelete`: a deleteByID of an upload collection (its
+ * stored files are cleaned up after the commit, upload.ts).
  */
-type CheckedByID = { accessWhere?: unknown; read: FusedRead } & Checked
+type CheckedByID = { accessWhere?: unknown; isUploadDelete?: boolean; read: FusedRead } & Checked
 
 /** `isDuplicate`: `args` are a duplicate's create arguments (`duplicateFromID` set). */
 const checkCreate = (args: Any, isDuplicate = false) => {
@@ -340,9 +356,6 @@ const checkCreate = (args: Any, isDuplicate = false) => {
   }
   if (args.disableTransaction) {
     return guard('disableTransaction')
-  }
-  if (req.file !== undefined) {
-    return guard('file')
   }
   // `draft` (with drafts `isSavingDraft`) is the prepare's; `autosave` runs updateLatestVersion
   if (
@@ -371,10 +384,22 @@ const checkCreate = (args: Any, isDuplicate = false) => {
     count(stats.ineligible, plan.reason)
     return undefined
   }
-  if (plan.uploadKeys) {
-    // generateFileData and the file writes of an upload create stay upstream's
+  // an upload create's file steps run in JS around the Rust prepare (upload.ts); `upload.data`:
+  // the data after `sanitizeUploadData`, which access and the file steps see
+  let upload: undefined | UploadCreate
+  if (plan.uploadKeys && isDuplicate) {
+    // generateFileData of a duplicate (`isDuplicating`, the source's file) stays upstream's
     count(stats.ineligible, 'upload:create')
     return undefined
+  }
+  if (plan.uploadKeys) {
+    const guarded = uploadCreateGuard(args)
+    if (typeof guarded === 'string') {
+      return guard(guarded)
+    }
+    upload = guarded
+  } else if (req.file !== undefined) {
+    return guard('file')
   }
   const readPlan = getCollectionPlan(collection, payload)
   if (!readPlan.eligible) {
@@ -397,7 +422,7 @@ const checkCreate = (args: Any, isDuplicate = false) => {
       {
         id: undefined,
         collectionConfig: collection.config,
-        data,
+        data: upload ? upload.data : data,
         req,
       },
       requestText,
@@ -459,6 +484,7 @@ const checkCreate = (args: Any, isDuplicate = false) => {
     requestText,
     source,
     target,
+    upload,
   }
 }
 
@@ -733,14 +759,94 @@ const replayInto = (target: Any, source: Any) => {
   }
 }
 
-/** What preparing and running a fused create produced (a string: bailed before any statement). */
+/**
+ * What preparing and running a fused create produced (`bail`: bailed before any statement;
+ * `files`: the files an upload create staged). An `UpstreamError` holds the error an upload
+ * create's file steps threw, after upstream's cleanup: the operation throws it.
+ */
 const fusedCreate = async (
-  { documentID, read: checkedRead, requestText, source, target }: CheckedCreate,
+  { documentID, read: checkedRead, requestText, source, target, upload }: CheckedCreate,
   args: Any,
   copies: { context: Any; data: Any },
   isShadow: boolean,
   asBytes: boolean,
 ) => {
+  if (upload) {
+    // upload.ts: generateFileData, the prepare, the staging, the statements
+    const fileData = await uploadFileData(args, upload)
+    if ('thrown' in fileData) {
+      throw new UpstreamError(fileData.thrown.error)
+    }
+    // without a file (and with `overrideAccess`) the file data is the caller's `data`, which
+    // beforeValidate mutates; else a new object nobody reads after the operation
+    const isCallerData = fileData.data === args.data
+    let prepared: Awaited<ReturnType<typeof target.prepareCreate>>
+    try {
+      prepared = await target.prepareCreate(
+        args,
+        isCallerData ? copies.data : fileData.data,
+        copies.context,
+        documentID,
+        copies.context === args.req.context ? requestText : undefined,
+        undefined,
+        true,
+      )
+    } catch (error) {
+      await fileData.restore()
+      throw error
+    }
+    const read =
+      typeof prepared === 'string'
+        ? undefined
+        : documentID
+          ? checkedRead
+          : resultRead(args, prepared.id)
+    if (typeof prepared === 'string' || !read) {
+      await fileData.restore()
+      return { bail: typeof prepared === 'string' ? prepared : 'read' }
+    }
+    const staging = await stageUploadFiles(args, fileData)
+    if (!staging) {
+      await fileData.restore()
+      return { bail: 'upload:uploadFiles' }
+    }
+    if (staging.thrown) {
+      throw new UpstreamError(staging.thrown.error)
+    }
+    const input = { op: prepared.op, read, state: isShadow ? prepared.state() : undefined }
+    let result: WriteResult
+    try {
+      result = asBytes
+        ? await target.runBytes({ ...input, read: canonicalRead(read) })
+        : await target.run(input)
+    } catch (error) {
+      await removeStaged(args.req, staging.staged)
+      await fileData.restore()
+      throw error
+    }
+    const text = result[0]
+    if (isBail(text) && text.charCodeAt(1) === 33) {
+      // the commit failed: upstream's rollback removes the staged files and aborts the scope
+      await removeStaged(args.req, staging.staged)
+      await fileData.abort()
+    } else if (isBail(text) || isShadow) {
+      // nothing committed (the shadow aborted): the exact lane writes its own files
+      await removeStaged(args.req, staging.staged)
+      await fileData.restore()
+    } else {
+      await completeUploadScope(args.req)
+    }
+    const settled = isBail(text)
+      ? undefined
+      : prepared.settle(result, !isCallerData || (asBytes && !isShadow && !isCommitted(text)))
+    return {
+      data: isCallerData ? settled : args.data,
+      files: fileData.files,
+      read,
+      result,
+      state: prepared.state,
+    }
+  }
   const prepared = await target.prepareCreate(
     args,
     copies.data,
@@ -809,7 +915,11 @@ const runCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asByte
   let outcome: Awaited<ReturnType<typeof fusedCreate>>
   try {
     outcome = await fusedCreate(checked, args, copies, false, asBytes)
-  } catch {
+  } catch (error) {
+    if (error instanceof UpstreamError) {
+      count(stats.hits, 'create:threw')
+      throw error.error
+    }
     // a prepare step threw (e.g. a ValidationError): the exact lane throws upstream's error
     count(stats.bails, 'prepare:threw')
     return exact()
@@ -906,6 +1016,10 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
   } catch (error) {
     fusedError = error
   }
+  if (fusedError instanceof UpstreamError) {
+    // an upload create's file steps threw upstream's error (compared with the exact lane's)
+    fusedError = fusedError.error
+  }
   const slug = args.collection.config.slug
   const report = (difference: Record<string, unknown>) =>
     recordDiff({ ...difference, collection: slug, op: checked.hit })
@@ -953,6 +1067,20 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
   const fusedState = outcome.result[1]!
   if (exactState !== fusedState) {
     report({ kind: 'state', ...firstDifference(exactState, fusedState) })
+  }
+  // an upload create: the files the fused lane staged (then removed) are those the exact lane
+  // wrote
+  for (const file of outcome.files ?? []) {
+    let written: Buffer | undefined
+    try {
+      written = readFileSync(file.path)
+    } catch {
+      written = undefined
+    }
+    const expected = 'buffer' in file ? file.buffer : readFileSync(file.sourcePath)
+    if (!written || !written.equals(expected)) {
+      report({ kind: 'files', path: file.path })
+    }
   }
   if (typeof text !== 'string') {
     const difference = compareBytes(text, result, args.req)
@@ -1135,13 +1263,8 @@ const checkByID = (name: ByIDName, args: Any) => {
     return undefined
   }
   if (plan.uploadKeys) {
-    const reason = isUpdate ? uploadUpdateGuard(args, plan.uploadKeys) : 'upload:delete'
+    const reason = isUpdate ? uploadUpdateGuard(args, plan.uploadKeys) : uploadDeleteGuard(args)
     if (reason !== undefined) {
-      if (!isUpdate) {
-        // deleteByID deletes the files
-        count(stats.ineligible, reason)
-        return undefined
-      }
       return guard(reason)
     }
   }
@@ -1203,7 +1326,13 @@ const checkByID = (name: ByIDName, args: Any) => {
   ) {
     return guard('backoff:populate:related')
   }
-  return { accessWhere, payload, read, target }
+  return {
+    accessWhere,
+    isUploadDelete: !isUpdate && Boolean(plan.uploadKeys),
+    payload,
+    read,
+    target,
+  }
 }
 
 /** What preparing and running a fused updateByID / deleteByID produced (a string: a bail). */
@@ -1275,7 +1404,10 @@ const runByID = async (
   if (typeof text !== 'string') {
     count(stats.bytes, name)
   }
-  if (contextWrites) {
+  if (checked.isUploadDelete) {
+    // deleteByID's third text: the deleted document's stored files
+    await cleanUpDeletedFiles(args, contextWrites ? JSON.parse(contextWrites) : [])
+  } else if (contextWrites) {
     for (const [key, value] of checked.target.contextWrites(contextWrites)) {
       args.req.context[key] = value
     }
@@ -1315,6 +1447,8 @@ const shadowByID = async (
     count(stats.guards, 'context')
     return exactResult()
   }
+  // an upload delete: upstream's stored files of the document, read before the fused lane runs
+  const expectedFiles = checked.isUploadDelete ? await expectedStoredFiles(args) : undefined
   let outcome: Awaited<ReturnType<typeof fusedByID>> | undefined
   let fusedError: unknown
   try {
@@ -1391,9 +1525,16 @@ const shadowByID = async (
   if (canonical(dataBefore) !== canonical(args.data)) {
     report({ kind: 'data', ...firstDifference(canonical(args.data), canonical(dataBefore)) })
   }
+  if (expectedFiles) {
+    const fusedFiles = outcome.result[2] || undefined
+    const expected = expectedFiles.threw ? 'threw' : JSON.stringify(expectedFiles.files)
+    if (fusedFiles !== expected) {
+      report({ exact: expected, fused: fusedFiles, kind: 'files' })
+    }
+  }
   // the fused lane's context writes replayed onto the context before the call must equal what
   // the exact lane left
-  const contextWrites = outcome.result[2]
+  const contextWrites = checked.isUploadDelete ? undefined : outcome.result[2]
   if (contextWrites) {
     for (const [key, value] of checked.target.contextWrites(contextWrites)) {
       contextBefore[key] = value

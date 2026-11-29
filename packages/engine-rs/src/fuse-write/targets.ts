@@ -96,6 +96,9 @@ export type FusedWriteTarget = {
    * `requestText`: the dispatch's memo of `req`'s snapshot text (nothing changed `req` since).
    * `source`: the create is a `duplicate`'s (its source is read in the transaction `run` then
    * continues).
+   * `isSplit`: the prepare runs before the promise settles and the op carries its documents (an
+   * upload create stages its file between the prepare and `run`, upload.ts); else it runs inside
+   * `run`.
    */
   prepareCreate: (
     args: Any,
@@ -104,6 +107,7 @@ export type FusedWriteTarget = {
     documentID?: unknown,
     requestText?: (req: unknown) => string,
     source?: DuplicateSource,
+    isSplit?: boolean,
   ) => Promise<PreparedCreate | string>
   /**
    * Prepares an `updateGlobal` of `args` (FUSED_WRITES.md section 14), like `prepareByID`'s

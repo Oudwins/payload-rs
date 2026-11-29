@@ -12,6 +12,14 @@ pub fn fuse_write_prepare(plan_json: String, request_json: String, stored: Optio
   payload_fuse_write::prepare::prepare_json(&plan_json, &request_json, stored.as_deref())
 }
 
+/// `fuseWritePrepareRegistered(planID, requestJson)`: `fuseWritePrepare` of a create with the
+/// write plan `fuseWriteRegisterPlan` registered (the split prepare of an upload create with a
+/// file, packages/engine-rs/src/fuse-write/upload.ts).
+#[napi]
+pub fn fuse_write_prepare_registered(plan_id: u32, request_json: String) -> String {
+  payload_fuse_write::prepare::prepare_registered_json(plan_id, &request_json)
+}
+
 /// `fuseWriteRegisterPlan(planJson)`: registers a write plan (packages/engine-rs/src/fuse-write/
 /// writePlan.ts) for the operation drivers (`updateByID`'s prepare runs inside the fused write)
 /// and returns its id. Throws on an invalid plan.

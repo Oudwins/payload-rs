@@ -43,7 +43,17 @@ fn value(request: &Json, key: &str) -> Result<JsVal, Bail> {
 }
 
 pub fn prepare_json(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> String {
-  match run(plan_json, request_json, stored) {
+  match decode(plan_json).map_err(Bail::new).and_then(|plan| run(&plan, request_json, stored)) {
+    Ok(out) => out,
+    Err(Bail(reason)) => json!({ "bail": reason }).to_string(),
+  }
+}
+
+/// [`prepare_json`] with the registered write plan `plan_id` ([`super::write_plan`]): the split
+/// prepare of an upload create with a file (packages/engine-rs/src/fuse-write/upload.ts), which
+/// stages the file between the prepare and the statements.
+pub fn prepare_registered_json(plan_id: u32, request_json: &str) -> String {
+  match super::write_plan(plan_id).ok_or_else(|| Bail::new("plan")).and_then(|plan| run(&plan, request_json, None)) {
     Ok(out) => out,
     Err(Bail(reason)) => json!({ "bail": reason }).to_string(),
   }
@@ -295,13 +305,12 @@ fn context_writes_text(prepared: &Prepared) -> Vec<String> {
     .collect()
 }
 
-fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<String, Bail> {
-  let plan = decode(plan_json).map_err(Bail::new)?;
+fn run(plan: &WritePlan, request_json: &str, stored: Option<&[u8]>) -> Result<String, Bail> {
   let mut request = parse(request_json)?;
   let data = request.data.clone();
   let mut duplicated_from = None;
   let prepared = match request.json.get("op").and_then(Json::as_str) {
-    Some("create") => prepare_create(&plan, &data, &mut request.ctx())?,
+    Some("create") => prepare_create(plan, &data, &mut request.ctx())?,
     Some("duplicate") => {
       let source = value(&request.json, "docWithLocales")?;
       let original_doc = value(&request.json, "originalDoc")?;
@@ -309,7 +318,7 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
         *doc = original_doc.clone();
         Ok(())
       };
-      let (prepared, with_locales) = run_duplicate(&plan, &mut request, &source, &after_read, None)?;
+      let (prepared, with_locales) = run_duplicate(plan, &mut request, &source, &after_read, None)?;
       duplicated_from = Some(with_locales);
       prepared
     }
@@ -323,7 +332,7 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
         stored,
       };
       let id = value(&request.json, "id")?;
-      prepare_update(&plan, &id, &data, &input, &mut request.ctx())?
+      prepare_update(plan, &id, &data, &input, &mut request.ctx())?
     }
     Some("updateGlobal") => {
       let stored = stored.ok_or_else(|| Bail::new("request:stored"))?;
@@ -334,7 +343,7 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
         current_doc: None,
         stored,
       };
-      prepare_global_update(&plan, &data, &input, &mut request.ctx())?
+      prepare_global_update(plan, &data, &input, &mut request.ctx())?
     }
     _ => return Err(Bail::new("request:op")),
   };

@@ -98,6 +98,9 @@ pub struct ByIDRequest {
   /// updateByID with `localizeStatus` that is not a draft save (`lp`): a publish of the request's
   /// locale reads the main document (`buildLocalizedPublishData`'s `currentDoc`).
   pub locale_publish: bool,
+  /// deleteByID of an upload collection (`uf`): its stored files are collected from the stored
+  /// document ([`crate::upload::stored_files`]) and returned as the outcome's third text.
+  pub upload_files: Option<crate::upload::UploadFiles>,
   /// `updateGlobal` (FUSED_WRITES.md section 14): the global's slug (`g`). `query` is the cast
   /// `{ globalType }` of db-mongodb `updateGlobal`, the stored read `getLatestGlobalVersion`'s
   /// `findGlobal` (the result read's), the prepare `prepare_global_update`, the result
@@ -188,6 +191,7 @@ pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
     _ => None,
   };
   Ok(ByIDRequest {
+    upload_files: crate::upload::decode(request)?,
     global,
     locale_publish: request.get_bool("lp").unwrap_or(false),
     unique,
@@ -318,6 +322,11 @@ async fn steps(
       Ok((read, doc, Some(context), Some(after_change)))
     }
     ByID::Delete => {
+      // an upload collection's stored files, before anything is written (a bail aborts)
+      let files = match &request.upload_files {
+        Some(files) => Some(upload_stored_files(client, txn, &request, &stored, files).await?),
+        None => None,
+      };
       let database = request.database.clone();
       if is_merging() && read.reads.reads_whole_document() {
         // The stored document is the one `findAndModify` would remove (read in this transaction's
@@ -340,7 +349,7 @@ async fn steps(
         if counts[main] != 1 {
           return Err("!byID:notFound".to_string());
         }
-        return Ok((read, stored, None, None));
+        return Ok((read, stored, files, None));
       }
       if let Some(lock) = &request.lock {
         lock_statements(client, txn, database.as_deref(), lock, state.is_some()).await?;
@@ -363,9 +372,45 @@ async fn steps(
       if let Some((preferences, filter)) = &request.preferences {
         send(client, txn, database.clone(), delete_command(preferences, filter.clone()), true).await?;
       }
-      Ok((read, doc, None, None))
+      Ok((read, doc, files, None))
     }
   }
+}
+
+/// deleteByID's `collectStoredFiles` of the stored document, then with versions
+/// `collectVersionFiles` of the parent's versions (`findVersions`, `-updatedAt` with the
+/// `-createdAt` fallback, in the transaction, before `deleteCollectionVersions`), as the JSON text
+/// JS schedules their cleanup with.
+async fn upload_stored_files(
+  client: u32,
+  txn: u32,
+  request: &ByIDRequest,
+  stored: &RawDocumentBuf,
+  files: &crate::upload::UploadFiles,
+) -> Result<String, String> {
+  let mut list = crate::upload::stored_files(stored, files, true)?;
+  if files.versions {
+    let Some((versions, _, Some(filter))) = &request.versions else {
+      return Err("!upload:delete:versions".to_string());
+    };
+    let find = FindSpec {
+      filter: Document::try_from(filter.as_ref()).map_err(|e| e.to_string())?,
+      sort: Some(payload_mongo_driver::mongodb::bson::doc! { "updatedAt": -1, "createdAt": -1 }),
+      limit: Some(crate::upload::VERSION_PAGE as i64),
+      ..FindSpec::default()
+    };
+    let found = find_raw(client, request.database.as_deref(), versions, find, Some(txn))
+      .await
+      .map_err(|_| "!upload:delete:versions:find")?;
+    if found.len() >= crate::upload::VERSION_PAGE {
+      return Err("!upload:delete:versions:page".to_string());
+    }
+    for row in &found {
+      let version = row.get_document("version").map_err(|_| "!upload:delete:version")?;
+      list.extend(crate::upload::stored_files(version, files, false)?);
+    }
+  }
+  Ok(serde_json::Value::Array(list).to_string())
 }
 
 /// Whether `doc` holds a value other than `null` / an empty array at `path` (array elements are

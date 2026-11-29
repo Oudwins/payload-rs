@@ -67,6 +67,7 @@ import {
 import { verifyMode } from '../mongo-driver/verify.js'
 import { isTracing } from '../shadow-mongo/trace.js'
 import { registerFusedWriteTarget } from './targets.js'
+import { storedFilesRequest } from './upload.js'
 import { buildWritePlan, type WritePlanResult } from './writePlan.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- mirrors untyped upstream code */
@@ -115,6 +116,7 @@ type FuseWriteAddon = {
   }
   fuseWriteMongoState?: (client: number, state: Uint8Array) => Promise<string>
   fuseWritePrepare?: (planJson: string, requestJson: string, stored?: Uint8Array) => string
+  fuseWritePrepareRegistered?: (planID: number, requestJson: string) => string
   fuseWriteRegisterPlan?: (planJson: string) => number
 }
 
@@ -217,13 +219,22 @@ export const registerFusedMongoWriteTarget = ({
       objectIdClass: lane.mongoose.Types.ObjectId,
       prepareByID: (name, args, unserved, accessWhere) =>
         prepareByID(lane, name, args, unserved, accessWhere),
-      prepareCreate: (args, data, context, documentID, requestText, source) =>
+      prepareCreate: (args, data, context, documentID, requestText, source, isSplit) =>
         isTSPrepare
           ? source
             ? Promise.resolve('duplicate:tsPrepare')
             : prepareCreateTS(lane, args, data, context)
           : Promise.resolve(
-              prepareCreateRust(lane, args, data, context, documentID, requestText, source),
+              prepareCreateRust(
+                lane,
+                args,
+                data,
+                context,
+                documentID,
+                requestText,
+                source,
+                isSplit,
+              ),
             ),
       prepareGlobalUpdate: (args, unserved) =>
         // a replaced global method (e.g. a spy) is called by the exact lane only
@@ -630,6 +641,7 @@ const prepareCreateRust = (
   documentID?: unknown,
   requestText?: (req: unknown) => string,
   source?: DuplicateSource,
+  isSplit = false,
 ) => {
   const resolved = entity(lane, args.collection.config.slug)
   if (typeof resolved === 'string') {
@@ -710,13 +722,17 @@ const prepareCreateRust = (
   if (!readings) {
     return 'ctx:rows'
   }
+  const prepareRequest = `${request},"clock":${JSON.stringify(readings.clock)},"ids":${JSON.stringify(readings.ids)}}`
+  if (isSplit) {
+    return splitPrepared(lane, Model, VersionModel, planID, prepareRequest, readings, context, data)
+  }
   // WP-I's prepare runs in the driver, inside the fused write (crates/payload-fuse-write `ops`):
   // its bails, a validation failure (no translations: the exact lane throws upstream's error) and
   // unused readings abort the transaction before any statement
   const op: Record<string, unknown> = {
     c: Model.collection.collectionName,
     op: 'create',
-    p: `${request},"clock":${JSON.stringify(readings.clock)},"ids":${JSON.stringify(readings.ids)}}`,
+    p: prepareRequest,
     ...(VersionModel ? { vc: VersionModel.collection.collectionName } : {}),
     wp: planID,
   }
@@ -881,6 +897,71 @@ const sequenceReadings = (lane: DriverLane, kinds: string, takenDocumentID?: Any
     }
   }
   return documentID ? { clock, documentID, ids } : undefined
+}
+
+/**
+ * The split prepare of a create (an upload create with a file, upload.ts): WP-I's prepare runs
+ * now, on the JS thread (`fuseWritePrepareRegistered`), so the caller stages the file only once
+ * nothing before the statements can bail; the op then carries the prepared documents (`dob`, the
+ * version's `v`). A bail, a validation failure (the exact lane throws upstream's error), a draft
+ * save, unused readings or unique-value lookups of the all-locales publish validation return the
+ * reason.
+ */
+const splitPrepared = (
+  lane: DriverLane,
+  Model: Any,
+  VersionModel: Any,
+  planID: number,
+  prepareRequest: string,
+  readings: { documentID: Any },
+  context: Any,
+  data: Any,
+) => {
+  const { fuseWritePrepareRegistered } = loadCoreRuntimeAddon() as FuseWriteAddon
+  if (typeof fuseWritePrepareRegistered !== 'function') {
+    return 'prepare:addon'
+  }
+  const out = JSON.parse(fuseWritePrepareRegistered(planID, prepareRequest))
+  if (out.bail !== undefined) {
+    return `prepare:${out.bail}`
+  }
+  if (out.invalid || out.draft || typeof out.doc !== 'string') {
+    return 'prepare:invalid'
+  }
+  if (out.clockLeft !== 0 || out.idsLeft !== 0) {
+    return 'prepare:readings-left'
+  }
+  if (out.unique) {
+    return 'prepare:split:unique'
+  }
+  const bytes = (hex: string) => Buffer.from(hex, 'hex')
+  const version = out.version
+  const op = lane.BSON.serialize({
+    c: Model.collection.collectionName,
+    dob: bytes(out.doc),
+    op: 'create',
+    ...(VersionModel && version
+      ? {
+          v: {
+            c: VersionModel.collection.collectionName,
+            dob: bytes(version.doc),
+            ff: bytes(version.flipFilter),
+            fu: bytes(version.flipUpdate),
+          },
+        }
+      : {}),
+  })
+  return {
+    id: readings.documentID.toHexString(),
+    op,
+    settle: (_result: WriteResult, isDataUnread?: boolean) => {
+      for (const [key, value] of out.contextWrites) {
+        context[key] = decodeTree(value)
+      }
+      return out.callerData !== undefined && !isDataUnread ? decodeTree(out.callerData) : data
+    },
+    state: () => documentState(lane, Model, VersionModel, readings.documentID),
+  }
 }
 
 /** `uniqueLookupTemplates`' settled value per model (a create reads it without waiting). */
@@ -1411,6 +1492,15 @@ const prepareByID = async (
   }
   if (name === 'deleteByID' && preferences) {
     request.pc = preferences.collection.collectionName
+  }
+  if (name === 'deleteByID' && collectionConfig.upload) {
+    // the stored files of the document (crates/payload-fuse-write `upload`), cleaned up by JS
+    // after the commit
+    const files = storedFilesRequest(collectionConfig, req.payload.config)
+    if (!files) {
+      return 'upload:delete:url'
+    }
+    request.uf = files
   }
   if (name === 'updateByID') {
     // the all-locales publish validation's unique-value lookups (the prepare decides which)

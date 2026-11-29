@@ -15,6 +15,7 @@ pub mod ops;
 pub mod prepare;
 pub mod state;
 pub mod unique;
+pub mod upload;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};

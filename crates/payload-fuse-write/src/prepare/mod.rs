@@ -33,7 +33,7 @@ pub use ops::{prepare_create, prepare_global_update, prepare_update};
 pub use plan::{WritePlan, register_write_plan, write_plan};
 pub use text::{
   DriverPrepared, duplicate_readings, prepare_create_request, prepare_duplicate_request, prepare_global_update_request, prepare_json,
-  prepare_update_request,
+  prepare_registered_json, prepare_update_request,
 };
 pub use unique::UniqueLookup;
 
