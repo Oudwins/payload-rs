@@ -1166,8 +1166,12 @@ const graphql = [
     category: 'create',
     name: 'mutation duplicatePost',
     setup: by,
+    // the mutation's `data` is the collection's create input (`title` required)
     run: (ctx, id) =>
-      ctx.graphql(`mutation ($id: ${ctx.idType}!) { duplicatePost(id: $id) { id } }`, { id }),
+      ctx.graphql(
+        `mutation ($id: ${ctx.idType}!, $title: String!) { duplicatePost(id: $id, data: { title: $title }) { id } }`,
+        { id, title: 'duplicated' },
+      ),
     teardown: (ctx, _state, response) => deletePost(ctx, response.json.data.duplicatePost.id),
   },
   {
