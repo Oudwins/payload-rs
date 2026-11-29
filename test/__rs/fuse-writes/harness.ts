@@ -5,6 +5,7 @@ import {
   createOperation,
   createPayloadRequest,
   updateByIDOperation,
+  updateOperationGlobal,
   ValidationError,
 } from 'payload'
 
@@ -151,6 +152,7 @@ const modelledClock = [
   'db-mongodb/src/createVersion.ts',
   'payload/src/versions/saveVersion.ts',
   'payload/src/collections/operations/utilities/update.ts',
+  'payload/src/globals/operations/update.ts',
 ]
 
 type Recording = { clock: number[]; rows: string[] }
@@ -487,6 +489,197 @@ export const runCase = async ({
     check('findAndModify.value', canonOf(main.reply?.value), canonHex(out.storedAfter))
     check('findAndModify.value bytes', hex(main.reply?.value), out.storedAfter)
   }
+  if (versionInsert || out.version) {
+    check(
+      'version insert',
+      canonOf(versionInsert?.command.documents[0]),
+      canonHex(out.version?.doc),
+    )
+    check('version insert bytes', hex(versionInsert?.command.documents[0] ?? {}), out.version?.doc)
+    const flipUpdate = out.version
+      ? BSON.deserialize(Buffer.from(out.version.flipUpdate, 'hex'))
+      : {}
+    if (Object.keys(flipUpdate).length || flip) {
+      check('flip filter', canonOf(flip?.command.updates[0].q), canonHex(out.version?.flipFilter))
+      check('flip update', canonOf(flip?.command.updates[0].u), canon(flipUpdate))
+    }
+  }
+  check('clock readings left', 0, out.clockLeft)
+  check('ids left', 0, out.idsLeft)
+  return diffs.length ? { diffs, kind: 'diff' } : { kind: 'equal', outcome: 'written' }
+}
+
+const globalPlans = new Map<string, string>()
+
+const globalPlanOf = (payload: Payload, slug: string) => {
+  let plan = globalPlans.get(slug)
+  if (!plan) {
+    const built = buildWritePlan({
+      global: payload.config.globals.find((global) => global.slug === slug),
+      payload,
+    })
+    if (!built.json) {
+      throw new Error(`${slug}: write plan ineligible: ${built.reason}`)
+    }
+    plan = built.json
+    globalPlans.set(slug, plan)
+  }
+  return plan
+}
+
+/**
+ * Runs one upstream global `update` (globals/operations/update.ts) on the TS engine with the
+ * readings recorded, replays them into `fuseWritePrepare` (`op: 'updateGlobal'`) and compares as
+ * `runCase` does (the `findAndModify` of the globals collection, the version insert, the latest
+ * flip, the caller's `data` after the operation, `req.context`, the validation error). The global
+ * must have a stored document.
+ */
+export const runGlobalCase = async ({
+  data,
+  global: slug,
+  locale,
+  overrideAccess = true,
+  payload,
+}: {
+  data: Record<string, unknown>
+  global: string
+  locale?: string
+  overrideAccess?: boolean
+  payload: Payload
+}): Promise<CaseResult> => {
+  const plan = globalPlanOf(payload, slug)
+  const globalConfig = payload.config.globals.find((global) => global.slug === slug)!
+  const req = await makeReq({ locale, payload })
+  const callerData = data
+  const inputData = deepCopyObjectSimple(data)
+  const globalsCollection = payload.db.globals.collection.name
+  const stored = (await payload.db.connection
+    .collection(globalsCollection)
+    .findOne({ globalType: slug }, { raw: true } as any)) as unknown as Buffer
+  // getLatestGlobalVersion without drafts: the global's `findGlobal`
+  const docWithLocales = await payload.db.findGlobal({ slug, locale: locale!, req })
+  const readReq = await makeReq({ locale, payload })
+  const originalDoc = await afterRead({
+    collection: null,
+    context: readReq.context,
+    depth: 0,
+    doc: deepCopyObjectSimple(docWithLocales),
+    draft: false,
+    fallbackLocale: readReq.fallbackLocale!,
+    global: globalConfig,
+    locale: readReq.locale!,
+    overrideAccess: true,
+    req: readReq,
+    showHiddenFields: false,
+  })
+  const contextBefore = { ...req.context }
+  const { recorded, value } = await recording(() =>
+    captureCommands(payload, () =>
+      updateOperationGlobal({
+        slug,
+        data: callerData as any,
+        globalConfig,
+        overrideAccess,
+        req,
+      }),
+    ),
+  )
+  const commands = 'result' in value ? value.result.commands : []
+  const versionCollection = payload.db.versions[slug]?.collection.name
+  const main = commands.find((c) => c.name === `findAndModify ${globalsCollection}`)
+  const versionInsert = commands.find((c) => c.name === `insert ${versionCollection}`)
+  const flip = commands.find((c) => c.name === `update ${versionCollection}`)
+  const ids: [string, string][] = recorded.rows.map((row) => ['row', row])
+  if (versionInsert) {
+    ids.push(['version', String(versionInsert.command.documents[0]._id)])
+  }
+  const request = {
+    clock: recorded.clock,
+    context: encode(contextBefore),
+    data: encode(inputData),
+    docWithLocales: encode(docWithLocales),
+    draft: false,
+    fallbackLanguage: req.i18n.fallbackLanguage,
+    ids,
+    language: req.i18n.language,
+    locale: req.locale ?? undefined,
+    op: 'updateGlobal',
+    originalDoc: encode(originalDoc),
+    overrideAccess,
+    req: encodeSnapshot(snapshotRequest(req)),
+    translations: req.i18n.translations,
+  }
+  const addon = loadEngineAddon() as Addon
+  const out = JSON.parse(addon.fuseWritePrepare(plan, JSON.stringify(request), stored))
+  if (out.bail) {
+    return { kind: 'bail', reason: out.bail }
+  }
+  const diffs: string[] = []
+  const check = (what: string, expected: unknown, actual: unknown) => {
+    if (expected !== actual) {
+      diffs.push(`${what}:\n  upstream ${String(expected)}\n  rust     ${String(actual)}`)
+    }
+  }
+  check('callerData', canon(callerData), canon(deserializeFromEngine(out.callerData, [])))
+  const contextAfter: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(req.context)) {
+    if (!(key in contextBefore) || contextBefore[key] !== val) {
+      contextAfter[key] = val
+    }
+  }
+  check(
+    'context',
+    canon(contextAfter),
+    canon(
+      Object.fromEntries(
+        out.contextWrites.map(([key, val]: [string, unknown]) => [
+          key,
+          deserializeFromEngine(val, []),
+        ]),
+      ),
+    ),
+  )
+  if ('error' in value) {
+    const error = value.error as any
+    if (!(error instanceof ValidationError)) {
+      diffs.push(
+        `upstream threw ${error?.name}: ${error?.message}; rust ${out.invalid ? 'invalid' : 'wrote'}`,
+      )
+      return { diffs, kind: 'diff' }
+    }
+    if (!out.invalid) {
+      diffs.push(`upstream ValidationError ${canon(error.data)}; rust wrote`)
+      return { diffs, kind: 'diff' }
+    }
+    check('errors', canon(error.data.errors), canon(out.invalid.errors))
+    const rebuilt = new ValidationError(
+      // a global's beforeChange throws with `collection: collection?.slug` and no `id`
+      {
+        id: undefined,
+        collection: undefined,
+        errors: out.invalid.errors,
+        global: out.invalid.collection,
+        req,
+      },
+      req.t,
+    )
+    check('error.message', error.message, rebuilt.message)
+    check('error.data', canon(error.data), canon(rebuilt.data))
+    return diffs.length ? { diffs, kind: 'diff' } : { kind: 'equal', outcome: 'invalid' }
+  }
+  if (out.invalid) {
+    diffs.push(`rust invalid ${canon(out.invalid.errors)}; upstream wrote`)
+    return { diffs, kind: 'diff' }
+  }
+  if (!main) {
+    diffs.push('no main statement captured')
+    return { diffs, kind: 'diff' }
+  }
+  check('findAndModify.query', canonOf(main.command.query), canon({ globalType: slug }))
+  check('findAndModify.update', canonOf(main.command.update), canonHex(out.doc))
+  check('findAndModify.update bytes', hex(main.command.update), out.doc)
+  check('findAndModify.value', canonOf(main.reply?.value), canonHex(out.storedAfter))
+  check('findAndModify.value bytes', hex(main.reply?.value), out.storedAfter)
   if (versionInsert || out.version) {
     check(
       'version insert',

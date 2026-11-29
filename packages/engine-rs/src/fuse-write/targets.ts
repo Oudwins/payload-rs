@@ -43,6 +43,8 @@ export type PreparedByID = {
 
 export type FusedWriteTarget = {
   backend: 'mongodb'
+  /** The caller's `data` after `beforeValidate` an `updateGlobal` result carries (`run`'s fourth text). */
+  callerData: (text: string) => Any
   /**
    * The committed documents of a write whose result read bailed after the commit (`run`'s fifth
    * text with a `?<reason>` result; collection `slug`): as db-mongodb's read transform leaves them
@@ -83,6 +85,11 @@ export type FusedWriteTarget = {
     documentID?: unknown,
     requestText?: (req: unknown) => string,
   ) => Promise<PreparedCreate | string>
+  /**
+   * Prepares an `updateGlobal` of `args` (FUSED_WRITES.md section 14), like `prepareByID`'s
+   * update: the readings upstream would take, the cast filters of its statements.
+   */
+  prepareGlobalUpdate: (args: Any) => Promise<PreparedByID | string>
   /** The touched collections' state outside any transaction (shadow, after the exact lane). */
   readState: (state: Uint8Array) => Promise<string>
   /** payload's `bson-objectid` class (array / block row ids; shadow replay). */

@@ -18,6 +18,7 @@ import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { getSelectMode } from '../../../payload/src/utilities/getSelectMode.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { sanitizeSelect } from '../../../payload/src/utilities/sanitizeSelect.js'
 import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
 import { getQueryDraftsSelect } from '../../../payload/src/versions/drafts/getQueryDraftsSelect.js'
 import { getQueryDraftsSort } from '../../../payload/src/versions/drafts/getQueryDraftsSort.js'
@@ -27,7 +28,7 @@ import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
 import { compiledAccess, laneFieldAccess } from './access.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
-import { getCollectionPlan } from './plan.js'
+import { getCollectionPlan, getGlobalPlan } from './plan.js'
 import {
   comparePopulated,
   materializePopulated,
@@ -58,7 +59,7 @@ const mode: FuseMode =
       : 'on'
 
 type Exact = () => Promise<Any>
-type Op = 'count' | 'find' | 'findByID'
+type Op = 'count' | 'find' | 'findByID' | 'findGlobal'
 
 /**
  * A call the fused lane serves: its request (FUSE_CONTRACT.md section 4), its backend and what
@@ -123,6 +124,21 @@ const argKeys: Record<Op, readonly string[]> = {
     'select',
     'showHiddenFields',
     'trash',
+  ],
+  findGlobal: [
+    'data',
+    'depth',
+    'disableErrors',
+    'draft',
+    'flattenLocales',
+    'globalConfig',
+    'includeLockStatus',
+    'overrideAccess',
+    'populate',
+    'req',
+    'select',
+    'showHiddenFields',
+    'slug',
   ],
 }
 
@@ -345,6 +361,7 @@ const isSelectTree = (select: unknown, depth = 16): boolean => {
 const readRequest = ({
   currentDepth,
   depth,
+  fallbackLocale,
   fieldAccess,
   fieldAccessIDs,
   flattenLocales,
@@ -357,6 +374,8 @@ const readRequest = ({
 }: {
   currentDepth: number
   depth: number
+  /** `afterRead`'s `fallbackLocale` when it is not the request's (a global update's: `null`) */
+  fallbackLocale?: unknown
   fieldAccess: number[] | undefined
   fieldAccessIDs: Map<unknown, number>
   flattenLocales: boolean
@@ -373,7 +392,7 @@ const readRequest = ({
     auth: plan.auth,
     currentDepth,
     depth,
-    fallbackLocale: req.fallbackLocale,
+    fallbackLocale: fallbackLocale === undefined ? req.fallbackLocale : fallbackLocale,
     fieldAccess,
     flattenLocales,
     locale: req.locale,
@@ -398,7 +417,7 @@ const serializeDbArgs = (args: unknown): string | undefined => {
  */
 const encodeDb = (
   target: FusedTarget,
-  method: 'count' | 'find' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
+  method: 'count' | 'find' | 'findGlobal' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
   args: Record<string, unknown>,
   isWriteRead = false,
 ): { db: string; payload: unknown } | string => {
@@ -407,6 +426,9 @@ const encodeDb = (
   }
   if (method === 'findOneDrafts' || method === 'queryDrafts') {
     return 'draft'
+  }
+  if (method === 'findGlobal') {
+    return 'global:backend'
   }
   const db = serializeDbArgs(args)
   return db === undefined ? 'db:functions' : { db, payload: undefined }
@@ -863,6 +885,191 @@ export const fuseCount = (args: Any, exact: Exact): Promise<Any> | undefined => 
   return fused && runFused(fused, args, exact)
 }
 
+/**
+ * globals/operations/findOne.ts (FUSE_CONTRACT.md section 10): `payload.db.findGlobal` of the
+ * global's document and its `afterRead`, for a global whose read path holds no user JS (the
+ * global plan), with `overrideAccess` or a compiled read access. `isOperationResult`: the result
+ * read of a global update (src/fuse-write): its `afterRead` (`fallbackLocale: null`) on the
+ * document the write stored, whose `findGlobal` (no select, no where) is the update's stored read;
+ * the request carries the `fallbackLocale` of the update's `originalDoc`.
+ */
+const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | undefined => {
+  if (!isPlainObject(args)) {
+    return guard('global:args:object')
+  }
+  if (!hasDataProperties(args, argKeys.findGlobal)) {
+    return guard('global:args:accessor')
+  }
+  const globalConfig: Any = args.globalConfig
+  const req: Any = args.req
+  if (typeof globalConfig !== 'object' || globalConfig === null) {
+    return guard('global:args:global')
+  }
+  const requestKind = acceptedRequest(req, 0)
+  if (requestKind === undefined) {
+    return guard('req:object')
+  }
+  if (requestKind !== 'isolated' && !hasDataProperties(req, reqKeys)) {
+    return guard('req')
+  }
+  if (req.transactionID) {
+    return guard('transaction')
+  }
+  const payload: Any = req.payload
+  if (typeof payload !== 'object' || payload === null) {
+    return guard('payload')
+  }
+  const plan = getGlobalPlan(globalConfig, payload)
+  if (!plan.eligible) {
+    count(stats.ineligible, `global:${plan.reason}`)
+    return undefined
+  }
+  const {
+    slug,
+    data,
+    depth: incomingDepth,
+    disableErrors,
+    draft = false,
+    flattenLocales,
+    includeLockStatus,
+    overrideAccess = false,
+    showHiddenFields,
+  } = args
+  const incomingSelect: Any = args.select
+  if (typeof slug !== 'string' || slug !== globalConfig.slug) {
+    return guard('global:slug')
+  }
+  if (data !== undefined && !isOperationResult) {
+    return guard('data')
+  }
+  if (includeLockStatus) {
+    return guard('includeLockStatus')
+  }
+  if (draft && hasDraftsEnabled(globalConfig)) {
+    // replaceWithDraftIfAvailable
+    return guard('global:draft')
+  }
+  if (
+    !isOptionalBoolean(showHiddenFields) ||
+    !isOptionalBoolean(flattenLocales) ||
+    !isOptionalBoolean(draft) ||
+    !isOptionalBoolean(overrideAccess) ||
+    !isRequestValue(req.locale) ||
+    !isRequestValue(req.fallbackLocale)
+  ) {
+    return guard('args:values')
+  }
+  if (incomingSelect !== undefined && incomingSelect !== null && !isSelectTree(incomingSelect)) {
+    return guard('select')
+  }
+  let accessResult: unknown
+  if (!overrideAccess) {
+    if (plan.fieldAccess.length > 0) {
+      // the core passes field access functions a collection's arguments
+      return guard('global:access:field')
+    }
+  }
+  if (!overrideAccess && !isOperationResult) {
+    const evaluated = compiledAccess(plan.access, undefined, globalConfig, req)
+    if (evaluated.reason !== undefined) {
+      return guard(evaluated.reason)
+    }
+    accessResult = evaluated.value
+  }
+  const isEmptyIfMissing = !overrideAccess && accessResult !== true
+  if (isEmptyIfMissing && disableErrors) {
+    return guard('global:disableErrors')
+  }
+  const target = getFusedTarget(payload.db)
+  if (typeof target === 'string') {
+    return guard(target)
+  }
+  if (plan.id === undefined) {
+    plan.id = (getNativeEngine() as unknown as NativeFuse).fuseRegisterPlan(plan.json)
+  }
+  // `resolveSelect` without a `select` config function (the plan) returns the caller's select
+  const select = sanitizeSelect({ fields: globalConfig.flattenedFields, select: incomingSelect })
+  const depth = afterReadDepth(incomingDepth, payload.config)
+  if (!Number.isFinite(depth)) {
+    return guard('depth')
+  }
+  const fieldAccessIDs = new Map<unknown, number>()
+  const population =
+    depth && 1 <= depth && plan.hasRelations
+      ? populationRequest({
+          args,
+          currentDepth: 1,
+          depth,
+          // updateGlobal's afterRead gets its `draft` as given (findOne's defaults to `false`)
+          draft: isOperationResult ? args.draft : draft,
+          fieldAccessIDs,
+          // updateGlobal passes its `overrideAccess` as given
+          ownOverrideAccess: isOperationResult ? args.overrideAccess : overrideAccess,
+          payload,
+          plan,
+          req,
+          target,
+        })
+      : undefined
+  if (typeof population === 'string') {
+    return guard(population)
+  }
+  const db = encodeDb(
+    target,
+    'findGlobal',
+    {
+      slug,
+      locale: req.locale,
+      select,
+      where: overrideAccess || isOperationResult ? undefined : accessResult,
+    },
+    isOperationResult,
+  )
+  if (typeof db === 'string') {
+    return guard(db)
+  }
+  const selectMode = select ? getSelectMode(select) : undefined
+  const dropGlobalType = Boolean(
+    select &&
+    ((selectMode === 'include' && !select.globalType) ||
+      (selectMode === 'exclude' && select.globalType === false)),
+  )
+  const read = readRequest({
+    currentDepth: 1,
+    depth,
+    fallbackLocale: isOperationResult ? null : req.fallbackLocale,
+    fieldAccess: undefined,
+    fieldAccessIDs,
+    flattenLocales: flattenLocales === undefined ? true : flattenLocales,
+    payload,
+    plan,
+    req,
+    select,
+    showHiddenFields: Boolean(showHiddenFields),
+  }).slice(0, -1)
+  const missing = isEmptyIfMissing ? 'empty' : 'read'
+  const original = isOperationResult
+    ? `"originalFallbackLocale":${JSON.stringify(req.fallbackLocale ?? null)},`
+    : ''
+  const request = `{"op":"findGlobal","plan":${plan.id},"db":${db.db},"missing":"${missing}","dropGlobalType":${dropGlobalType},${original}${read}${population ? `,"pop":${population.json}` : ''}}`
+  return {
+    functions: isOperationResult ? [...fieldAccessIDs.values()] : undefined,
+    op: 'findGlobal',
+    payload: db.payload,
+    population: population?.context,
+    request,
+    target,
+  }
+}
+
+export const fuseFindGlobal = (args: Any, exact: Exact): Promise<Any> | undefined => {
+  if (mode === 'off') {
+    return undefined
+  }
+  const fused = buildFindGlobalRequest(args)
+  return fused && runFused(fused, args, exact, args.globalConfig)
+}
+
 const runNative = ({
   payload,
   request,
@@ -879,12 +1086,18 @@ const runNative = ({
   }
 }
 
-const runFused = (fused: Fused, args: Any, exact: Exact): Promise<Any> | undefined => {
+/** `owner`: the collection (or global config) the populate backoff is kept for. */
+const runFused = (
+  fused: Fused,
+  args: Any,
+  exact: Exact,
+  owner: object = args.collection,
+): Promise<Any> | undefined => {
   if (mode === 'shadow') {
     return shadow(fused, args, exact)
   }
   const backoffKey = populateBackoffKey(fused, args)
-  if (backoffKey && isBackingOff(args.collection, backoffKey)) {
+  if (backoffKey && isBackingOff(owner, backoffKey)) {
     return guard('backoff:populate:related')
   }
   const text = runNative(fused)
@@ -892,13 +1105,13 @@ const runFused = (fused: Fused, args: Any, exact: Exact): Promise<Any> | undefin
     // an asynchronous backend: a bail continues on the exact lane
     return text.then((resolved) => {
       if (backoffKey) {
-        notePopulated(args.collection, backoffKey, resolved)
+        notePopulated(owner, backoffKey, resolved)
       }
       return settle(fused, resolved, args) ?? exact()
     })
   }
   if (backoffKey) {
-    notePopulated(args.collection, backoffKey, text)
+    notePopulated(owner, backoffKey, text)
   }
   return settle(fused, text, args)
 }
@@ -1035,6 +1248,7 @@ const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
  * `run_document`), the accepted request kinds, compiled access, and the result's
  * materialization (with population's dataloader priming) or plain value (shadow mode).
  */
+export const fusedGlobalResultRequest = (args: Any) => buildFindGlobalRequest(args, true)
 export const fusedFindByIDRequest = (
   args: Any,
   storedAccess?: unknown,
@@ -1149,7 +1363,7 @@ export const fusedPageRequest = (
   }
 }
 
-const textRequestBuilders: Record<Op, (args: Any) => Fused | undefined> = {
+const textRequestBuilders: Record<Exclude<Op, 'findGlobal'>, (args: Any) => Fused | undefined> = {
   count: buildCountRequest,
   find: (args) => buildFindRequest(args, true),
   findByID: (args) => buildFindByIDRequest(args, false, true),

@@ -669,7 +669,8 @@ fn run_validator(
   let value = run.heap.borrow().export(value);
   let extras: [(&str, JsVal); 7] = [
     ("id", run.id.clone().unwrap_or_default()),
-    ("collectionSlug", JsVal::str(&*run.plan.slug)),
+    // a global's beforeChange gets `collection: null` (`collectionSlug: collection?.slug`)
+    ("collectionSlug", if run.plan.global { JsVal::Undefined } else { JsVal::str(&*run.plan.slug) }),
     ("event", JsVal::str("submit")),
     ("operation", JsVal::str(run.operation.name())),
     ("overrideAccess", JsVal::Bool(run.override_access)),

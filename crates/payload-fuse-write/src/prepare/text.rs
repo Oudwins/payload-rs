@@ -21,7 +21,7 @@ use payload_mongo_driver::mongodb::bson::Document;
 
 use super::plan::decode;
 use super::plan::WritePlan;
-use super::{Bail, IdUse, Prepared, RecordedEntropy, UpdateInput, WriteCtx, prepare_create, prepare_update};
+use super::{Bail, IdUse, Prepared, RecordedEntropy, UpdateInput, WriteCtx, prepare_create, prepare_global_update, prepare_update};
 
 fn hex(doc: &Document) -> Result<String, Bail> {
   let mut bytes = Vec::new();
@@ -161,6 +161,17 @@ pub fn prepare_update_request(plan: &WritePlan, request_json: &str, input: &Upda
   Ok(DriverPrepared { prepared, left, context_writes })
 }
 
+/// `prepare_global_update` with the request `request_json` (this module's format, without `id`;
+/// `stored`, `docWithLocales`, `originalDoc` come from `input`, the global's stored document).
+pub fn prepare_global_update_request(plan: &WritePlan, request_json: &str, input: &UpdateInput) -> Result<DriverPrepared, Bail> {
+  let mut request = parse(request_json)?;
+  let data = request.data.clone();
+  let prepared = prepare_global_update(plan, &data, input, &mut request.ctx())?;
+  let left = request.left();
+  let context_writes = format!("[{}]", context_writes_text(&prepared).join(","));
+  Ok(DriverPrepared { prepared, left, context_writes })
+}
+
 /// `prepare_create` with the request `request_json` (this module's format), for the create driver
 /// (crates/payload-fuse-write `ops`, which runs it inside the fused write).
 pub fn prepare_create_request(plan: &WritePlan, request_json: &str) -> Result<DriverPrepared, Bail> {
@@ -197,6 +208,17 @@ fn run(plan_json: &str, request_json: &str, stored: Option<&[u8]>) -> Result<Str
       };
       let id = value(&request.json, "id")?;
       prepare_update(&plan, &id, &data, &input, &mut request.ctx())?
+    }
+    Some("updateGlobal") => {
+      let stored = stored.ok_or_else(|| Bail::new("request:stored"))?;
+      let stored = Document::from_reader(stored).map_err(|e| Bail::new(format!("request:stored:{e}")))?;
+      let input = UpdateInput {
+        doc_with_locales: value(&request.json, "docWithLocales")?,
+        original_doc: value(&request.json, "originalDoc")?,
+        current_doc: None,
+        stored,
+      };
+      prepare_global_update(&plan, &data, &input, &mut request.ctx())?
     }
     _ => return Err(Bail::new("request:op")),
   };

@@ -389,6 +389,9 @@ pub struct Localization {
 #[derive(Debug)]
 pub struct WritePlan {
   pub slug: String,
+  /// A global's plan (FUSED_WRITES.md section 14): `slug` is the global's, `schema` its
+  /// discriminator schema of the globals model.
+  pub global: bool,
   pub localization: Option<Localization>,
   pub timestamps: bool,
   pub allow_additional_keys: bool,
@@ -473,6 +476,7 @@ pub fn decode(text: &str) -> Result<WritePlan, String> {
     drafts,
     allow_additional_keys: flag("allowAdditionalKeys"),
     allow_id_on_create: flag("allowIDOnCreate"),
+    global: flag("global"),
     default_id_type: json.get("defaultIDType").map(JsVal::from_json).unwrap_or_default(),
     fields,
     global_blocks: match json.get("globalBlocks") {

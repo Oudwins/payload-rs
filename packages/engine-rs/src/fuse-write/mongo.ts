@@ -30,7 +30,7 @@ import type { FusedWriteTarget, WriteResult } from './targets.js'
 import { buildQuery } from '../../../db-mongodb/src/queries/buildQuery.js'
 import { buildSortParam } from '../../../db-mongodb/src/queries/buildSortParam.js'
 import { buildProjectionFromSelect } from '../../../db-mongodb/src/utilities/buildProjectionFromSelect.js'
-import { getCollection } from '../../../db-mongodb/src/utilities/getEntity.js'
+import { getCollection, getGlobal } from '../../../db-mongodb/src/utilities/getEntity.js'
 import { transform } from '../../../db-mongodb/src/utilities/transform.js'
 import { sanitizeSortQuery } from '../../../payload/src/collections/operations/utilities/sanitizeSortQuery.js'
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
@@ -48,6 +48,7 @@ import {
 import { sanitizeInternalFields } from '../../../payload/src/utilities/sanitizeInternalFields.js'
 import { buildAllLocalesPublicationHookDoc } from '../../../payload/src/versions/allLocalesPublicationStatus.js'
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
+import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlobalFields.js'
 import { appendVersionToQueryKey } from '../../../payload/src/versions/drafts/appendVersionToQueryKey.js'
 import { loadCoreRuntimeAddon } from '../addon.js'
 import { busyPoll } from '../busyPoll.js'
@@ -189,6 +190,7 @@ export const registerFusedMongoWriteTarget = ({
     }
     const target: FusedWriteTarget = {
       backend: 'mongodb',
+      callerData: (text) => decodeTree(JSON.parse(text)),
       committed: (text, slug) => committedDocuments(lane, text, slug),
       contextWrites: (text) =>
         JSON.parse(text).map(([key, value]: Any) => [key, decodeTree(value)]),
@@ -199,6 +201,7 @@ export const registerFusedMongoWriteTarget = ({
         isTSPrepare
           ? prepareCreateTS(lane, args, data, context)
           : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID, requestText)),
+      prepareGlobalUpdate: (args) => prepareGlobalUpdate(lane, args),
       readState: (state) => busyPoll(fuseWriteMongoState(lane.clientID, state)),
       rowIdClass: rowIdClass(),
       run: ({ op, read, state }) => {
@@ -1648,4 +1651,183 @@ const newDocument = async (lane: DriverLane, Model: Any, data: Any) => {
   }
   doc.$__version(true, obj)
   return { doc, obj }
+}
+
+const globalTemplates = new WeakMap<object, Promise<string | Uint8Array>>()
+
+/**
+ * The cast filters of a global's `updateGlobal` statements, as db-mongodb builds them and mongoose
+ * casts them, once per global config: `q` the `{ globalType }` of `findOneAndUpdate`, `lf` the
+ * locks of `checkDocumentLockStatus({ globalSlug })`, `mf` `enforceMaxVersions`' find (db-mongodb
+ * `findGlobalVersions` with `limit: 1, page: max + 1, pagination: false, sort: '-updatedAt'`, as the
+ * driver lane sends it), `md` its `deleteVersions({ globalSlug })` with the sentinel date `ms`.
+ */
+const globalTemplate = (lane: DriverLane, globalConfig: Any) => {
+  let template = globalTemplates.get(globalConfig)
+  if (!template) {
+    template = buildGlobalTemplate(lane, globalConfig).catch(() => 'template')
+    globalTemplates.set(globalConfig, template)
+  }
+  return template
+}
+
+const buildGlobalTemplate = async (lane: DriverLane, globalConfig: Any) => {
+  const adapter = lane.view
+  const config = adapter.payload.config
+  const slug = globalConfig.slug
+  const { Model } = getGlobal({ adapter, globalSlug: slug })
+  const parts: Record<string, unknown> = { q: castFilter(Model, { globalType: slug }) }
+  const locks = adapter.payload.collections[lockedDocumentsCollectionSlug]
+  if (locks) {
+    const LockModel = getCollection({
+      adapter,
+      collectionSlug: lockedDocumentsCollectionSlug,
+    }).Model
+    parts.lf = castFilter(
+      LockModel,
+      await buildQuery({
+        adapter,
+        collectionSlug: lockedDocumentsCollectionSlug,
+        fields: locks.config.flattenedFields,
+        where: { globalSlug: { equals: slug } },
+      }),
+    )
+  }
+  if (globalConfig.versions) {
+    const VersionModel: Any = getGlobal({ adapter, globalSlug: slug, versions: true }).Model
+    const fields = buildVersionGlobalFields(config, globalConfig, true)
+    const max = getVersionsMax(globalConfig)
+    if (max > 0) {
+      if (adapter.collation || lane.paginate.options !== undefined) {
+        return 'template:max-versions'
+      }
+      parts.mf = versionsFindSpec(
+        lane,
+        fields,
+        VersionModel,
+        await buildQuery({ adapter, fields, where: {} }),
+        max,
+      )
+      parts.md = castFilter(
+        VersionModel,
+        await buildQuery({
+          adapter,
+          fields,
+          where: { updatedAt: { less_than_equal: sentinelDate.toISOString() } },
+        }),
+      )
+      parts.ms = sentinelDate
+    }
+  }
+  return lane.BSON.serialize(parts)
+}
+
+/**
+ * An `updateGlobal` request (crates/payload-fuse-write `by_id`, `op: 'updateGlobal'`,
+ * FUSED_WRITES.md section 14): the global's cast filters, the lock check, the versions collection
+ * and WP-I's plan of the global with the prepare request (its readings taken here, in upstream's
+ * order: row ids, `dataToUpdate`'s `now`, mongoose's `now` of the `findOneAndUpdate`, with
+ * versions `saveVersion`'s `now` and the version's `_id`).
+ */
+const prepareGlobalUpdate = async (lane: DriverLane, args: Any) => {
+  const { globalConfig, req } = args
+  const slug = globalConfig.slug
+  const adapter = lane.view
+  const { Model } = getGlobal({ adapter, globalSlug: slug })
+  if (!isPristineModel(lane, Model) || mongooseBlocksLane(lane, Model)) {
+    return 'mongo:model'
+  }
+  const VersionModel = globalConfig.versions
+    ? getGlobal({ adapter, globalSlug: slug, versions: true }).Model
+    : undefined
+  if (VersionModel && !isPristineModel(lane, VersionModel)) {
+    return 'mongo:model:versions'
+  }
+  const locks = pristineModel(lane, lockedDocumentsCollectionSlug)
+  if (locks === 'model') {
+    return 'mongo:model:internal'
+  }
+  const template = await globalTemplate(lane, globalConfig)
+  if (typeof template === 'string') {
+    return `mongo:${template}`
+  }
+  const plan = globalWritePlanOf(globalConfig, req.payload)
+  if (plan.json === undefined) {
+    return `plan:${plan.reason}`
+  }
+  const fieldAccess = fieldAccessRequest(plan, 'update', args)
+  if (typeof fieldAccess === 'string') {
+    return fieldAccess
+  }
+  const planID = writePlanID(plan, plan.json)
+  if (planID === undefined) {
+    return 'prepare:addon'
+  }
+  const timestamps = Model.schema.options.timestamps
+  if (typeof timestamps === 'object' && timestamps !== null && 'currentTime' in timestamps) {
+    return 'mongo:currentTime'
+  }
+  const readings = captureUpdateReadings(lane, globalConfig.fields, args.data, {
+    hasTimestamps: Boolean(timestamps),
+    hasVersions: Boolean(VersionModel),
+    isSavingDraft: false,
+  })
+  if (!readings) {
+    return 'ctx:rows'
+  }
+  // checkDocumentLockStatus: locking needs the collection and `lockDocuments !== false`
+  const lockModel = globalConfig.lockDocuments !== false ? locks : undefined
+  const request: Record<string, unknown> = {
+    c: Model.collection.collectionName,
+    g: slug,
+    op: 'updateGlobal',
+    t: template,
+    wp: planID,
+  }
+  if (lockModel) {
+    request.lc = lockModel.collection.collectionName
+    request.lfind = args.overrideLock === false
+  }
+  if (VersionModel) {
+    request.vc = VersionModel.collection.collectionName
+  }
+  try {
+    const user = req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined
+    request.p = `${JSON.stringify({
+      clock: readings.clock,
+      context: encodeTree(req.context),
+      data: encodeTree(args.data),
+      draft: Boolean(args.draft),
+      fallbackLanguage: req.i18n?.fallbackLanguage,
+      fieldAccess,
+      ids: readings.ids,
+      language: req.i18n?.language ?? 'en',
+      locale:
+        req.payload.config.localization && typeof req.locale === 'string' ? req.locale : undefined,
+      op: 'updateGlobal',
+      overrideAccess: Boolean(args.overrideAccess),
+    }).slice(0, -1)}${requestMember(plan, req)}${user ? `,"user":${JSON.stringify(user)}` : ''}}`
+  } catch {
+    return 'prepare:encode'
+  }
+  const reads = [
+    { c: Model.collection.collectionName, f: { globalType: slug } },
+    ...(VersionModel ? [{ c: VersionModel.collection.collectionName, f: {}, s: { _id: 1 } }] : []),
+    ...(lockModel
+      ? [{ c: lockModel.collection.collectionName, f: { globalSlug: slug }, s: { _id: 1 } }]
+      : []),
+  ]
+  return { op: lane.BSON.serialize(request), state: () => lane.BSON.serialize({ r: reads }) }
+}
+
+const globalWritePlans = new WeakMap<object, WritePlanResult>()
+
+/** WP-I's write plan of a global (writePlan.ts), rebuilt when a property it assumed changed. */
+const globalWritePlanOf = (globalConfig: Any, payload: Any) => {
+  let plan = globalWritePlans.get(globalConfig)
+  if (!plan || plan.volatile.some(([object, key, expected]) => object[key] !== expected)) {
+    plan = buildWritePlan({ global: globalConfig, payload })
+    globalWritePlans.set(globalConfig, plan)
+  }
+  return plan
 }

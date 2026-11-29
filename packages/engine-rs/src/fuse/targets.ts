@@ -17,7 +17,7 @@ export type FusedTarget = {
    * `queryDrafts` and its `findOne`). Only targets with `encode` serve these two.
    */
   encode?: (
-    method: 'count' | 'find' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
+    method: 'count' | 'find' | 'findGlobal' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
     args: Record<string, unknown>,
     isWriteRead: boolean,
   ) => { db: string; payload: unknown } | string

@@ -46,6 +46,8 @@ enum Op {
   Find,
   FindByID,
   Count,
+  /// globals/operations/findOne.ts (FUSE_CONTRACT.md section 10)
+  FindGlobal,
 }
 
 /// An operation decoded from the request JSON (FUSE_CONTRACT.md section 4).
@@ -72,6 +74,26 @@ struct Request {
   access_req: Option<payload_fn_ir::Value>,
   /// the compiled functions the operation used (`after_read::lane_call`)
   checked: std::sync::Mutex<Vec<payload_fn_ir::FnId>>,
+  /// findGlobal: without a stored document, `{}` is the result (`missing: "empty"`: no
+  /// `overrideAccess` and an access result other than `true`) instead of `afterRead` of `{}`
+  missing_empty: bool,
+  /// findGlobal: the select removes the document's `globalType` (`dropGlobalType`)
+  drop_global_type: bool,
+  /// A global update's result read: the `fallbackLocale` of its `originalDoc`
+  /// (`originalFallbackLocale`, the request's; [`after_read_global_original`])
+  original_fallback: Fallback,
+}
+
+/// A `fallbackLocale` of the request (`req.fallbackLocale` as the operation passes it).
+fn fallback_of(value: &JsVal) -> FuseResult<Fallback> {
+  Ok(match value {
+    JsVal::Str(s) if !s.is_empty() => Fallback::One(s.to_string()),
+    JsVal::Arr(items) => Fallback::Many(
+      items.iter().map(|s| s.as_str().map(str::to_string).ok_or_else(|| Bail::new("request:fallback"))).collect::<FuseResult<_>>()?,
+    ),
+    JsVal::Undefined | JsVal::Null | JsVal::Bool(false) | JsVal::Str(_) => Fallback::None,
+    _ => return Err(Bail::new("request:fallback")),
+  })
 }
 
 fn decode_request(text: &str) -> FuseResult<Request> {
@@ -93,6 +115,7 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     Some("find") => Op::Find,
     Some("findByID") => Op::FindByID,
     Some("count") => Op::Count,
+    Some("findGlobal") => Op::FindGlobal,
     _ => return Err(Bail::new("request:op")),
   };
   let plan_id = request.get("plan").as_num().filter(|n| *n >= 0.0 && n.fract() == 0.0).ok_or_else(|| Bail::new("request:plan"))?;
@@ -107,14 +130,7 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
       wrapper.get("root").clone()
     }
   };
-  let fallback = match request.get("fallbackLocale") {
-    JsVal::Str(s) if !s.is_empty() => Fallback::One(s.to_string()),
-    JsVal::Arr(items) => Fallback::Many(
-      items.iter().map(|s| s.as_str().map(str::to_string).ok_or_else(|| Bail::new("request:fallback"))).collect::<FuseResult<_>>()?,
-    ),
-    JsVal::Undefined | JsVal::Null | JsVal::Bool(false) | JsVal::Str(_) => Fallback::None,
-    _ => return Err(Bail::new("request:fallback")),
-  };
+  let fallback = fallback_of(request.get("fallbackLocale"))?;
   let num = |key: &str, default: f64| request.get(key).as_num().unwrap_or(default);
   let flag = |key: &str| matches!(request.get(key), JsVal::Bool(true));
   let select = match request.get("select") {
@@ -150,6 +166,9 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     field_access,
     access_req,
     checked: Default::default(),
+    missing_empty: matches!(request.get("missing").as_str(), Some("empty")),
+    original_fallback: fallback_of(request.get("originalFallbackLocale"))?,
+    drop_global_type: flag("dropGlobalType"),
   })
 }
 
@@ -336,6 +355,24 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       write_result(&doc, run.as_ref())
     }
     Op::Count => write::to_json(&session.count(&request.db)?),
+    Op::FindGlobal => {
+      let found = session.find_one_planned(&request.db, &request.plan)?;
+      // `hasDoc = docFromDB && Object.keys(docFromDB).length > 0`
+      let has_doc = matches!(&found, JsVal::Obj(props) if !props.is_empty());
+      if !has_doc && request.missing_empty {
+        return Ok("{}".to_string());
+      }
+      let mut doc = if has_doc { found } else { JsVal::obj(Default::default()) };
+      if request.drop_global_type && doc.get("globalType").truthy() {
+        obj_mut(&mut doc).ok_or_else(|| Bail::new("findGlobal:doc"))?.shift_remove("globalType");
+      }
+      let mut run = request.population.as_ref().map(|pop| PopRun::new(pop, &request.checked));
+      let loads = after_read_docs(&args, std::slice::from_mut(&mut doc), select, request.select_mode, run.as_mut())?;
+      if let Some(run) = run.as_mut() {
+        resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
+      }
+      write_result(&doc, run.as_ref())
+    }
   }
 }
 
@@ -356,6 +393,27 @@ pub fn after_read_original(request_json: &str, doc: &mut JsVal) -> FuseResult<()
     depth: 0.0,
     current_depth: 1.0,
     // `overrideAccess: true`: no field access applies
+    field_access: None,
+  };
+  after_read::after_read(&args, doc, None, None)
+}
+
+/// The global update's `originalDoc` (globals/operations/update.ts): `afterRead({ depth: 0, doc,
+/// fallbackLocale: req.fallbackLocale, overrideAccess: true, showHiddenFields, ... })` on `doc` (a
+/// copy of the stored global after the read transform), with the global plan, locales and
+/// `showHiddenFields` of the fused request `request_json` (the write's result read, which carries
+/// the request's fallback as `originalFallbackLocale`). FUSED_WRITES.md section 14.
+pub fn after_read_global_original(request_json: &str, doc: &mut JsVal) -> FuseResult<()> {
+  let request = decode_request(request_json)?;
+  let args = ReadArgs {
+    plan: &request.plan,
+    locale: request.locale.clone(),
+    fallback: request.original_fallback.clone(),
+    localization: request.localization,
+    flatten_locales: true,
+    show_hidden: request.show_hidden,
+    depth: 0.0,
+    current_depth: 1.0,
     field_access: None,
   };
   after_read::after_read(&args, doc, None, None)

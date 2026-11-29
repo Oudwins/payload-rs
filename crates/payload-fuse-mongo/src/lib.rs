@@ -456,6 +456,16 @@ pub fn update_inputs(
   Ok((doc_with_locales, original))
 }
 
+/// [`update_inputs`] of a global update (FUSED_WRITES.md section 14): `globalJSON` (the stored
+/// global after the read transform) and its `originalDoc`
+/// (`payload_fuse::after_read_global_original`).
+pub fn global_update_inputs(plan_id: u32, reads: &MongoReads, raw: &RawDocument, request_json: &str) -> FuseResult<(JsVal, JsVal)> {
+  let doc_with_locales = read_transformed(plan_id, reads, raw, false)?;
+  let mut original = doc_with_locales.clone();
+  payload_fuse::after_read_global_original(request_json, &mut original)?;
+  Ok((doc_with_locales, original))
+}
+
 /// The document `raw` after db-mongodb's read transform (`lean_with_id`: as `payload.db.find`
 /// returns it), with the transform plan `plan_id` and the flags of `reads`: what a fused write's
 /// result read runs `afterRead` on.

@@ -22,12 +22,14 @@ import { sanitizeSortQuery } from '../../../payload/src/collections/operations/u
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { sanitizeWhereQuery } from '../../../payload/src/database/sanitizeWhereQuery.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
+import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { requestTextMemo } from '../compile/snapshot.js'
 import {
   canonicalRead,
   canonicalResult,
   evaluateCompiledAccess,
   fusedFindByIDRequest,
+  fusedGlobalResultRequest,
   fusedPageRequest,
   fusedResultValue,
   isAcceptedRequest,
@@ -1780,6 +1782,307 @@ const shadowBulk = async (checked: CheckedBulk, name: BulkName, args: Any, exact
     if (fallback) {
       compare('committed-result', result, fallback.value, false)
     }
+  }
+  return result
+}
+
+/** Keys of the global `update` operation args (all must be data properties). */
+const globalUpdateArgKeys = [
+  'autosave',
+  'data',
+  'depth',
+  'disableTransaction',
+  'draft',
+  'globalConfig',
+  'overrideAccess',
+  'overrideLock',
+  'populate',
+  'publishAllLocales',
+  'req',
+  'select',
+  'showHiddenFields',
+  'slug',
+  'unpublishAllLocales',
+]
+
+/**
+ * The fused `updateGlobal` (globals/operations/update.ts, FUSED_WRITES.md section 14): called first
+ * by the `globalUpdate` drop-in of src/ops-global; `undefined` when the call runs on the exact lane.
+ */
+export const fuseGlobalUpdate = (args: Any, exact: Exact) => {
+  if (mode === 'off') {
+    return undefined
+  }
+  if (!isPlainObject(args)) {
+    return guard('global:args')
+  }
+  let checked: ReturnType<typeof checkGlobalUpdate>
+  try {
+    checked = checkGlobalUpdate(args)
+  } catch {
+    return guard('error')
+  }
+  if (!checked) {
+    return undefined
+  }
+  return mode === 'shadow'
+    ? serializedPerDocument(`global:${String(args.slug)}`, () =>
+        shadowGlobalUpdate(checked, args, exact),
+      )
+    : runGlobalUpdate(checked, args, exact)
+}
+
+/** The args of a global update's result read (its `afterRead`, `fusedGlobalResultRequest`). */
+const globalResultRead = (args: Any) =>
+  fusedGlobalResultRequest({
+    slug: args.slug,
+    data: args.data,
+    depth: args.depth,
+    draft: args.draft,
+    globalConfig: args.globalConfig,
+    overrideAccess: args.overrideAccess,
+    populate: args.populate,
+    req: args.req,
+    showHiddenFields: args.showHiddenFields,
+  })
+
+/**
+ * The guards of a fused `updateGlobal`: the by-id update's (inert data, accepted `req`, no
+ * transaction, no `select`, no `autosave` / `publishAllLocales` / `unpublishAllLocales`), no drafts
+ * (`getLatestGlobalVersion` reads the latest version, saveVersion's draft saves), no `id` /
+ * `globalType` in the data, and without `overrideAccess` a compiled update access that returns
+ * `true` (a where constraint reads the global twice and may throw `Forbidden`).
+ */
+const checkGlobalUpdate = (args: Any) => {
+  if (!hasDataProperties(args, globalUpdateArgKeys)) {
+    return guard('args')
+  }
+  const { data, globalConfig, req } = args
+  if (typeof globalConfig !== 'object' || globalConfig === null || !isAcceptedRequest(req)) {
+    return guard('args:req')
+  }
+  if (args.slug !== globalConfig.slug) {
+    return guard('global:slug')
+  }
+  if (req.transactionID) {
+    return guard('transaction')
+  }
+  if (args.disableTransaction) {
+    return guard('disableTransaction')
+  }
+  if (args.select !== undefined && args.select !== null) {
+    return guard('select')
+  }
+  if (!isPlainObject(req.context)) {
+    return guard('context')
+  }
+  if (args.autosave || args.publishAllLocales !== undefined || args.unpublishAllLocales) {
+    return guard('args:options')
+  }
+  if (hasDraftsEnabled(globalConfig)) {
+    return guard('global:drafts')
+  }
+  if (!isPlainObject(data) || !isInertTree(data, false)) {
+    return guard('data')
+  }
+  if ('id' in data || '_id' in data || 'globalType' in data) {
+    return guard('data:id')
+  }
+  const payload = req.payload
+  if (!args.overrideAccess) {
+    const evaluated = evaluateCompiledAccess(
+      globalConfig.access?.update,
+      { id: undefined, collectionConfig: globalConfig, data, req },
+      requestTextMemo(),
+    )
+    if (evaluated.reason !== undefined) {
+      return guard(evaluated.reason)
+    }
+    if (evaluated.value !== true) {
+      return guard('global:access:where')
+    }
+  }
+  const target = getFusedWriteTarget(payload.db)
+  if (typeof target === 'string') {
+    return guard(target)
+  }
+  const read = globalResultRead(args)
+  if (!read) {
+    return guard('read')
+  }
+  return { payload, read, target }
+}
+
+type CheckedGlobal = { read: FusedRead } & Checked
+
+/** What preparing and running a fused updateGlobal produced (a string: a bail). */
+const fusedGlobalUpdate = async (
+  { read: checkedRead, target }: CheckedGlobal,
+  args: Any,
+  isShadow: boolean,
+) => {
+  // outside the shadow nothing ran since the guards built the read on the same arguments
+  const read = isShadow ? globalResultRead(args) : checkedRead
+  if (!read) {
+    return { bail: 'read' }
+  }
+  const prepared = await target.prepareGlobalUpdate(args)
+  if (typeof prepared === 'string') {
+    return { bail: prepared }
+  }
+  const result = await target.run({
+    op: prepared.op,
+    read,
+    state: isShadow ? prepared.state() : undefined,
+  })
+  return { read, result, state: prepared.state }
+}
+
+/**
+ * The value of a global update's fused result: saveVersion's version has `id = result.parent`,
+ * `undefined` for a global (the native result holds `""` in its place).
+ */
+const globalResultValue = (value: Any, args: Any) => {
+  if (args.globalConfig.versions && typeof value === 'object' && value !== null) {
+    value.id = undefined
+  }
+  return value
+}
+
+const runGlobalUpdate = async (checked: CheckedGlobal, args: Any, exact: Exact) => {
+  let outcome: Awaited<ReturnType<typeof fusedGlobalUpdate>>
+  try {
+    outcome = await fusedGlobalUpdate(checked, args, false)
+  } catch {
+    count(stats.bails, 'prepare:threw')
+    return exact()
+  }
+  if (outcome.bail !== undefined) {
+    count(stats.bails, outcome.bail)
+    return exact()
+  }
+  const [text, , contextWrites, callerData] = outcome.result
+  if (isBail(text)) {
+    if (text.charCodeAt(1) === 33) {
+      // the commit failed after the statements were sent: its outcome is unknown, like upstream's
+      count(stats.bails, 'commit')
+      throw new Error(safeMessage(text.slice(2)))
+    }
+    count(stats.bails, text.slice(1))
+    return exact()
+  }
+  count(stats.hits, 'updateGlobal')
+  if (contextWrites) {
+    for (const [key, value] of checked.target.contextWrites(contextWrites)) {
+      args.req.context[key] = value
+    }
+  }
+  if (callerData) {
+    // upstream's beforeValidate works on the caller's `data` itself
+    replayInto(args.data, checked.target.callerData(callerData))
+  }
+  const result = globalResultValue(
+    materializeFusedResult(withLoadTransaction(outcome.read, randomUUID()), text),
+    args,
+  )
+  // upstream's `commitTransaction` deletes the id `initTransaction` set (after the nested finds)
+  delete args.req.transactionID
+  return result
+}
+
+const shadowGlobalUpdate = async (checked: CheckedGlobal, args: Any, exact: Exact) => {
+  installReplay()
+  installObjectIdReplay(checked.target.objectIdClass)
+  installBsonObjectIdReplay(checked.target.rowIdClass)
+  const tapes = createReplayTapes()
+  let dataBefore: Any
+  let contextBefore: Any
+  try {
+    dataBefore = structuredClone(args.data)
+    contextBefore = structuredClone(args.req.context)
+  } catch {
+    count(stats.guards, 'context')
+    return exact()
+  }
+  let outcome: Awaited<ReturnType<typeof fusedGlobalUpdate>> | undefined
+  let fusedError: unknown
+  try {
+    outcome = await tapes.reference(() => fusedGlobalUpdate(checked, args, true))
+  } catch (error) {
+    fusedError = error
+  }
+  const report = (difference: Record<string, unknown>) =>
+    recordDiff({ ...difference, collection: `global:${String(args.slug)}`, op: 'updateGlobal' })
+  if (outcome?.bail !== undefined) {
+    count(stats.bails, outcome.bail)
+    return exact()
+  }
+  const text = outcome?.result[0]
+  if (isBail(text)) {
+    count(stats.bails, text.slice(1))
+    return exact()
+  }
+  let result: Any
+  try {
+    result = await tapes.candidate(exact)
+  } catch (error) {
+    if (fusedError === undefined) {
+      report({ kind: 'exact-threw', message: errorSummary(error) })
+    } else if (errorSummary(fusedError) === errorSummary(error)) {
+      count(stats.sameError, 'updateGlobal')
+    } else {
+      report({ exact: errorSummary(error), fused: errorSummary(fusedError), kind: 'error' })
+    }
+    throw error
+  }
+  if (fusedError !== undefined || !outcome || typeof text !== 'string') {
+    report({ fused: errorSummary(fusedError), kind: 'fused-threw' })
+    return result
+  }
+  count(stats.hits, 'updateGlobal')
+  const unmatched = Object.fromEntries(
+    Object.entries(tapes.unmatched()).filter(
+      ([channel, reads]) => channel !== 'uuids' || reads.recorded > 0,
+    ),
+  )
+  if (Object.keys(unmatched).length > 0) {
+    report({ kind: 'readings', unmatched })
+  }
+  const exactState = await checked.target.readState(outcome.state())
+  const fusedState = outcome.result[1] ?? ''
+  if (exactState !== fusedState) {
+    report({ kind: 'state', ...firstDifference(exactState, fusedState) })
+  }
+  const exactText = canonical(result)
+  const fusedText = canonical(globalResultValue(fusedResultValue(text), args))
+  if (exactText !== fusedText) {
+    report({ kind: 'result', ...firstDifference(exactText, fusedText) })
+  }
+  const loaded = withLoadTransaction(outcome.read, exactLoadTransaction(args.req))
+  if (text.charCodeAt(0) === 35 /* # */ && loaded.population) {
+    const difference = await comparePopulated(text, loaded.population, result)
+    if (difference) {
+      report({ ...difference })
+    }
+  }
+  // the fused lane's data and context writes replayed onto the state before the call must equal
+  // what the exact lane left
+  const callerData = outcome.result[3]
+  if (callerData) {
+    replayInto(dataBefore, checked.target.callerData(callerData))
+  }
+  if (canonical(dataBefore) !== canonical(args.data)) {
+    report({ kind: 'data', ...firstDifference(canonical(args.data), canonical(dataBefore)) })
+  }
+  const contextWrites = outcome.result[2]
+  if (contextWrites) {
+    for (const [key, value] of checked.target.contextWrites(contextWrites)) {
+      contextBefore[key] = value
+    }
+  }
+  const contextAfter = canonical(args.req.context)
+  if (canonical(contextBefore) !== contextAfter) {
+    report({ kind: 'context', ...firstDifference(contextAfter, canonical(contextBefore)) })
   }
   return result
 }

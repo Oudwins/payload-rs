@@ -3,6 +3,7 @@ import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadO
 import { slug } from '../../../payload/src/fields/validations.js'
 import { getVersionsMax } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
+import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlobalFields.js'
 import { compileFunction } from '../compile/compileFunction.js'
 import { encodeSnapshot, snapshot } from '../compile/snapshot.js'
 import { isInertTree } from '../fuse/inert.js'
@@ -111,6 +112,8 @@ const collectionHookNames = [
 
 type Builder = {
   fieldAccess: FieldAccess[]
+  /** A global's plan: compiled user functions are not modelled with a global's arguments. */
+  isGlobal: boolean
   /** Planning the fields of array / block rows (their functions run per row). */
   isInRows: boolean
   payload: Any
@@ -129,9 +132,19 @@ const watch = (builder: Builder, object: Any, key: PropertyKey) => {
   return value
 }
 
-export const buildWritePlan = ({ collection, payload }: { collection: Any; payload: Any }) => {
+export const buildWritePlan = ({
+  collection,
+  global,
+  payload,
+}: {
+  collection?: Any
+  /** a global's sanitized config instead of `collection` (FUSED_WRITES.md section 14) */
+  global?: Any
+  payload: Any
+}) => {
   const builder: Builder = {
     fieldAccess: [],
+    isGlobal: Boolean(global),
     isInRows: false,
     payload,
     readsReq: false,
@@ -140,7 +153,7 @@ export const buildWritePlan = ({ collection, payload }: { collection: Any; paylo
     warmup: { hooks: [], validators: [] },
   }
   try {
-    const config = collection.config
+    const config = global ?? collection.config
     // `localization.filterAvailableLocales` (a user function) runs on the eligible write paths only
     // in the all-locales publish validation (`resolveValidationLocales`), where the prepare bails
     const localization = payload.config.localization
@@ -153,7 +166,7 @@ export const buildWritePlan = ({ collection, payload }: { collection: Any; paylo
     const drafts =
       config.versions && typeof config.versions === 'object' ? config.versions.drafts : undefined
     // (`drafts.schedulePublish` only changes deletes: deleteScheduledPublishJobs)
-    if (collection.customIDType) {
+    if (collection?.customIDType) {
       ineligible('customID')
     }
     const hooks = watch(builder, config, 'hooks')
@@ -169,7 +182,10 @@ export const buildWritePlan = ({ collection, payload }: { collection: Any; paylo
     }
     const fields = fieldsPlan(builder, config.fields)
     const adapter = payload.db
-    const Model = adapter.collections?.[config.slug]
+    // a global's documents: its discriminator of the globals model
+    const Model = global
+      ? adapter.globals?.discriminators?.[config.slug]
+      : adapter.collections?.[config.slug]
     if (!Model?.schema) {
       ineligible('model')
     }
@@ -181,7 +197,12 @@ export const buildWritePlan = ({ collection, payload }: { collection: Any; paylo
         ineligible('versionModel')
       }
       versions = {
-        fields: fieldsPlan(builder, buildVersionCollectionFields(payload.config, config)),
+        fields: fieldsPlan(
+          builder,
+          global
+            ? buildVersionGlobalFields(payload.config, config)
+            : buildVersionCollectionFields(payload.config, config),
+        ),
         max,
         schema: schemaPlan(VersionModel.schema),
       }
@@ -204,6 +225,7 @@ export const buildWritePlan = ({ collection, payload }: { collection: Any; paylo
           ? payload.config.defaultMaxTextLength
           : null,
       fields,
+      global: Boolean(global),
       // `req.payload.blocks[blockType]` wins over a field's own block of that slug: rows of these
       // slugs bail in the prepare
       globalBlocks: Object.keys(payload.blocks ?? {}),
@@ -216,7 +238,8 @@ export const buildWritePlan = ({ collection, payload }: { collection: Any; paylo
         : null,
       relations,
       schema: schemaPlan(Model.schema),
-      timestamps: config.timestamps !== false,
+      // globals always have timestamps (their sanitization adds `createdAt` / `updatedAt`)
+      timestamps: global ? true : config.timestamps !== false,
       // a unique compound index: the all-locales publish validation would read the database
       uniqueIndexes: (config.sanitizedIndexes ?? []).some((index: Any) => index.unique),
       v: 1,
@@ -577,6 +600,9 @@ const conditionPlan = (builder: Builder, fn: Any) => {
   if (typeof fn !== 'function') {
     return ineligible('field:condition')
   }
+  if (builder.isGlobal) {
+    return ineligible('global:userFunction')
+  }
   const compiled = compileFunction(fn)
   if (!compiled.ok) {
     return ineligible('field:condition:compile')
@@ -638,6 +664,9 @@ const userFunctionPlan = (
 ) => {
   if (typeof fn !== 'function') {
     return ineligible(reason)
+  }
+  if (builder.isGlobal) {
+    return ineligible('global:userFunction')
   }
   const compiled = compileFunction(fn)
   if (!compiled.ok) {

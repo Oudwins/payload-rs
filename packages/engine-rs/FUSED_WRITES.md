@@ -2067,3 +2067,61 @@ equals `.rs-baseline/mongodb-all.json` (3330 / 164 / 422; test/cli differs by th
 storage emulators absent) with 2810 fused creates compared and 0 lane-shadow differences; the lane
 suites test/__rs/fuse-writes-lane (minimal, typical, rows, unversioned, localized typical with
 blocks) at 0 differences.
+
+## 14. Global updates (WP-AO, 2026-11-29)
+
+`updateGlobal` (globals/operations/update.ts, db-mongodb `updateGlobal` / `createGlobalVersion`)
+runs fused for globals without drafts: dispatch `fuseGlobalUpdate` (src/fuse-write/index.ts, called
+by the `globalUpdate` drop-in of src/ops-global), target `prepareGlobalUpdate`
+(src/fuse-write/mongo.ts), driver `by_id` with `op: 'updateGlobal'` (crates/payload-fuse-write
+`exec_global`), prepare `prepare_global_update` (prepare/ops.rs).
+
+- **Plan**: `buildWritePlan({ global })`: the global's sanitized config, its discriminator schema
+  of the globals model (`payload.db.globals.discriminators[slug]`), the version fields of
+  `buildVersionGlobalFields`, `timestamps` always, `global: true`. Compiled user functions are
+  ineligible for globals (`global:userFunction`: their argument objects are a collection's); the
+  validators' `collectionSlug` is `undefined` (`collection: null`).
+- **Guards**: the by-id update's (inert data, accepted `req`, no transaction, no
+  `disableTransaction`, no `select`, no `autosave` / `publishAllLocales` / `unpublishAllLocales`),
+  `args.slug === globalConfig.slug`, no drafts (`global:drafts`: `getLatestGlobalVersion` reads the
+  latest version first), no `id` / `_id` / `globalType` in the data, without `overrideAccess` a
+  compiled update access returning `true` (`global:access:where` otherwise: a where reads the global
+  twice and may throw `Forbidden`), the result read buildable (`fusedGlobalResultRequest`: the global
+  read plan, FUSE_CONTRACT.md section 10).
+- **Statements**, in one Rust-owned transaction: `getLatestGlobalVersion`'s `findGlobal` (the result
+  read's `findOne` of `{ globalType }`; none bails `global:notFound`: the exact lane's `createGlobal`),
+  `globalJSON` (the read transform) and `originalDoc` (`after_read_global_original`: depth 0, the
+  request's `fallbackLocale`, the call's `showHiddenFields`), the prepare, the lock check of
+  `checkDocumentLockStatus({ globalSlug })` (`lf`: `{ globalSlug }` on the locked documents), the
+  `findAndModify` of the cast `{ globalType }` whose value must equal the prepare's `stored_after`,
+  with versions the version insert (`{ autosave, createdAt, latest, publishedLocale, snapshot,
+  updatedAt, version }`, no `parent`), the latest flip (`$and: [{ _id: { $ne } }, { latest: { $eq:
+  true } }]`, not sent without a `latest` path), `enforceMaxVersions`' `findGlobalVersions` (`mf`,
+  `skip: max`) and its `deleteVersions({ globalSlug })` (`md`, the sentinel date `ms`). The
+  statements share round trips like updateByID's ("Merged statements").
+- **The prepare** (`prepare_global_update`): `beforeValidate` on the caller's `data` itself (the
+  operation does not copy it: `caller_data`, which JS replays into `args.data`), no `id`,
+  beforeChange's own copy, then `dataToUpdate = { ...result }` with `createdAt` (when falsy) and
+  `updatedAt` from one `now`, `globalType` (the write transform with `globalSlug`), `castUpdate` on
+  the discriminator schema; with versions `saveVersion` on the returned document.
+- **Result**: without versions the `findAndModify` value; with versions `{ ...createdVersion,
+  globalType }` whose `id = result.parent` is `undefined` (a global version has no `parent`): the
+  native result writes `"id": ""` in its place and JS sets it to `undefined` (the key keeps its
+  position). The result read (`afterRead` with `fallbackLocale: null`, population) runs inside the
+  transaction, before the commit (a bail aborts and the exact lane runs; no `?` committed path).
+- **Readings** (`captureUpdateReadings`): row ids, `dataToUpdate`'s `now`, mongoose's `now` of the
+  `findOneAndUpdate` (the base globals schema has timestamps), with versions `saveVersion`'s `now`
+  and the version's `_id`.
+- **Shadow**: as updateByID's, with the state reads of the global's document, its versions and its
+  locks, and the fused `caller_data` replayed onto the data before the call compared with what the
+  exact lane left in `args.data`.
+
+Not fused: globals with drafts (draft saves, publishes, `getLatestGlobalVersion`'s latest version),
+`createGlobal` (the first write), `restoreGlobalVersion`, global hooks, where-constraint update
+access, a `select`.
+
+Corpus: test/__rs/fuse-globals/corpus.int.spec.ts (`runGlobalCase` of
+test/__rs/fuse-writes/harness.ts, TS engine): 23 cases, 21 equal (20 written, 1 invalid), 2 bails
+(a malformed relationship id: `transform:objectId`; a number field given `'many'`: `cast:count`), 0
+differences. Lane suite: test/__rs/fuse-globals/int.spec.ts (reads and writes, also passes on the
+TS engine; 0 differences with `PAYLOAD_RS_FUSE=shadow PAYLOAD_RS_FUSE_WRITES=shadow`).

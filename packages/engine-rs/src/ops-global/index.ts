@@ -16,6 +16,8 @@ import { writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
+import { fuseFindGlobal } from '../fuse/index.js'
+import { fuseGlobalUpdate } from '../fuse-write/index.js'
 import { getCoreOps } from '../ops/index.js'
 import { getCoreOpsWrite } from '../ops-write/index.js'
 import { createOpsGlobalHost } from './host.js'
@@ -142,9 +144,37 @@ const operation =
     return ops[name](args) as Promise<Any>
   }
 
+/**
+ * An operation that first tries its fused lane (src/fuse, src/fuse-write): the lane returns the
+ * result's promise, or `undefined` when the call runs on the exact lane (the Rust operation).
+ */
+const fusedOperation =
+  (name: OperationName, fuse: (args: Any, exact: () => Promise<Any>) => Promise<Any> | undefined) =>
+  (args: Any) => {
+    let ops: CoreOpsGlobalBinding
+    try {
+      ops = getOpsGlobal()
+    } catch (error) {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the caught value, unchanged
+      return Promise.reject(error)
+    }
+    const exact = () => {
+      recordCall(name)
+      return ops[name](args)
+    }
+    let fused: Promise<unknown> | undefined
+    try {
+      fused = fuse(args, exact)
+    } catch {
+      // a defect of the lane's guards must not change the operation: run the exact lane
+      fused = undefined
+    }
+    return fused ?? exact()
+  }
+
 // globals/operations
-export const globalFindOneOperation = operation('globalFindOne')
-export const globalUpdateOperation = operation('globalUpdate')
+export const globalFindOneOperation = fusedOperation('globalFindOne', fuseFindGlobal)
+export const globalUpdateOperation = fusedOperation('globalUpdate', fuseGlobalUpdate)
 export const globalFindVersionsOperation = operation('globalFindVersions')
 export const globalFindVersionByIDOperation = operation('globalFindVersionByID')
 export const countGlobalVersionsOperation = operation('globalCountVersions')

@@ -454,3 +454,33 @@ dataloader holds (`x`, e.g. trashed ones), the dataloader entries in cache inser
 order, same objects), and replays the nested finds' `req` mutations (`req.transactionID = null`,
 `createPayloadRequest({ depth, ... })`). Shadow mode compares the keys, the cached objects' places
 in the result and the `req` state with what the exact lane left.
+
+## 10. Globals (WP-AO, 2026-11-29)
+
+`findGlobal` (globals/operations/findOne.ts) is fused like `findByID` (`fuseFindGlobal`, called by
+the `globalFindOne` drop-in of `src/ops-global`): the **global plan** (`getGlobalPlan`, the
+collection plan's rules on the sanitized global config: no `beforeOperation` / `beforeRead` /
+`afterRead` hooks, no `select` function, eligible fields), keyed by the global config.
+
+- Guards: the collection reads' request and value guards, `args.slug === globalConfig.slug`, no
+  `data`, no `includeLockStatus`, no `draft` on a global with drafts (`global:draft`:
+  `replaceWithDraftIfAvailable`); without `overrideAccess` the global's compiled read access
+  (`executeAccess({ slug, req })`'s arguments) and no field read access functions
+  (`global:access:field`: the core passes them a collection's arguments); `disableErrors` with an
+  access result other than `true` (`global:disableErrors`: upstream returns `null` for a missing
+  document); a backend with `encode` (MongoDB).
+- Reads (`encode('findGlobal', { slug, locale, select, where })`, src/fuse/mongo.ts
+  `findGlobalReads`): db-mongodb `findGlobal`, `buildQuery({ globalSlug })` of
+  `combineQueries({ globalType: { equals: slug } }, where)` with the global's fields, then
+  `Model.findOne(query, {}, { lean, select, session })` on the globals model, cast by mongoose
+  itself (`castQuery`: the discriminator schemas), the driver lane's `global` transform plan.
+  Relationship sub-queries are not fused for globals.
+- The core (`"op": "findGlobal"`): `hasDoc` is a non-empty object; without one the result is `{}`
+  when the request says `"missing": "empty"` (no `overrideAccess` and an access result other than
+  `true`), else `afterRead` runs on `{}` (default values); `"dropGlobalType"`: the sanitized select
+  removes `globalType` (include without it, exclude with `globalType: false`); then `afterRead`
+  and population as findByID's (`currentDepth` 1, the request's `flattenLocales`).
+- Not fused: `findGlobalVersions`, `findGlobalVersionByID`, `countGlobalVersions` (the exact lane
+  on the driver lane), draft reads of globals, the text lane (`fusedOperationText('findGlobal')`).
+
+Lane suite: test/__rs/fuse-globals (also passes on the TS engine).

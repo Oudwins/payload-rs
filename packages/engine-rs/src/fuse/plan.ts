@@ -306,7 +306,11 @@ const globalBlock = (builder: Builder, slug: string) => {
 /** Builds the plan of `collection` (a `payload.collections[slug]` entry). */
 export const buildCollectionPlan = (collection: Any): CollectionPlan => {
   const config = collection.config
-  const payload = config && collectionPayload.get(collection)
+  return buildPlan(config, config && collectionPayload.get(collection))
+}
+
+/** The plan of a sanitized collection or global config (a global's `auth` and `joins` are absent). */
+const buildPlan = (config: Any, payload: Any): CollectionPlan => {
   const builder: Builder = {
     blocks: new Map(),
     fieldAccess: [],
@@ -387,5 +391,19 @@ export const getCollectionPlan = (collection: Any, payload: unknown): Collection
   collectionPayload.set(collection, payload)
   plan = buildCollectionPlan(collection)
   plans.set(collection, plan)
+  return plan
+}
+
+/**
+ * The plan of a global (its sanitized config), rebuilt when a config property it assumed
+ * changed: the read path of findGlobal (FUSE_CONTRACT.md section 10).
+ */
+export const getGlobalPlan = (globalConfig: Any, payload: unknown): CollectionPlan => {
+  let plan = plans.get(globalConfig)
+  if (plan && isCurrent(plan)) {
+    return plan
+  }
+  plan = buildPlan(globalConfig, payload)
+  plans.set(globalConfig, plan)
   return plan
 }

@@ -41,14 +41,16 @@
 //! beside them ([`merged_update`], the delete in `steps`; FUSED_WRITES.md section 13, "Merged
 //! statements").
 
-use payload_engine::js::JsVal;
-use payload_fuse_mongo::{find_stored, read_transformed, update_inputs};
+use payload_engine::js::{JsVal, encode_value_text};
+use payload_fuse_mongo::{find_stored, global_update_inputs, read_transformed, update_inputs};
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 use payload_mongo_driver::{FindSpec, find_raw, find_spec, txn_command_raw};
 
 use crate::ops::version_statements;
 use crate::unique::UniqueTemplates;
-use crate::prepare::{DriverPrepared, PreparedWrite, UpdateInput, VersionWrite, prepare_update_request, write_plan};
+use crate::prepare::{
+  DriverPrepared, PreparedWrite, UpdateInput, VersionWrite, prepare_global_update_request, prepare_update_request, write_plan,
+};
 use crate::{AfterChange, Finished, Outcome, ResultDocs, ResultRead, abort, is_merging, merged_command_failed, read_then_finish, send, send_writes, state::StateRead};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,15 +98,25 @@ pub struct ByIDRequest {
   /// updateByID with `localizeStatus` that is not a draft save (`lp`): a publish of the request's
   /// locale reads the main document (`buildLocalizedPublishData`'s `currentDoc`).
   pub locale_publish: bool,
+  /// `updateGlobal` (FUSED_WRITES.md section 14): the global's slug (`g`). `query` is the cast
+  /// `{ globalType }` of db-mongodb `updateGlobal`, the stored read `getLatestGlobalVersion`'s
+  /// `findGlobal` (the result read's), the prepare `prepare_global_update`, the result
+  /// saveVersion's version with `globalType`; no drafts.
+  pub global: Option<String>,
 }
 
-/// Decodes `{ op: 'updateByID' | 'deleteByID', d?, c, t: <BSON { q, lf?, mf?, vq?, pf?, lv? }>,
-/// tl?: <BSON { lv }>, lc?, lfind?, wp?, p?, vc?, pc? }`.
+/// Decodes `{ op: 'updateByID' | 'deleteByID' | 'updateGlobal', d?, c, g?, t: <BSON { q, lf?, mf?,
+/// vq?, pf?, lv?, md?, ms? }>, tl?: <BSON { lv }>, lc?, lfind?, wp?, p?, vc?, pc? }` (`g`: the
+/// global of `updateGlobal`).
 pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
   let op = match request.get_str("op").map_err(|e| e.to_string())? {
-    "updateByID" => ByID::Update,
+    "updateByID" | "updateGlobal" => ByID::Update,
     "deleteByID" => ByID::Delete,
     other => return Err(format!("op:{other}")),
+  };
+  let global = match request.get_str("op") {
+    Ok("updateGlobal") => Some(request.get_str("g").map_err(|_| "global:g")?.to_string()),
+    _ => None,
   };
   let text = |key: &str| request.get_str(key).ok().map(str::to_string);
   let template = RawDocument::from_bytes(request.get_binary("t").map_err(|e| e.to_string())?.bytes).map_err(|e| e.to_string())?;
@@ -176,6 +188,7 @@ pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
     _ => None,
   };
   Ok(ByIDRequest {
+    global,
     locale_publish: request.get_bool("lp").unwrap_or(false),
     unique,
     unserved,
@@ -208,6 +221,35 @@ pub async fn exec(
 }
 
 type Done = (Finished, Option<String>);
+
+/// [`exec`] of an `updateGlobal` request, with the caller's `data` after `beforeValidate` (the
+/// operation hands it the caller's object), in the boundary's tree encoding. Its result read runs
+/// in the transaction (a bail aborts: the exact lane reruns the operation).
+pub async fn exec_global(
+  client: u32,
+  txn: u32,
+  request: ByIDRequest,
+  read: ResultRead,
+  state: Option<(Option<String>, Vec<StateRead>)>,
+) -> (Outcome, Option<String>) {
+  let steps = steps(client, txn, request, read, state.as_ref()).await;
+  let ran = match steps {
+    Ok((read, doc, context, after_change)) => {
+      let caller_data = after_change.map(|(data, _)| encode_value_text(&data)).unwrap_or_default();
+      match crate::read_in_txn_then_finish(client, txn, read, ResultDocs::One(Some(doc)), state.as_ref()).await {
+        Ok(finished) => Ok((finished, context, caller_data)),
+        Err(text) => Err(text),
+      }
+    }
+    Err(reason) => Err(abort(txn, reason).await),
+  };
+  match ran {
+    Ok((Finished { text, state, committed }, context, caller_data)) => {
+      (Outcome { text, state, context, committed }, Some(caller_data))
+    }
+    Err(text) => (Outcome { text, state: None, context: None, committed: None }, None),
+  }
+}
 
 async fn run(
   client: u32,
@@ -264,7 +306,8 @@ async fn steps(
     }
   }
   let stored = find_stored(client, &read.reads, txn).await.map_err(|reason| format!("!{reason}"))?;
-  let stored = stored.ok_or("!byID:notFound")?;
+  // a global without a stored document: `createGlobal` (the exact lane)
+  let stored = stored.ok_or(if request.global.is_some() { "!global:notFound" } else { "!byID:notFound" })?;
   if request.unserved.iter().any(|path| holds_value(&stored, path)) {
     return Err("!populate:related".to_string());
   }
@@ -438,8 +481,11 @@ pub(crate) async fn update_document(
 ) -> Result<(RawDocumentBuf, String, AfterChange), String> {
   let database = request.database.clone();
   let (plan_id, prepare) = request.update.as_ref().ok_or("!byID:prepare")?;
-  let (doc_with_locales, original_doc) = update_inputs(read.plan, &read.reads, stored, &read.request_json, lean_with_id)
-    .map_err(|bail| format!("!{}", bail.0))?;
+  let (doc_with_locales, original_doc) = match request.global {
+    Some(_) => global_update_inputs(read.plan, &read.reads, stored, &read.request_json),
+    None => update_inputs(read.plan, &read.reads, stored, &read.request_json, lean_with_id),
+  }
+  .map_err(|bail| format!("!{}", bail.0))?;
   let current_doc = current_document(request, read, main.unwrap_or(stored))?;
   // with the main document read, the prepare works on it: its `$set` and version need no second run
   let (stored, from_version) = match main {
@@ -511,7 +557,7 @@ pub(crate) async fn update_document(
   };
   let doc = match (version, &request.versions) {
     (Some(version), Some((versions, max_find, _))) => {
-      let returned = returned_version(&version.doc)?;
+      let returned = returned_of(request, &version.doc)?;
       let flip = Some((to_raw(&version.flip_filter)?, to_raw(&version.flip_update)?));
       for statement in version_statements(versions, to_raw(&version.doc)?, flip).map_err(|e| format!("!{e}"))? {
         send(client, txn, database.clone(), statement.command, true).await?;
@@ -548,7 +594,7 @@ async fn merged_update(
     let (Some(version), Some((collection, max_find, _))) = (write.version, versions) else {
       return Err("!byID:versions".to_string());
     };
-    let returned = returned_version(&version.doc)?;
+    let returned = returned_of(request, &version.doc)?;
     writes.extend(version_writes(&database, collection, &version)?);
     beside_lock_find(client, database.as_deref(), lock, send_writes(client, txn, writes)).await?;
     let oldest = max_versions_find(client, txn, database.as_deref(), collection, max_find.as_ref()).await?;
@@ -595,7 +641,7 @@ async fn merged_update(
     }
     return Ok(value);
   };
-  let returned = returned_version(&version.doc)?;
+  let returned = returned_of(request, &version.doc)?;
   writes.extend(version_writes(&database, collection, &version)?);
   send_writes(client, txn, writes).await?;
   let oldest = max_versions_find(client, txn, database.as_deref(), collection, max_find.as_ref()).await?;
@@ -791,8 +837,12 @@ pub(crate) fn lookup_value(value: &payload_engine::js::JsVal) -> Result<Bson, St
 /// `beforeValidate` (`afterChange`'s `data`).
 fn prepare_write(input: &UpdateInput, plan_id: u32, request_json: &str) -> Result<(crate::prepare::PreparedWrite, String, JsVal), String> {
   let plan = write_plan(plan_id).ok_or("!byID:plan")?;
-  let DriverPrepared { prepared, left, context_writes } =
-    prepare_update_request(&plan, request_json, input).map_err(|bail| format!("!prepare:{}", bail.0))?;
+  let prepared = if plan.global {
+    prepare_global_update_request(&plan, request_json, input)
+  } else {
+    prepare_update_request(&plan, request_json, input)
+  };
+  let DriverPrepared { prepared, left, context_writes } = prepared.map_err(|bail| format!("!prepare:{}", bail.0))?;
   if left != (0, 0) {
     return Err("!prepare:readings-left".to_string());
   }
@@ -810,6 +860,22 @@ pub(crate) fn returned_version(version: &Document) -> Result<RawDocumentBuf, Str
     return Err("!byID:version:id".to_string());
   }
   doc.insert("_id", parent);
+  to_raw(&doc)
+}
+
+/// saveVersion's result of `version`: [`returned_version`], or for a global (globals/operations/
+/// update.ts) `{ ...createdVersion, globalType }`, `createdVersion` the version's `version` whose
+/// `id = result.parent` is `undefined` (a global version has no `parent`): written as `id: ""`
+/// before `globalType`, the read transform keeps it there (`_id || id`), and JS sets it to
+/// `undefined` (src/fuse-write `fuseGlobalUpdate`).
+fn returned_of(request: &ByIDRequest, version: &Document) -> Result<RawDocumentBuf, String> {
+  let Some(slug) = &request.global else { return returned_version(version) };
+  let mut doc = version.get_document("version").map_err(|_| "!byID:version")?.clone();
+  if doc.contains_key("_id") || doc.contains_key("id") || doc.contains_key("globalType") {
+    return Err("!global:version:keys".to_string());
+  }
+  doc.insert("id", "");
+  doc.insert("globalType", slug.as_str());
   to_raw(&doc)
 }
 

@@ -253,11 +253,7 @@ pub(crate) async fn read_then_finish(
 ) -> Result<Finished, String> {
   let is_in_txn = !is_overlapping_read() || read.functions.iter().any(|&id| payload_fn_ir::guard::lane_verify_due(id));
   if is_in_txn {
-    let text = result_text(client, &read, &docs, Some(txn), None);
-    if text.starts_with('!') {
-      return Err(abort(txn, text).await);
-    }
-    return finish(client, txn, text, state).await.map(Finished::read);
+    return read_in_txn_then_finish(client, txn, read, docs, state).await;
   }
   if docs.docs().iter().any(|doc| unserved.iter().any(|path| by_id::holds_value(doc, path))) {
     return Err(abort(txn, "!populate:related".to_string()).await);
@@ -292,6 +288,22 @@ pub(crate) async fn read_then_finish(
   let (read, docs) = &*shared;
   let committed = Committed { read, docs, after_change: &after_change }.text();
   Ok(Finished { text: format!("?{}", &text[1..]), state, committed: Some(committed) })
+}
+
+/// The result read of `docs` inside the transaction (its bail aborts: the call runs on the exact
+/// lane), then the commit (with `state`, the shadow's state reads and the abort).
+pub(crate) async fn read_in_txn_then_finish(
+  client: u32,
+  txn: u32,
+  read: ResultRead,
+  docs: ResultDocs,
+  state: Option<&(Option<String>, Vec<state::StateRead>)>,
+) -> Result<Finished, String> {
+  let text = result_text(client, &read, &docs, Some(txn), None);
+  if text.starts_with('!') {
+    return Err(abort(txn, text).await);
+  }
+  finish(client, txn, text, state).await.map(Finished::read)
 }
 
 /// What JS runs upstream's result path on after a commit whose result read bailed

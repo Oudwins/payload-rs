@@ -543,6 +543,104 @@ pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &Update
   Ok(Prepared { caller_data: None, validated_data, context_writes, outcome: Ok(write) })
 }
 
+/// `payload.updateGlobal` (globals/operations/update.ts) of an eligible global without drafts,
+/// after the lock check, on the stored global document (`getLatestGlobalVersion`'s `findGlobal`,
+/// FUSED_WRITES.md section 14). Unlike updateByID, the operation hands `beforeValidate` the
+/// caller's `data` itself (`caller_data`: what it leaves there) and no `id`.
+pub fn prepare_global_update(plan: &WritePlan, data: &JsVal, input: &UpdateInput, ctx: &mut WriteCtx<'_>) -> Result<Prepared, Bail> {
+  if !plan.global {
+    return Err(Bail::new("global:plan"));
+  }
+  if plan.drafts.is_some() {
+    // `getLatestGlobalVersion` reads the latest version first, saveVersion's draft saves
+    return Err(Bail::new("global:drafts"));
+  }
+  let run = new_run(plan, ctx, Operation::Update, None, false)?;
+  let data = import_obj(&run, data, "data")?;
+  let original_doc = import_obj(&run, &input.original_doc, "originalDoc")?;
+  let doc_with_locales = import_obj(&run, &input.doc_with_locales, "docWithLocales")?;
+  drive(&run, |s| before_validate(s, data, original_doc))?;
+  let caller_data = run.heap.borrow().export(&V::Ref(data));
+  // beforeChange's own `deepCopyObjectSimple(data)`
+  let copy = {
+    let mut heap = run.heap.borrow_mut();
+    heap.deep_copy(&V::Ref(data)).as_ref().ok_or_else(|| Bail::new("data:copy"))?
+  };
+  run.root_data.set(Some(copy));
+  drive(&run, |s| before_change(s, copy, V::Ref(original_doc), V::Ref(doc_with_locales)))?;
+  let context_writes = context_writes(&run);
+  if let Some(invalid) = invalid(&run) {
+    return Ok(Prepared { caller_data: Some(caller_data.clone()), validated_data: Some(caller_data), context_writes, outcome: Err(invalid) });
+  }
+  let write = global_update_statements(&run, copy, &input.stored)?;
+  Ok(Prepared { caller_data: Some(caller_data.clone()), validated_data: Some(caller_data), context_writes, outcome: Ok(write) })
+}
+
+/// globals/operations/update.ts after beforeChange (no drafts, no localized status):
+/// `dataToUpdate = { ...result }` with `createdAt` (when falsy) and `updatedAt` from one `now`,
+/// db-mongodb `updateGlobal` (the write transform with `globalSlug`: `globalType`, then
+/// `findOneAndUpdate({ globalType }, data)` cast on the global's discriminator schema), then with
+/// versions `saveVersion` on the returned document.
+fn global_update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<PreparedWrite, Bail> {
+  let plan = run.plan;
+  let mut heap = run.heap.borrow_mut();
+  let data = heap.spread(result);
+  let now = iso(run.now()?)?;
+  if !heap.get(&V::Ref(data), "createdAt").truthy() {
+    heap.set(data, "createdAt", V::str(&now))?;
+  }
+  heap.set(data, "updatedAt", V::str(&now))?;
+  heap.set(data, "globalType", V::str(&plan.slug))?;
+  transform_write(plan, &mut heap, &plan.fields, data, &mut || run.now())?;
+  let update = cast_set_update(&heap, &plan.schema, &V::Ref(data))?;
+  let after = apply_set(stored, &update)?;
+  let version = match &plan.versions {
+    Some(_) => {
+      // `resultWithLocales.updatedAt = now`: the read transform's ISO string of the same instant
+      let stored = read_document(plan, &mut heap, &after)?;
+      Some(global_version_statements(run, &mut heap, stored)?)
+    }
+    None => None,
+  };
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new() })
+}
+
+/// `saveVersion` + db-mongodb `createGlobalVersion` (a new version, no draft): the version insert
+/// (`{ autosave, createdAt, latest, publishedLocale, snapshot, updatedAt, version }`, no `parent`)
+/// and the latest flip (`$and: [{ _id: { $ne } }, { latest: { $eq: true } }]`; none when
+/// mongoose's cast leaves its update empty).
+fn global_version_statements(run: &Run<'_>, heap: &mut Heap, result: Ref) -> Result<VersionWrite, Bail> {
+  let plan = run.plan;
+  let versions = plan.versions.as_ref().ok_or_else(|| Bail::new("versions"))?;
+  let now = iso(run.now()?)?;
+  let version_data = heap.deep_copy(&V::Ref(result));
+  let version_ref = version_data.as_ref().ok_or_else(|| Bail::new("version:data"))?;
+  heap.delete(version_ref, "_id");
+  let data = heap.new_obj();
+  for (key, value) in [
+    ("autosave", V::Bool(run.autosave)),
+    ("createdAt", V::str(&now)),
+    ("latest", V::Bool(true)),
+    ("publishedLocale", V::Undef),
+    ("snapshot", V::Undef),
+    ("updatedAt", V::str(&now)),
+    ("version", version_data),
+  ] {
+    heap.set(data, key, value)?;
+  }
+  transform_write(plan, heap, &versions.fields, data, &mut || Err(Bail::new("version:clock")))?;
+  let doc = build_insert(heap, &versions.schema, &V::Ref(data), &mut || run.object_id(IdUse::Version))?;
+  let id = doc.get("_id").cloned().ok_or_else(|| Bail::new("version:_id"))?;
+  let flip_filter = doc! {
+    "$and": [
+      { "_id": { "$ne": id } },
+      { "latest": { "$eq": true } },
+    ]
+  };
+  let flip_update = if versions.schema.paths.contains_key("latest") { doc! { "$unset": { "latest": 1 } } } else { Document::new() };
+  Ok(VersionWrite { doc, flip_filter, flip_update })
+}
+
 fn update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<PreparedWrite, Bail> {
   let plan = run.plan;
   let mut heap = run.heap.borrow_mut();

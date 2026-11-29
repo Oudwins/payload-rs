@@ -47,8 +47,11 @@ pub fn fuse_write_mongo_op<'env>(
   let (deferred, promise) = env.create_deferred::<Vec<Either<String, Buffer>>, OpResolver>()?;
   payload_mongo_driver::runtime().spawn(async move {
     let raw = payload_mongo_driver::mongodb::bson::RawDocument::from_bytes(&op);
+    let is_global = matches!(&raw, Ok(doc) if matches!(doc.get_str("op"), Ok("updateGlobal")));
     let by_id = match raw {
-      Ok(doc) if matches!(doc.get_str("op"), Ok("updateByID" | "deleteByID")) => Some(payload_fuse_write::by_id::decode(doc)),
+      Ok(doc) if matches!(doc.get_str("op"), Ok("updateByID" | "deleteByID" | "updateGlobal")) => {
+        Some(payload_fuse_write::by_id::decode(doc))
+      }
       _ => None,
     };
     let bulk = match raw {
@@ -82,6 +85,10 @@ pub fn fuse_write_mongo_op<'env>(
           Err(reason) => format!("!{reason}"),
           Ok(_) => "!fuse-write:args".to_string(),
         }]
+      }
+      (None, Some(Ok(request)), _, Ok(Some(read)), Ok(state)) if is_global => {
+        let (outcome, caller_data) = payload_fuse_write::by_id::exec_global(client, txn, request, read, state).await;
+        texts(outcome, Some(caller_data.unwrap_or_default()))
       }
       (None, Some(Ok(request)), _, Ok(Some(read)), Ok(state)) => {
         texts(payload_fuse_write::by_id::exec(client, txn, request, read, state).await, None)

@@ -19,7 +19,7 @@ import type { FusedTarget, FusedTargetLookup } from './targets.js'
 import { buildSortParam } from '../../../db-mongodb/src/queries/buildSortParam.js'
 import { sanitizeQueryValue } from '../../../db-mongodb/src/queries/sanitizeQueryValue.js'
 import { buildProjectionFromSelect } from '../../../db-mongodb/src/utilities/buildProjectionFromSelect.js'
-import { getCollection } from '../../../db-mongodb/src/utilities/getEntity.js'
+import { getCollection, getGlobal } from '../../../db-mongodb/src/utilities/getEntity.js'
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { getLocalizedPaths } from '../../../payload/src/database/getLocalizedPaths.js'
 import { fieldShouldBeLocalized } from '../../../payload/src/fields/config/types.js'
@@ -34,9 +34,12 @@ import { getQueryDraftsSort } from '../../../payload/src/versions/drafts/getQuer
 import { loadCoreRuntimeAddon } from '../addon.js'
 import { busyPoll } from '../busyPoll.js'
 import {
+  castQuery,
   customCountOptions,
   type DriverLane,
   Fallback,
+  findOptionKeys,
+  findSpec,
   hasNear,
   isPristineModel,
   localeCollation,
@@ -192,9 +195,9 @@ const repeatedKey = (lane: DriverLane, method: string, args: Any, isWriteRead: b
   if (argsKey === undefined) {
     return undefined
   }
-  let entityOf: ReturnType<typeof entity>
+  let entityOf: ReturnType<typeof readEntity>
   try {
-    entityOf = readEntity(lane, method, args.collection)
+    entityOf = readEntity(lane, method, method === 'findGlobal' ? args.slug : args.collection)
   } catch {
     return undefined
   }
@@ -372,7 +375,7 @@ const encodeByID = (
   ) {
     return undefined
   }
-  let entityOf: ReturnType<typeof entity>
+  let entityOf: ReturnType<typeof readEntity>
   try {
     entityOf = readEntity(lane, method, collectionSlug)
   } catch {
@@ -444,7 +447,7 @@ const withSentinel = (value: Any, hex: string): Any => {
  * `queryDrafts`, and `findOneDrafts`, findByID's reads with `draft` on a collection with drafts
  * (`{ collection, drafts, exists, findOne }`: the three calls' args, see `findOneDraftsReads`).
  */
-type ReadMethod = 'count' | 'find' | 'findOne' | 'findOneDrafts' | 'queryDrafts'
+type ReadMethod = 'count' | 'find' | 'findGlobal' | 'findOne' | 'findOneDrafts' | 'queryDrafts'
 
 const encodeReads = (
   lane: DriverLane,
@@ -467,7 +470,9 @@ const encodeReads = (
             ? queryDraftsReads(lane, args)
             : method === 'findOneDrafts'
               ? findOneDraftsReads(lane, args)
-              : countReads(lane, args)
+              : method === 'findGlobal'
+                ? findGlobalReads(lane, args)
+                : countReads(lane, args)
     const { plan, subqueries, ...rest } = reads
     if (subqueries) {
       if (isWriteRead) {
@@ -503,10 +508,12 @@ const encodeReads = (
  * The model and transform plan of the first read of `method` (the draft reads start on the
  * versions collection).
  */
-const readEntity = (lane: DriverLane, method: string, collectionSlug: string) =>
+const readEntity = (lane: DriverLane, method: string, slug: string) =>
   method === 'queryDrafts' || method === 'findOneDrafts'
-    ? versionsEntity(lane, collectionSlug)
-    : entity(lane, collectionSlug)
+    ? versionsEntity(lane, slug)
+    : method === 'findGlobal'
+      ? globalEntity(lane, slug)
+      : entity(lane, slug)
 
 /** The model of `collectionSlug` if the driver lane would serve it, and its transform plan. */
 const entity = (lane: DriverLane, collectionSlug: string) => {
@@ -1268,6 +1275,60 @@ const findOneReads = (lane: DriverLane, args: Any): { plan: number } & Record<st
   }
 }
 
+/** The globals model if the driver lane would serve global `globalSlug`, and its transform plan. */
+const globalEntity = (lane: DriverLane, globalSlug: string) => {
+  const adapter = lane.view
+  const { globalConfig, Model } = getGlobal({ adapter, globalSlug })
+  if (!isPristineModel(lane, Model)) {
+    unsupported('model')
+  }
+  const plan = planFor(
+    lane,
+    'global',
+    globalConfig,
+    adapter.payload.config,
+    () => globalConfig.fields,
+  )
+  return { adapter, globalConfig, Model, plan }
+}
+
+/**
+ * db-mongodb `findGlobal`: `buildQuery` of `combineQueries({ globalType: { equals } }, where)` with
+ * the global's fields, then `Model.findOne(query, {}, { lean, select, session })` on the globals
+ * model, cast by mongoose itself (the globals' discriminator schemas: the driver lane's cast).
+ */
+const findGlobalReads = (
+  lane: DriverLane,
+  args: Any,
+): { plan: number } & Record<string, unknown> => {
+  const { slug: globalSlug, locale, select, where = {} } = args
+  const { adapter, globalConfig, Model, plan } = globalEntity(lane, globalSlug)
+  const fields = globalConfig.flattenedFields
+  const { query, subqueries } = buildFilter({
+    adapter,
+    collectionSlug: undefined,
+    fields,
+    globalSlug,
+    lane,
+    locale,
+    where: combineQueries({ globalType: { equals: globalSlug } }, where),
+  })
+  if (subqueries.length > 0) {
+    unsupported('global:subqueries')
+  }
+  const projection = buildProjectionFromSelect({ adapter, fields, select })
+  const cast = castQuery(
+    Model.findOne(query, {}, { lean: true, select: projection, session: undefined }),
+    findOptionKeys,
+  )
+  return {
+    collection: Model.collection.collectionName,
+    find: findSpec(cast),
+    op: 'findOne',
+    plan,
+  }
+}
+
 /** The versions model of `collectionSlug` if the driver lane would serve it, and its transform plan. */
 const versionsEntity = (lane: DriverLane, collectionSlug: string) => {
   const adapter = lane.view
@@ -1456,6 +1517,7 @@ const buildFilter = ({
   adapter,
   collectionSlug,
   fields,
+  globalSlug,
   lane,
   locale,
   where,
@@ -1463,6 +1525,7 @@ const buildFilter = ({
   adapter: Any
   collectionSlug: string | undefined
   fields: Any[]
+  globalSlug?: string
   lane: DriverLane
   locale: Any
   where: Any
@@ -1471,6 +1534,7 @@ const buildFilter = ({
   const query = parseParams({
     collectionSlug,
     fields,
+    globalSlug,
     lane,
     locale,
     parentIsLocalized: false,
@@ -1491,6 +1555,8 @@ type SubQuery = { collection: string; filter: Any; ids: unknown[]; projection: u
 type ParseArgs = {
   collectionSlug: string | undefined
   fields: Any[]
+  /** db-mongodb findGlobal's `buildQuery({ globalSlug })` (its `globalType` path) */
+  globalSlug?: string
   lane: DriverLane
   locale: Any
   parentIsLocalized: boolean
@@ -1605,6 +1671,7 @@ const objectIDPattern = /^[0-9a-f]{24}$/i
 const buildSearchParam = ({
   collectionSlug,
   fields,
+  globalSlug,
   incomingPath,
   lane,
   locale,
@@ -1649,6 +1716,7 @@ const buildSearchParam = ({
     paths = getLocalizedPaths({
       collectionSlug,
       fields,
+      globalSlug,
       incomingPath: sanitizedPath,
       locale,
       parentIsLocalized,
