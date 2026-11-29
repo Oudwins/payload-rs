@@ -1,7 +1,8 @@
 //! The JSON entry of the write-side library (`fuseWritePrepare`, used by the differential
 //! corpus test/__rs/fuse-writes and available to the shadow): one request in, one result out.
 //!
-//! Request: `{ op: 'create' | 'update' | 'duplicate', data, id?, originalDoc?, docWithLocales?, user?:
+//! Request: `{ op: 'create' | 'update' | 'duplicate' | 'restore', data, id?, originalDoc?,
+//! docWithLocales?, versionData? / prevVersionDoc? (restore: the version's data, raw and hoisted), user?:
 //! [collection, id], overrideAccess, context, language, fallbackLanguage, translations?, clock:
 //! [ms], ids: [['row' | 'document' | 'version', hex]], draft?, autosave?, req? }` (`req`: the
 //! `encodeSnapshot(snapshotRequest(req))` compiled user functions read), values in the boundary's tree
@@ -27,7 +28,10 @@ use super::before_duplicate::{DuplicateCtx, duplicate_source};
 use super::ops::{DuplicatedFrom, prepare_create_from};
 use super::plan::decode;
 use super::plan::WritePlan;
-use super::{Bail, Entropy, IdUse, Prepared, RecordedEntropy, UpdateInput, WriteCtx, prepare_create, prepare_global_update, prepare_update};
+use super::{
+  Bail, Entropy, IdUse, Prepared, RecordedEntropy, RestoreInput, UpdateInput, WriteCtx, prepare_create, prepare_global_update, prepare_restore,
+  prepare_update,
+};
 
 fn hex(doc: &Document) -> Result<String, Bail> {
   let mut bytes = Vec::new();
@@ -199,6 +203,17 @@ pub fn prepare_global_update_request(plan: &WritePlan, request_json: &str, input
   Ok(DriverPrepared { prepared, left, context_writes })
 }
 
+/// `prepare_restore` with the request `request_json` (this module's format, `op: 'restore'`; its
+/// inputs from `input`, the restore driver's reads).
+pub fn prepare_restore_request(plan: &WritePlan, request_json: &str, input: &RestoreInput) -> Result<DriverPrepared, Bail> {
+  let mut request = parse(request_json)?;
+  let id = value(&request.json, "id")?;
+  let prepared = prepare_restore(plan, &id, input, &mut request.ctx())?;
+  let left = request.left();
+  let context_writes = format!("[{}]", context_writes_text(&prepared).join(","));
+  Ok(DriverPrepared { prepared, left, context_writes })
+}
+
 /// `prepare_create` with the request `request_json` (this module's format), for the create driver
 /// (crates/payload-fuse-write `ops`, which runs it inside the fused write).
 pub fn prepare_create_request(plan: &WritePlan, request_json: &str) -> Result<DriverPrepared, Bail> {
@@ -344,6 +359,18 @@ fn run(plan: &WritePlan, request_json: &str, stored: Option<&[u8]>) -> Result<St
         stored,
       };
       prepare_global_update(plan, &data, &input, &mut request.ctx())?
+    }
+    Some("restore") => {
+      let stored = stored.ok_or_else(|| Bail::new("request:stored"))?;
+      let stored = Document::from_reader(stored).map_err(|e| Bail::new(format!("request:stored:{e}")))?;
+      let input = RestoreInput {
+        stored,
+        version_data: value(&request.json, "versionData")?,
+        prev_version_doc: value(&request.json, "prevVersionDoc")?,
+        original_doc: value(&request.json, "originalDoc")?,
+      };
+      let id = value(&request.json, "id")?;
+      prepare_restore(plan, &id, &input, &mut request.ctx())?
     }
     _ => return Err(Bail::new("request:op")),
   };

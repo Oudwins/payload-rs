@@ -1,3 +1,4 @@
+import { createPayloadRequest, restoreVersionOperation } from 'payload'
 import { expect } from 'vitest'
 
 import { test } from '../../__helpers/int/vitest.js'
@@ -320,6 +321,183 @@ test.suite('fuse-writes drafts', { config: './drafts.config.ts' }, () => {
     expect(remaining.totalDocs).toBe(0)
   })
 
+  test('should restore a published version', async ({ payload }) => {
+    const author = await payload.create({
+      collection: 'authors',
+      data: { name: 'a' },
+      overrideAccess: true,
+    })
+    const doc = await payload.create({
+      collection: 'drafts',
+      data: { _status: 'published', author: author.id, items: [{ label: 'a' }], title: 'v1' },
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'drafts',
+      data: { items: [], title: 'v2', views: 3 },
+      overrideAccess: true,
+    })
+    const [first] = (
+      await payload.findVersions({
+        collection: 'drafts',
+        overrideAccess: true,
+        sort: 'createdAt',
+        where: { parent: { equals: doc.id } },
+      })
+    ).docs
+
+    const restored = await payload.restoreVersion({
+      id: first!.id,
+      collection: 'drafts',
+      depth: 1,
+      overrideAccess: true,
+    })
+    const main = await payload.findByID({ id: doc.id, collection: 'drafts', overrideAccess: true })
+    const versions = await payload.countVersions({
+      collection: 'drafts',
+      overrideAccess: true,
+      where: { parent: { equals: doc.id } },
+    })
+
+    expect(restored).toMatchObject({ _status: 'published', title: 'v1', views: 0 })
+    expect(restored.author).toMatchObject({ id: author.id, name: 'a' })
+    expect(restored.items).toHaveLength(1)
+    expect(main).toMatchObject({ _status: 'published', title: 'v1' })
+    expect(versions.totalDocs).toBe(3)
+  })
+
+  test('should restore a version as a draft', async ({ payload }) => {
+    const doc = await payload.create({
+      collection: 'drafts',
+      data: { _status: 'published', title: 'old' },
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'drafts',
+      data: { title: 'new' },
+      overrideAccess: true,
+    })
+    const [first] = (
+      await payload.findVersions({
+        collection: 'drafts',
+        overrideAccess: true,
+        sort: 'createdAt',
+        where: { parent: { equals: doc.id } },
+      })
+    ).docs
+
+    // the Local API does not pass `draft` (REST's `?draft=true` does)
+    const restored = await restoreVersionOperation({
+      id: first!.id,
+      collection: payload.collections.drafts,
+      draft: true,
+      overrideAccess: true,
+      req: await createPayloadRequest({ payload }),
+    })
+    const main = await payload.findByID({ id: doc.id, collection: 'drafts', overrideAccess: true })
+    const latest = await payload.findByID({
+      id: doc.id,
+      collection: 'drafts',
+      draft: true,
+      overrideAccess: true,
+    })
+
+    expect(restored).toMatchObject({ title: 'old' })
+    expect(main).toMatchObject({ _status: 'published', title: 'new' })
+    expect(latest).toMatchObject({ _status: 'draft', title: 'old' })
+  })
+
+  test('should restore past maxPerDoc without drafts', async ({ payload }) => {
+    const doc = await payload.create({
+      collection: 'cappedPlain',
+      data: { title: '0' },
+      overrideAccess: true,
+    })
+    for (const title of ['1', '2']) {
+      await payload.update({
+        id: doc.id,
+        collection: 'cappedPlain',
+        data: { title },
+        overrideAccess: true,
+      })
+    }
+    const [oldest] = (
+      await payload.findVersions({
+        collection: 'cappedPlain',
+        overrideAccess: true,
+        sort: 'createdAt',
+        where: { parent: { equals: doc.id } },
+      })
+    ).docs
+
+    const restored = await payload.restoreVersion({
+      id: oldest!.id,
+      collection: 'cappedPlain',
+      overrideAccess: true,
+    })
+    const versions = await payload.findVersions({
+      collection: 'cappedPlain',
+      overrideAccess: true,
+      where: { parent: { equals: doc.id } },
+    })
+
+    expect(restored.title).toBe(oldest!.version.title)
+    expect(versions.docs.map((version) => version.version.title).sort()).toStrictEqual([
+      oldest!.version.title,
+      '2',
+    ])
+  })
+
+  test('should throw NotFound for a missing version', async ({ payload }) => {
+    await expect(
+      payload.restoreVersion({
+        id: '000000000000000000000000',
+        collection: 'drafts',
+        overrideAccess: true,
+      }),
+    ).rejects.toThrow('Not Found')
+  })
+
+  test('should check update access when restoring', async ({ payload, restClient }) => {
+    const doc = await payload.create({
+      collection: 'drafts',
+      data: { _status: 'published', title: 'r1' },
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'drafts',
+      data: { title: 'r2' },
+      overrideAccess: true,
+    })
+    const [first] = (
+      await payload.findVersions({
+        collection: 'drafts',
+        overrideAccess: true,
+        sort: 'createdAt',
+        where: { parent: { equals: doc.id } },
+      })
+    ).docs
+    const user = await payload.create({
+      collection: 'users',
+      data: { email: 'restore@lane.test', password: 'secret' },
+      overrideAccess: true,
+    })
+
+    const anonymous = await restClient.POST(`/drafts/versions/${String(first!.id)}`)
+    const restored = await payload.restoreVersion({
+      id: first!.id,
+      collection: 'drafts',
+      overrideAccess: false,
+      user: { ...user, collection: 'users' },
+    })
+
+    expect(anonymous.status).toBe(403)
+    expect(restored).toMatchObject({ _status: 'published', title: 'r1' })
+  })
+
   test('should have served writes without lane differences', () => {
     if (process.env.PAYLOAD_RS_FUSE_WRITES === 'off' || process.env.PAYLOAD_ENGINE === 'ts') {
       return
@@ -330,6 +508,7 @@ test.suite('fuse-writes drafts', { config: './drafts.config.ts' }, () => {
     expect(stats?.hits.updateByID).toBeGreaterThan(0)
     expect(stats?.hits.deleteByID).toBeGreaterThan(0)
     expect(stats?.hits.deleteMany).toBeGreaterThan(0)
+    expect(stats?.hits.restoreVersion).toBeGreaterThan(0)
     expect(stats?.diffs).toBe(0)
   })
 })

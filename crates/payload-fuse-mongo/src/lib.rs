@@ -486,6 +486,12 @@ pub fn global_update_inputs(plan_id: u32, reads: &MongoReads, raw: &RawDocument,
   Ok((doc_with_locales, original))
 }
 
+/// restoreVersion's `originalDoc` / `prevVersionDoc`: `afterRead` at depth 0 of `doc` (a copy) as
+/// [`update_inputs`] runs it, at `locale` (the validation locale; `None`: the request's).
+pub fn hoisted_at(request_json: &str, locale: Option<&str>, doc: &mut JsVal) -> FuseResult<()> {
+  payload_fuse::after_read_original_at(request_json, locale, doc)
+}
+
 /// The document `raw` after db-mongodb's read transform (`lean_with_id`: as `payload.db.find`
 /// returns it), with the transform plan `plan_id` and the flags of `reads`: what a fused write's
 /// result read runs `afterRead` on.

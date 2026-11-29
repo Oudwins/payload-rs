@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import {
   createOperation,
   createPayloadRequest,
+  restoreVersionOperation,
   updateByIDOperation,
   updateOperationGlobal,
   ValidationError,
@@ -154,6 +155,7 @@ const modelledClock = [
   'payload/src/versions/saveVersion.ts',
   'payload/src/collections/operations/utilities/update.ts',
   'payload/src/globals/operations/update.ts',
+  'payload/src/collections/operations/restoreVersion.ts',
 ]
 
 type Recording = { clock: number[]; rows: string[] }
@@ -735,6 +737,179 @@ export const runGlobalCase = async ({
       check('flip filter', canonOf(flip?.command.updates[0].q), canonHex(out.version?.flipFilter))
       check('flip update', canonOf(flip?.command.updates[0].u), canon(flipUpdate))
     }
+  }
+  check('clock readings left', 0, out.clockLeft)
+  check('ids left', 0, out.idsLeft)
+  return diffs.length ? { diffs, kind: 'diff' } : { kind: 'equal', outcome: 'written' }
+}
+
+/**
+ * Runs one upstream `restoreVersion` of the version `versionID` on the TS engine and the restore
+ * prepare (`op: 'restore'`) on the inputs upstream computes from its reads: the version's data as
+ * `findVersions` returns it, the latest document (`getLatestCollectionVersion`), both hoisted to
+ * the validation locale, and the main document's BSON.
+ */
+export const runRestoreCase = async ({
+  collection,
+  draft,
+  locale,
+  overrideAccess = true,
+  payload,
+  user,
+  versionID,
+}: {
+  versionID: string
+} & Omit<CaseArgs, 'data' | 'id'>): Promise<CaseResult> => {
+  const plan = planOf(payload, collection)
+  const config = payload.collections[collection]!.config
+  const req = await makeReq({ locale, payload, user })
+  const {
+    docs: [rawVersion],
+  } = await payload.db.findVersions({
+    collection,
+    limit: 1,
+    locale: 'all',
+    pagination: false,
+    where: { id: { equals: versionID } },
+  })
+  const parent = String(rawVersion!.parent)
+  const stored = (await payload.db.connection
+    .collection(payload.db.collections[collection]!.collection.name)
+    .findOne({ _id: new BSON.ObjectId(parent) }, { raw: true } as any)) as unknown as Buffer
+  const latest = await getLatestCollectionVersion({
+    id: parent,
+    config,
+    payload,
+    query: { collection, locale: 'all', where: { and: [{ id: { equals: parent } }] } },
+  })
+  const validationLocale = payload.config.localization
+    ? payload.config.localization.defaultLocale
+    : req.locale
+  const readReq = await makeReq({ locale, payload, user })
+  const hoist = (doc: any) =>
+    afterRead({
+      collection: config,
+      context: readReq.context,
+      depth: 0,
+      doc: deepCopyObjectSimple(doc),
+      draft: Boolean(draft),
+      fallbackLocale: null as any,
+      global: null,
+      locale: validationLocale!,
+      overrideAccess: true,
+      req: readReq,
+      showHiddenFields: true,
+    })
+  const originalDoc = await hoist(latest)
+  const prevVersionDoc = await hoist(rawVersion!.version)
+  const versionData = encode(rawVersion!.version)
+  const validationReq = await makeReq({ locale: validationLocale ?? undefined, payload, user })
+  validationReq.fallbackLocale = null as any
+  const contextBefore = { ...req.context }
+  const { recorded, value } = await recording(() =>
+    captureCommands(payload, () =>
+      restoreVersionOperation({
+        id: versionID,
+        collection: payload.collections[collection]!,
+        draft,
+        overrideAccess,
+        req,
+      }),
+    ),
+  )
+  const commands = 'result' in value ? value.result.commands : []
+  const main = commands.find(
+    (c) => c.name === `findAndModify ${payload.db.collections[collection]!.collection.name}`,
+  )
+  const versionCollection = payload.db.versions[collection]?.collection.name
+  const versionInsert = commands.find((c) => c.name === `insert ${versionCollection}`)
+  const flip = commands.find((c) => c.name === `update ${versionCollection}`)
+  const ids: [string, string][] = recorded.rows.map((row) => ['row', row])
+  ids.push([
+    'version',
+    versionInsert
+      ? String(versionInsert.command.documents[0]._id)
+      : new BSON.ObjectId().toHexString(),
+  ])
+  const request = {
+    clock: 'error' in value ? [1, 2, 3] : recorded.clock,
+    context: encode({ ...contextBefore, isRestoringVersion: true }),
+    draft: Boolean(draft),
+    fallbackLanguage: req.i18n.fallbackLanguage,
+    id: encode(parent),
+    ids,
+    language: req.i18n.language,
+    locale: payload.config.localization ? validationLocale : undefined,
+    op: 'restore',
+    originalDoc: encode(originalDoc),
+    overrideAccess,
+    prevVersionDoc: encode(prevVersionDoc),
+    req: encodeSnapshot(snapshotRequest(validationReq)),
+    translations: req.i18n.translations,
+    user: user ? [user.collection, encode(user.id)] : undefined,
+    versionData,
+  }
+  const addon = loadEngineAddon() as Addon
+  const out = JSON.parse(addon.fuseWritePrepare(plan, JSON.stringify(request), stored))
+  if (out.bail) {
+    return { kind: 'bail', reason: out.bail }
+  }
+  const diffs: string[] = []
+  const check = (what: string, expected: unknown, actual: unknown) => {
+    if (expected !== actual) {
+      diffs.push(`${what}:\n  upstream ${String(expected)}\n  rust     ${String(actual)}`)
+    }
+  }
+  const contextAfter: Record<string, unknown> = {}
+  for (const [key, val] of Object.entries(req.context)) {
+    if (!(key in contextBefore) || contextBefore[key] !== val) {
+      contextAfter[key] = val
+    }
+  }
+  check(
+    'context',
+    canon(contextAfter),
+    canon({
+      isRestoringVersion: true,
+      ...Object.fromEntries(
+        out.contextWrites.map(([key, val]: [string, unknown]) => [
+          key,
+          deserializeFromEngine(val, []),
+        ]),
+      ),
+    }),
+  )
+  if ('error' in value) {
+    const error = value.error as any
+    if (!(error instanceof ValidationError) || !out.invalid) {
+      diffs.push(`upstream threw ${error?.name}: ${error?.message}; rust ${canon(out)}`)
+      return { diffs, kind: 'diff' }
+    }
+    check('errors', canon(error.data.errors), canon(out.invalid.errors))
+    return diffs.length ? { diffs, kind: 'diff' } : { kind: 'equal', outcome: 'invalid' }
+  }
+  if (out.invalid) {
+    diffs.push(`rust invalid ${canon(out.invalid.errors)}; upstream wrote`)
+    return { diffs, kind: 'diff' }
+  }
+  if (out.draft) {
+    if (main) {
+      diffs.push('rust: draft restore; upstream sent the main statement')
+    }
+  } else if (!main) {
+    diffs.push('no main statement captured')
+    return { diffs, kind: 'diff' }
+  } else {
+    check('findAndModify.update', canonOf(main.command.update), canonHex(out.doc))
+    check('findAndModify.update bytes', hex(main.command.update), out.doc)
+    check('findAndModify.value', canonOf(main.reply?.value), canonHex(out.storedAfter))
+    check('findAndModify.value bytes', hex(main.reply?.value), out.storedAfter)
+  }
+  check('version insert', canonOf(versionInsert?.command.documents[0]), canonHex(out.version?.doc))
+  check('version insert bytes', hex(versionInsert?.command.documents[0] ?? {}), out.version?.doc)
+  if (flip) {
+    check('flip filter', canonOf(flip.command.updates[0].q), canonHex(out.version?.flipFilter))
+    check('flip update', canonOf(flip.command.updates[0].u), canonHex(out.version?.flipUpdate))
   }
   check('clock readings left', 0, out.clockLeft)
   check('ids left', 0, out.idsLeft)

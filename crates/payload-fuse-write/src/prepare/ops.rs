@@ -17,7 +17,7 @@ use super::read::read_document;
 use super::run::{Operation, Run, S};
 use super::transform::{iso, transform_write};
 use super::unique::pass_lookups;
-use super::{Bail, IdUse, Invalid, Prepared, PreparedWrite, UniqueLookup, UpdateInput, VersionWrite, WriteCtx};
+use super::{Bail, IdUse, Invalid, Prepared, PreparedWrite, RestoreInput, UniqueLookup, UpdateInput, VersionWrite, WriteCtx};
 
 fn new_run<'e>(
   plan: &'e WritePlan,
@@ -476,21 +476,44 @@ fn create_statements(run: &Run<'_>, data: Ref) -> Result<PreparedWrite, Bail> {
 /// after the write, or for a draft save beforeChange's result (then `versionData.updatedAt =
 /// now` with timestamps).
 fn version_statements(run: &Run<'_>, heap: &mut Heap, result: Ref) -> Result<VersionWrite, Bail> {
+  // saveVersion's `draft` is `isSavingDraft` for updates (create passes none)
+  version_statements_with(run, heap, result, run.saving_draft && run.operation == Operation::Update, false)
+}
+
+/// [`version_statements`] with saveVersion's `draft` argument; `is_restore`: `operation:
+/// 'restoreVersion'`, whose version keeps `versionData.createdAt` (createVersion reads the clock
+/// when it is falsy).
+fn version_statements_with(run: &Run<'_>, heap: &mut Heap, result: Ref, draft: bool, is_restore: bool) -> Result<VersionWrite, Bail> {
   let plan = run.plan;
   let versions = plan.versions.as_ref().ok_or_else(|| Bail::new("versions"))?;
   let now = iso(run.now()?)?;
   let version_data = heap.deep_copy(&V::Ref(result));
   let version_ref = version_data.as_ref().ok_or_else(|| Bail::new("version:data"))?;
-  if plan.timestamps && run.saving_draft && run.operation == Operation::Update {
-    // saveVersion's `draft` is `isSavingDraft` for updates (create passes none)
+  if plan.timestamps && draft {
     heap.set(version_ref, "updatedAt", V::str(&now))?;
   }
   heap.delete(version_ref, "_id");
+  if let (Some(localization), Some(true)) = (&plan.localization, plan.drafts.as_ref().map(|d| d.localize_status)) {
+    // a string `_status` is stored localized: one entry per locale code
+    if let Some(status) = heap.get(&version_data, "_status").as_str().map(str::to_string) {
+      let statuses = heap.new_obj();
+      for code in &localization.locale_codes {
+        heap.set(statuses, code, V::str(&status))?;
+      }
+      heap.set(version_ref, "_status", V::Ref(statuses))?;
+    }
+  }
+  let created_at = if is_restore {
+    let created_at = heap.get(&version_data, "createdAt");
+    if created_at.truthy() { created_at } else { V::str(&iso(run.now()?)?) }
+  } else {
+    V::str(&now)
+  };
   let parent = heap.get(&V::Ref(result), "id");
   let data = heap.new_obj();
   for (key, value) in [
     ("autosave", V::Bool(run.autosave)),
-    ("createdAt", V::str(&now)),
+    ("createdAt", created_at),
     ("latest", V::Bool(true)),
     ("parent", parent),
     ("publishedLocale", V::Undef),
@@ -958,6 +981,83 @@ fn merge_nested(m: &Merge<'_>, heap: &mut Heap, fields: &[Field], new: &V, exist
   let new = plain_object(heap, new)?.ok_or_else(|| Bail::new("merge:group"))?;
   let existing = if existing.truthy() { existing.clone() } else { V::Ref(heap.new_obj()) };
   merge_level(m, heap, fields, new, &existing, parent_localized)
+}
+
+/// `restoreVersion` (collections/operations/restoreVersion.ts) of an eligible collection after its
+/// reads: beforeValidate on a copy of the version's data hoisted to the validation locale
+/// (`prevVersionDoc`) against `originalDoc` (the latest document hoisted the same way), then
+/// beforeChange of `{ ...data, id }` with the version's raw data as `docWithLocales`, on a request
+/// of the validation locale (`ctx.locale`; the dispatch sets `req.context.isRestoringVersion`
+/// first, the context it passes holds it). Then `result.updatedAt` (one reading) and `_status`
+/// (`'draft'` for a draft restore), `updateOne` of `result` unless restoring as a draft, and
+/// `saveVersion({ operation: 'restoreVersion', draft })`. `ctx.draft`: the `draft` argument (with
+/// drafts; it also skips validation unless `drafts.validate`).
+pub fn prepare_restore(plan: &WritePlan, id: &JsVal, input: &RestoreInput, ctx: &mut WriteCtx<'_>) -> Result<Prepared, Bail> {
+  if ctx.draft && plan.drafts.is_none() {
+    // saveVersion's `draft` without `isSavingDraft`'s validation skip: not modelled
+    return Err(Bail::new("restore:draft"));
+  }
+  if !ctx.context.get("isRestoringVersion").truthy() {
+    return Err(Bail::new("restore:context"));
+  }
+  let saving_draft = ctx.draft;
+  let run = new_run(plan, ctx, Operation::Update, Some(id.clone()), saving_draft)?;
+  let data = import_obj(&run, &input.prev_version_doc, "prevVersionDoc")?;
+  let original_doc = import_obj(&run, &input.original_doc, "originalDoc")?;
+  let doc_with_locales = import_obj(&run, &input.version_data, "versionData")?;
+  drive(&run, |s| before_validate(s, data, original_doc))?;
+  // `beforeChange({ data: { ...data, id } })`, then its `deepCopyObjectSimple`
+  let copy = {
+    let mut heap = run.heap.borrow_mut();
+    let spread = heap.spread(data);
+    let id = heap.import(id)?;
+    heap.set(spread, "id", id)?;
+    heap.deep_copy(&V::Ref(spread)).as_ref().ok_or_else(|| Bail::new("data:copy"))?
+  };
+  run.root_data.set(Some(copy));
+  drive(&run, |s| before_change(s, copy, V::Ref(original_doc), V::Ref(doc_with_locales)))?;
+  let context_writes = context_writes(&run);
+  if let Some(invalid) = invalid(&run) {
+    return Ok(Prepared { caller_data: None, validated_data: None, context_writes, outcome: Err(invalid) });
+  }
+  let write = restore_statements(&run, copy, &input.stored)?;
+  Ok(Prepared { caller_data: None, validated_data: None, context_writes, outcome: Ok(write) })
+}
+
+/// restoreVersion.ts after beforeChange: `result.updatedAt = new Date().toISOString()`, `result._status
+/// = draft ? 'draft' : result._status`, db-mongodb `updateOne({ data: result })` (not for a draft
+/// restore), then saveVersion on the updated document (a draft restore: on `result`).
+fn restore_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<PreparedWrite, Bail> {
+  let plan = run.plan;
+  if plan.versions.is_none() {
+    return Err(Bail::new("restore:versions"));
+  }
+  let mut heap = run.heap.borrow_mut();
+  let target = V::Ref(result);
+  let status = heap.get(&target, "_status");
+  if !run.saving_draft {
+    if plan.drafts.as_ref().is_some_and(|d| d.localize_status) && status.as_str().is_some() {
+      // a string for a localized `_status` in `updateOne`: not modelled
+      return Err(Bail::new("restore:statusString"));
+    }
+    if plan.drafts.is_some() && !heap.has(&target, "_status") {
+      // `_status: undefined` in the `$set`
+      return Err(Bail::new("restore:status"));
+    }
+  }
+  let now = iso(run.now()?)?;
+  heap.set(result, "updatedAt", V::str(&now))?;
+  heap.set(result, "_status", if run.saving_draft { V::str("draft") } else { status })?;
+  if run.saving_draft {
+    let version = version_statements_with(run, &mut heap, result, true, true)?;
+    return Ok(PreparedWrite { doc: Document::new(), stored_after: None, draft: true, version: Some(version), unique: Vec::new() });
+  }
+  transform_write(plan, &mut heap, &plan.fields, result, &mut || run.now())?;
+  let update = cast_set_update(&heap, &plan.schema, &target)?;
+  let after = apply_set(stored, &update)?;
+  let updated = read_document(plan, &mut heap, &after)?;
+  let version = version_statements_with(run, &mut heap, updated, false, true)?;
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version: Some(version), unique: Vec::new() })
 }
 
 /// utilities/update.ts `writeDocument` of a draft save: no `updateOne`, saveVersion on

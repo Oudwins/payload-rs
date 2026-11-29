@@ -56,6 +56,14 @@ export type PreparedByID = {
   state: () => Uint8Array
 }
 
+/** What `runRestore` needs of the result read (the fused `findByID` request of the parent). */
+export type RestoreRead = {
+  functions?: number[]
+  payload: unknown
+  population?: { unserved: string[] }
+  request: string
+}
+
 export type FusedWriteTarget = {
   backend: 'mongodb'
   /** The caller's `data` after `beforeValidate` an `updateGlobal` result carries (`run`'s fourth text). */
@@ -171,6 +179,19 @@ export type FusedWriteTarget = {
     read: { functions?: number[]; payload: unknown; request: string }
     state?: Uint8Array
   }) => Promise<WriteResult>
+  /**
+   * Runs a `restoreVersion` of `args` in a new Rust-owned transaction, in two native calls: the
+   * version read; then, with what `authorize` decides from the version's `parent` and `_status`
+   * (the update access where to combine into the main document's read, and the result read of the
+   * parent), the main document's read, the prepare, the writes, the result read and the commit;
+   * with `isShadow` the touched collections are read inside the transaction, which is aborted. A
+   * string is a bail (the transaction was aborted, nothing was written).
+   */
+  runRestore: <TRead extends RestoreRead>(input: {
+    args: Any
+    authorize: (parent: string, status: unknown) => { accessWhere?: unknown; read: TRead } | string
+    isShadow: boolean
+  }) => Promise<{ read: TRead; result: [string, ...string[]]; state: Uint8Array } | string>
   /**
    * Runs a prepared session update in a new Rust-owned transaction (`txn`): `[text, state | '']`,
    * `text` the user document (`extend`, the transaction left open for `endTransaction`) or `true`

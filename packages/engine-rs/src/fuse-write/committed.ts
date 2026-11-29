@@ -9,6 +9,8 @@
  * - updateByID and update-many (utilities/update.ts, per document, concurrently like update.ts):
  *   `afterRead`, then `afterChange` with the document's `data` after `beforeValidate` and its
  *   `originalDoc`; update-many reports a document whose steps throw in `errors`, as update.ts does;
+ * - restoreVersion (restoreVersion.ts): `afterRead` with `draft: undefined`, then `afterChange`
+ *   with the result as `data` and `prevDocWithLocales` as `previousDoc`;
  * - deleteByID and delete-many (deleteByID.ts, delete.ts): `afterRead` with `draft: undefined`
  *   (delete-many's result read never runs beside the commit; covered for completeness).
  *
@@ -31,7 +33,7 @@ type Any = any
 
 type Committed = { afterChange?: [Any, Any][]; docs: Any[] }
 
-type Name = 'create' | 'delete' | 'deleteByID' | 'update' | 'updateByID'
+type Name = 'create' | 'delete' | 'deleteByID' | 'restoreVersion' | 'update' | 'updateByID'
 
 export const committedResult = async ({
   name,
@@ -91,11 +93,12 @@ const documentResult = async ({
   const collectionConfig = args.collection.config
   const operation =
     name === 'create' ? 'create' : name === 'delete' || name === 'deleteByID' ? 'delete' : 'update'
+  const isRestore = name === 'restoreVersion'
   const select = sanitizeSelect({
     fields: collectionConfig.flattenedFields,
     select: resolveSelect({
       config: collectionConfig.select,
-      operation,
+      operation: isRestore ? 'restoreVersion' : operation,
       req,
       select: args.select,
     }),
@@ -105,7 +108,7 @@ const documentResult = async ({
     context: req.context,
     depth: args.depth,
     doc,
-    draft: operation === 'delete' ? undefined : (args.draft ?? false),
+    draft: operation === 'delete' || isRestore ? undefined : (args.draft ?? false),
     fallbackLocale: req.fallbackLocale,
     global: null,
     locale: req.locale,
@@ -121,7 +124,7 @@ const documentResult = async ({
   return afterChange({
     collection: collectionConfig,
     context: req.context,
-    data: operation === 'create' ? args.data : inputs?.[0],
+    data: operation === 'create' ? args.data : isRestore ? result : inputs?.[0],
     doc: result,
     global: null,
     operation,

@@ -686,6 +686,91 @@ const draftCases = (f: Fixtures): Case[] => [
   },
 ]
 
+/** restoreVersion of a seeded document's versions (`restore`: the version's index, oldest first). */
+const restoreCases = (f: Fixtures): Case[] => [
+  {
+    name: 'restore the first published version',
+    collection: 'drafts',
+    data: {},
+    restore: 0,
+    seed: {
+      data: { _status: 'published', author: f.author, items: [{ label: 'a' }], title: 'v1' },
+      updates: [{ data: { items: [], meta: { note: 'n' }, title: 'v2', views: 4 } }],
+    },
+  },
+  {
+    name: 'restore a draft version',
+    collection: 'drafts',
+    data: {},
+    restore: 1,
+    seed: {
+      data: { _status: 'published', title: 'p' },
+      updates: [{ data: { title: 'd', views: 2 }, draft: true }, { data: { title: 'p2' } }],
+    },
+  },
+  {
+    name: 'restore as a draft',
+    collection: 'drafts',
+    data: {},
+    draft: true,
+    restore: 0,
+    seed: { data: { _status: 'published', title: 'old' }, updates: [{ data: { title: 'new' } }] },
+  },
+  {
+    name: 'restore the latest version',
+    collection: 'drafts',
+    data: {},
+    restore: 1,
+    seed: { data: { title: 'a' }, updates: [{ data: { title: 'b' }, draft: true }] },
+  },
+  {
+    name: 'restore by a user',
+    collection: 'drafts',
+    data: {},
+    restore: 0,
+    seed: { data: { title: 'u1' }, updates: [{ data: { title: 'u2' } }] },
+    user: true,
+  },
+  {
+    name: 'restore, validated drafts',
+    collection: 'validatedDrafts',
+    data: {},
+    restore: 0,
+    seed: { data: { count: 3, title: 'v' }, updates: [{ data: { count: 4 } }] },
+  },
+  {
+    name: 'restore an invalid draft (draft validation)',
+    collection: 'validatedDrafts',
+    data: {},
+    restore: 1,
+    seed: { data: { title: 'w' }, updates: [{ data: { count: 3 }, draft: true }] },
+  },
+  {
+    name: 'restore without drafts (array and block defaults)',
+    collection: 'defaultRows',
+    data: {},
+    restore: 0,
+    seed: { data: { title: 'r1' }, updates: [{ data: { rows: [], title: 'r2' } }] },
+  },
+  {
+    name: 'restore without drafts, beyond maxPerDoc',
+    collection: 'defaultRows',
+    data: {},
+    restore: 2,
+    seed: {
+      data: { title: 'm1' },
+      updates: [2, 3, 4, 5, 6].map((n) => ({ data: { title: `m${n}` } })),
+    },
+  },
+  {
+    name: 'restore, unnamed groups and radios (invalid)',
+    collection: 'grouped',
+    data: {},
+    restore: 0,
+    seed: { data: {}, draft: true, updates: [{ data: {}, draft: true }] },
+  },
+]
+
 const uploadCases = (f: Fixtures): Case[] =>
   [
     { name: 'single', data: { required: f.author } },
@@ -1588,6 +1673,12 @@ test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
     const f = await fixtures(payload)
     await runAll(payload, 'drafts', draftCases(f), f)
     finish('drafts')
+  })
+
+  test('restores', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'restore', restoreCases(f), f)
+    finish('restore')
   })
 
   test('minimal creates', async ({ payload }) => {

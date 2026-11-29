@@ -42,14 +42,15 @@
 //! statements").
 
 use payload_engine::js::{JsVal, encode_value_text};
-use payload_fuse_mongo::{find_stored, global_update_inputs, read_transformed, update_inputs};
+use payload_fuse_mongo::{find_stored, global_update_inputs, hoisted_at, read_transformed, update_inputs};
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawArrayBuf, RawBsonRef, RawDocument, RawDocumentBuf, rawdoc};
 use payload_mongo_driver::{FindSpec, find_raw, find_spec, txn_command_raw};
 
 use crate::ops::version_statements;
 use crate::unique::UniqueTemplates;
 use crate::prepare::{
-  DriverPrepared, PreparedWrite, UpdateInput, VersionWrite, prepare_global_update_request, prepare_update_request, write_plan,
+  DriverPrepared, PreparedWrite, RestoreInput, UpdateInput, VersionWrite, prepare_global_update_request, prepare_restore_request,
+  prepare_update_request, write_plan,
 };
 use crate::{AfterChange, Finished, Outcome, ResultDocs, ResultRead, abort, is_merging, merged_command_failed, read_then_finish, send, send_writes, state::StateRead};
 
@@ -57,6 +58,23 @@ use crate::{AfterChange, Finished, Outcome, ResultDocs, ResultRead, abort, is_me
 pub enum ByID {
   Update,
   Delete,
+  /// `restoreVersion` (collections/operations/restoreVersion.ts), after the version read
+  /// ([`restored_version`], the first native call on the transaction): the main document's
+  /// `findOne` (the result read's, with the update access combined; none bails), with drafts
+  /// `getLatestCollectionVersion`'s latest version, the two `afterRead`s to the validation locale,
+  /// `prepare_restore`, then updateByID's statements (`findAndModify` unless restoring as a draft,
+  /// the version writes, `enforceMaxVersions`), no lock check.
+  Restore,
+}
+
+/// What a restore takes besides updateByID's parts.
+pub struct Restore {
+  /// The version document the first call read (its BSON).
+  pub version: RawDocumentBuf,
+  /// The versions model's transform plan (db-mongodb `findVersions`' read transform).
+  pub plan: u32,
+  /// The validation locale (`localization.defaultLocale`; `None`: the request's).
+  pub locale: Option<String>,
 }
 
 /// The lock check of `checkDocumentLockStatus` (absent: locking is off for the collection).
@@ -106,19 +124,32 @@ pub struct ByIDRequest {
   /// `findGlobal` (the result read's), the prepare `prepare_global_update`, the result
   /// saveVersion's version with `globalType`; no drafts.
   pub global: Option<String>,
+  /// restoreVersion's version and validation locale (`rv`, `rvp`, `vl`).
+  pub restore: Option<Restore>,
 }
 
-/// Decodes `{ op: 'updateByID' | 'deleteByID' | 'updateGlobal', d?, c, g?, t: <BSON { q, lf?, mf?,
-/// vq?, pf?, lv?, md?, ms? }>, tl?: <BSON { lv }>, lc?, lfind?, wp?, p?, vc?, pc? }` (`g`: the
-/// global of `updateGlobal`).
+/// Decodes `{ op: 'updateByID' | 'deleteByID' | 'updateGlobal' | 'restoreVersion', d?, c, g?, t:
+/// <BSON { q, lf?, mf?, vq?, pf?, lv?, md?, ms? }>, tl?: <BSON { lv }>, lc?, lfind?, wp?, p?, vc?,
+/// pc?, rv?, rvp?, vl? }` (`g`: the global of `updateGlobal`).
 pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
   let op = match request.get_str("op").map_err(|e| e.to_string())? {
     "updateByID" | "updateGlobal" => ByID::Update,
     "deleteByID" => ByID::Delete,
+    "restoreVersion" => ByID::Restore,
     other => return Err(format!("op:{other}")),
   };
   let global = match request.get_str("op") {
     Ok("updateGlobal") => Some(request.get_str("g").map_err(|_| "global:g")?.to_string()),
+    _ => None,
+  };
+  let restore = match op {
+    ByID::Restore => Some(Restore {
+      version: RawDocument::from_bytes(request.get_binary("rv").map_err(|e| e.to_string())?.bytes)
+        .map_err(|e| e.to_string())?
+        .to_raw_document_buf(),
+      plan: request.get_i32("rvp").map_err(|e| e.to_string())? as u32,
+      locale: request.get_str("vl").ok().map(str::to_string),
+    }),
     _ => None,
   };
   let text = |key: &str| request.get_str(key).ok().map(str::to_string);
@@ -135,7 +166,7 @@ pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
     (Ok(plan), Some(prepare)) => Some((plan as u32, prepare)),
     _ => None,
   };
-  if op == ByID::Update && update.is_none() {
+  if op != ByID::Delete && update.is_none() {
     return Err("byID:prepare".to_string());
   }
   let versions = match text("vc") {
@@ -193,6 +224,7 @@ pub fn decode(request: &RawDocument) -> Result<ByIDRequest, String> {
   Ok(ByIDRequest {
     upload_files: crate::upload::decode(request)?,
     global,
+    restore,
     locale_publish: request.get_bool("lp").unwrap_or(false),
     unique,
     unserved,
@@ -293,6 +325,18 @@ async fn steps(
   read: ResultRead,
   state: Option<&(Option<String>, Vec<StateRead>)>,
 ) -> Result<(ResultRead, RawDocumentBuf, Option<String>, Option<AfterChange>), String> {
+  if request.op == ByID::Restore {
+    let stored = find_stored(client, &read.reads, txn).await.map_err(|reason| format!("!{reason}"))?;
+    let stored = stored.ok_or("!byID:notFound")?;
+    // `getLatestCollectionVersion`: with drafts the latest version's document, else the main one
+    // (its `findOne` is the same read, in the same snapshot)
+    let latest = match latest_version(client, txn, &request).await? {
+      Some(version) => version_inputs(&version)?,
+      None => stored.clone(),
+    };
+    let (doc, context, after_change) = restore_document(client, txn, &request, &read, &stored, &latest, state.is_some()).await?;
+    return Ok((read, doc, Some(context), Some(after_change)));
+  }
   if request.op == ByID::Update {
     if let Some(version) = latest_version(client, txn, &request).await? {
       let inputs = version_inputs(&version)?;
@@ -316,6 +360,7 @@ async fn steps(
     return Err("!populate:related".to_string());
   }
   match request.op {
+    ByID::Restore => Err("!byID:restore".to_string()),
     ByID::Update => {
       let (doc, context, after_change) =
         update_document(client, txn, &request, &read, &stored, None, state.is_some(), false, false).await?;
@@ -411,6 +456,50 @@ async fn upload_stored_files(
     }
   }
   Ok(serde_json::Value::Array(list).to_string())
+}
+
+/// restoreVersion's first read, in transaction `txn`: `findVersions({ where: { id: { equals } },
+/// limit: 1, locale: 'all' })` on the versions collection (`filter`: `{ q }`, the cast filter of
+/// the version id). `[parentHex, statusJson, versionHex]`: the version's `parent` (an ObjectId, as
+/// the read transform's string), its `version._status` as `getRestoredStatusesToAuthorize` reads
+/// it (a string, an object of the string values with `null` for the others, or `null` for
+/// anything else) and its BSON as hex; or `[!reason]` (aborted: none found bails, the exact lane
+/// throws `NotFound`).
+pub async fn restored_version(client: u32, txn: u32, database: Option<String>, collection: String, filter: &[u8]) -> Vec<String> {
+  match restored_version_texts(client, txn, database, &collection, filter).await {
+    Ok(texts) => texts,
+    Err(reason) => vec![abort(txn, reason).await],
+  }
+}
+
+async fn restored_version_texts(
+  client: u32,
+  txn: u32,
+  database: Option<String>,
+  collection: &str,
+  filter: &[u8],
+) -> Result<Vec<String>, String> {
+  let template = RawDocument::from_bytes(filter).map_err(|_| "!restore:filter")?;
+  let filter = Document::try_from(template.get_document("q").map_err(|_| "!restore:filter")?).map_err(|_| "!restore:filter")?;
+  let find = FindSpec { filter, limit: Some(1), ..FindSpec::default() };
+  let found = find_raw(client, database.as_deref(), collection, find, Some(txn)).await.map_err(|_| "!restore:find")?;
+  let version = found.into_iter().next().ok_or("!byID:notFound")?;
+  let parent = version.get_object_id("parent").map_err(|_| "!restore:parent")?.to_hex();
+  let status = match version.get_document("version").ok().map(|data| data.get("_status")) {
+    Some(Ok(Some(RawBsonRef::String(status)))) => serde_json::Value::String(status.to_string()),
+    Some(Ok(Some(RawBsonRef::Document(statuses)))) => {
+      let mut out = serde_json::Map::new();
+      for entry in statuses {
+        let (locale, value) = entry.map_err(|_| "!restore:status")?;
+        out.insert(locale.to_string(), value.as_str().map_or(serde_json::Value::Null, |s| serde_json::Value::String(s.to_string())));
+      }
+      serde_json::Value::Object(out)
+    }
+    Some(Err(_)) => return Err("!restore:status".to_string()),
+    _ => serde_json::Value::Null,
+  };
+  let hex: String = version.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect();
+  Ok(vec![parent, status.to_string(), hex])
 }
 
 /// Whether `doc` holds a value other than `null` / an empty array at `path` (array elements are
@@ -557,9 +646,75 @@ pub(crate) async fn update_document(
     let (templates, id) = request.unique.as_ref().map(|(t, id)| (Some(t), Some(id.as_str()))).unwrap_or((None, None));
     crate::unique::run(client, database.as_deref(), templates, &lookups, id).await?;
   }
+  let doc = send_prepared(client, txn, request, write, &input, *plan_id, prepare, from_version, is_shadow).await?;
+  Ok((doc, context, after_change))
+}
+
+/// restoreVersion after its reads ([`ByID::Restore`]): `prevDocWithLocales` (`latest`, read
+/// transformed) and `originalDoc`, the version's data (`findVersions`' read transform, its
+/// `version`) and `prevVersionDoc`, both hoisted to the validation locale, `prepare_restore` on
+/// them and the main document `stored`, then the statements. The document the result's
+/// `afterRead` reads, the prepare's context writes and `afterChange`'s `previousDoc`
+/// (`prevDocWithLocales`; its `data` is the result, `committed.ts`).
+async fn restore_document(
+  client: u32,
+  txn: u32,
+  request: &ByIDRequest,
+  read: &ResultRead,
+  stored: &RawDocumentBuf,
+  latest: &RawDocumentBuf,
+  is_shadow: bool,
+) -> Result<(RawDocumentBuf, String, AfterChange), String> {
+  let restore = request.restore.as_ref().ok_or("!byID:restore")?;
+  let (plan_id, prepare) = request.update.as_ref().ok_or("!byID:prepare")?;
+  let locale = restore.locale.as_deref();
+  let prev_with_locales = read_transformed(read.plan, &read.reads, latest, false).map_err(|bail| format!("!{}", bail.0))?;
+  let mut original_doc = prev_with_locales.clone();
+  hoisted_at(&read.request_json, locale, &mut original_doc).map_err(|bail| format!("!{}", bail.0))?;
+  let version = read_transformed(restore.plan, &read.reads, &restore.version, false).map_err(|bail| format!("!{}", bail.0))?;
+  let version_data = version.get("version").clone();
+  if !matches!(version_data, JsVal::Obj(_)) || version_data.typed().is_some() {
+    // `deepCopyObjectSimple` / `afterRead` of a missing or non-object `version`: not modelled
+    return Err("!restore:version".to_string());
+  }
+  let mut prev_version_doc = version_data.clone();
+  hoisted_at(&read.request_json, locale, &mut prev_version_doc).map_err(|bail| format!("!{}", bail.0))?;
+  let input = RestoreInput {
+    stored: Document::try_from(stored.as_ref()).map_err(|_| "!byID:stored")?,
+    version_data,
+    prev_version_doc,
+    original_doc,
+  };
+  let plan = write_plan(*plan_id).ok_or("!byID:plan")?;
+  let DriverPrepared { prepared, left, context_writes } =
+    prepare_restore_request(&plan, prepare, &input).map_err(|bail| format!("!prepare:{}", bail.0))?;
+  if left != (0, 0) {
+    return Err("!prepare:readings-left".to_string());
+  }
+  let write = prepared.outcome.map_err(|_| "!prepare:invalid")?;
+  // the main document is `stored`: no second prepare
+  let again = |_: &RawDocumentBuf| -> Result<UpdateInput, String> { Err("!byID:restore:again".to_string()) };
+  let doc = send_prepared(client, txn, request, write, &again, *plan_id, prepare, false, is_shadow).await?;
+  Ok((doc, context_writes, (JsVal::Undefined, prev_with_locales)))
+}
+
+/// [`update_document`]'s statements after the prepare (also restoreVersion's): merged
+/// ([`merged_update`]) or one by one. The document the result's `afterRead` reads.
+#[allow(clippy::too_many_arguments)]
+async fn send_prepared(
+  client: u32,
+  txn: u32,
+  request: &ByIDRequest,
+  write: PreparedWrite,
+  input: &impl Fn(&RawDocumentBuf) -> Result<UpdateInput, String>,
+  plan_id: u32,
+  prepare: &str,
+  from_version: bool,
+  is_shadow: bool,
+) -> Result<RawDocumentBuf, String> {
+  let database = request.database.clone();
   if is_merging() {
-    let doc = merged_update(client, txn, request, write, &input, *plan_id, prepare, from_version).await?;
-    return Ok((doc, context, after_change));
+    return merged_update(client, txn, request, write, input, plan_id, prepare, from_version).await;
   }
   if let Some(lock) = &request.lock {
     lock_statements(client, txn, database.as_deref(), lock, is_shadow).await?;
@@ -583,7 +738,7 @@ pub(crate) async fn update_document(
     };
     let write = if from_version {
       // the same prepare on the main document as `findAndModify` returned it
-      let (again, ..) = prepare_write(&input(&value)?, *plan_id, prepare)?;
+      let (again, ..) = prepare_write(&input(&value)?, plan_id, prepare)?;
       if again.draft || to_raw(&again.doc)?.as_bytes() != update.as_bytes() {
         return Err("!byID:storedAfter:update".to_string());
       }
@@ -596,7 +751,7 @@ pub(crate) async fn update_document(
       return Err("!byID:storedAfter".to_string());
     }
     if write.version.is_none() && request.versions.is_none() {
-      return Ok((value, context, after_change));
+      return Ok(value);
     }
     write.version
   };
@@ -613,7 +768,7 @@ pub(crate) async fn update_document(
     }
     _ => return Err("!byID:versions".to_string()),
   };
-  Ok((doc, context, after_change))
+  Ok(doc)
 }
 
 /// [`update_document`]'s statements after the prepare, merged (FUSED_WRITES.md section 13,

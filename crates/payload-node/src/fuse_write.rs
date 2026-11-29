@@ -69,7 +69,7 @@ pub fn fuse_write_mongo_op<'env>(
     }
     let is_global = matches!(&raw, Ok(doc) if matches!(doc.get_str("op"), Ok("updateGlobal")));
     let by_id = match raw {
-      Ok(doc) if matches!(doc.get_str("op"), Ok("updateByID" | "deleteByID" | "updateGlobal")) => {
+      Ok(doc) if matches!(doc.get_str("op"), Ok("updateByID" | "deleteByID" | "updateGlobal" | "restoreVersion")) => {
         Some(payload_fuse_write::by_id::decode(doc))
       }
       _ => None,
@@ -167,6 +167,28 @@ fn texts(outcome: payload_fuse_write::Outcome, caller_data: Option<String>) -> V
     out.push(committed);
   }
   out
+}
+
+/// `fuseWriteMongoVersion(client, txn, collection, filter, database?)`: restoreVersion's version
+/// read (crates/payload-fuse-write `by_id::restored_version`) in the Rust-owned transaction `txn`,
+/// `filter` the BSON `{ q }` of its cast id filter. Resolves with `[parentHex, statusJson,
+/// versionHex]` or `[!reason]` (the transaction is aborted). Never rejects.
+#[napi]
+pub fn fuse_write_mongo_version<'env>(
+  env: &'env Env,
+  client: u32,
+  txn: u32,
+  collection: String,
+  filter: BufferSlice,
+  database: Option<String>,
+) -> Result<Object<'env>> {
+  let filter = filter.to_vec();
+  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  payload_mongo_driver::runtime().spawn(async move {
+    let outcome = payload_fuse_write::by_id::restored_version(client, txn, database, collection, &filter).await;
+    deferred.resolve(Box::new(move |_| Ok(outcome)));
+  });
+  Ok(promise)
 }
 
 /// `fuseWriteMongoFind(client, txn, plan, requestJson, reads)`: the document read of a bulk fused

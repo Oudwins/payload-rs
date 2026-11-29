@@ -30,6 +30,7 @@ import { sanitizeWhereQuery } from '../../../payload/src/database/sanitizeWhereQ
 import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { getRestoredStatusesToAuthorize } from '../../../payload/src/versions/getRestoredStatusesToAuthorize.js'
 import { requestTextMemo } from '../compile/snapshot.js'
 import {
   canonicalRead,
@@ -176,6 +177,9 @@ export const fuseWrite = (name: string, args: Any, exact: Exact, asBytes = false
   if (name === 'duplicate') {
     return isDuplicateOff ? undefined : fuseDuplicate(args, exact)
   }
+  if (name === 'restoreVersion') {
+    return fuseRestore(args, exact)
+  }
   if (name !== 'create') {
     return undefined
   }
@@ -262,7 +266,7 @@ const isCommitted = (text: string | Uint8Array | undefined): text is `?${string}
  */
 const shadowCommitted = async (
   checked: Checked,
-  name: 'create' | 'delete' | 'deleteByID' | 'update' | 'updateByID',
+  name: 'create' | 'delete' | 'deleteByID' | 'restoreVersion' | 'update' | 'updateByID',
   args: Any,
   { committedText, reason }: { committedText: string; reason: string },
   report: (difference: Record<string, unknown>) => void,
@@ -1148,10 +1152,216 @@ const fuseByID = (name: ByIDName, args: Any, exact: Exact, asBytes: boolean) => 
   }
   return mode === 'shadow'
     ? serializedPerDocument(`${collection.config.slug}:${String(args.id)}`, () =>
-        shadowByID(checked, name, args, exact, asBytes),
+        shadowByID(checked, name, args, exact, asBytes, () =>
+          fusedByID(checked, name, args, true, asBytes),
+        ),
       )
-    : runByID(checked, name, args, asBytes ? exactAsDoc(exact) : exact, asBytes)
+    : runByID(checked, name, args, asBytes ? exactAsDoc(exact) : exact, asBytes, () =>
+        fusedByID(checked, name, args, false, asBytes),
+      )
 }
+
+/** Keys of the `restoreVersion` operation args (all must be data properties). */
+const restoreArgKeys = [
+  'collection',
+  'currentDepth',
+  'depth',
+  'disableErrors',
+  'disableTransaction',
+  'draft',
+  'id',
+  'overrideAccess',
+  'populate',
+  'req',
+  'select',
+  'showHiddenFields',
+]
+
+/**
+ * A fused `restoreVersion` (FUSED_WRITES.md section 13, "Restores"): the by-id drivers' two-step
+ * form, the version read first (its `parent` and `_status` decide the access calls and the
+ * document read), then the restore's prepare and updateByID's statements. Run and shadowed like
+ * the by-id writes.
+ */
+const fuseRestore = (args: Any, exact: Exact) => {
+  // read before `isPlainObject` narrows `args` to unknown values
+  const collection = args?.collection
+  if (!isPlainObject(args)) {
+    return guard('args')
+  }
+  let checked: ReturnType<typeof checkRestore>
+  try {
+    checked = checkRestore(args)
+  } catch {
+    return guard('error')
+  }
+  if (!checked) {
+    return undefined
+  }
+  const fused = (isShadow: boolean) => () => fusedRestore(checked, args, isShadow)
+  return mode === 'shadow'
+    ? serializedPerDocument(`${collection.config.slug}:version:${String(args.id)}`, () =>
+        shadowByID(checked, 'restoreVersion', args, exact, false, fused(true)),
+      )
+    : runByID(checked, 'restoreVersion', args, exact, false, fused(false))
+}
+
+/**
+ * The guards of a fused `restoreVersion`: the by-id ones that apply (no `transactionID` /
+ * `disableTransaction` / `select`, an ObjectId id, a plain `req.context`), no validation request
+ * (`assertNoValidationWrite`), a collection with versions and without trash (`deletedAt` makes
+ * upstream throw), `draft` only with drafts.
+ */
+const checkRestore = (args: Any) => {
+  if (!hasDataProperties(args, restoreArgKeys)) {
+    return guard('args')
+  }
+  const { id, collection, req } = args
+  if (typeof collection !== 'object' || collection === null || !isAcceptedRequest(req)) {
+    return guard('args:req')
+  }
+  if (req.transactionID) {
+    return guard('transaction')
+  }
+  if (args.disableTransaction) {
+    return guard('disableTransaction')
+  }
+  if (req.operation === 'validate') {
+    return guard('validate')
+  }
+  if (typeof id !== 'string' || !objectIDHex.test(id)) {
+    return guard('id')
+  }
+  if (args.select !== undefined && args.select !== null) {
+    return guard('select')
+  }
+  if (!isPlainObject(req.context)) {
+    return guard('context')
+  }
+  const config = collection.config
+  if (!config.versions) {
+    return guard('restore:versions')
+  }
+  if (config.trash) {
+    return guard('trash')
+  }
+  if (args.draft && !hasDraftsEnabled(config)) {
+    return guard('restore:draft')
+  }
+  const payload = req.payload
+  const plan = getWritePlan(collection, payload)
+  if (!plan.eligible) {
+    count(stats.ineligible, plan.reason)
+    return undefined
+  }
+  const readPlan = getCollectionPlan(collection, payload)
+  if (!readPlan.eligible) {
+    count(stats.ineligible, `read:${readPlan.reason}`)
+    return undefined
+  }
+  const target = getFusedWriteTarget(payload.db)
+  if (typeof target === 'string') {
+    return guard(target)
+  }
+  return { access: plan.access.update, payload, target }
+}
+
+type CheckedRestore = { access: unknown } & Checked
+
+/**
+ * A fused restore's run (`target.runRestore`). Its `authorize`, given the version's `parent` and
+ * `_status`: restoreVersion.ts's access calls without `overrideAccess` (`access.update` once per
+ * restored status, `data: { _status }`, compiled; at most one where constraint, which the main
+ * document's read combines with the parent's id) and the result read of the parent (its
+ * `afterRead`: `draft: undefined`).
+ */
+const fusedRestore = async ({ access, target }: CheckedRestore, args: Any, isShadow: boolean) => {
+  const { collection, req } = args
+  const config = collection.config
+  const requestText = requestTextMemo()
+  const authorize = (parent: string, status: unknown) => {
+    let accessWhere: unknown
+    if (!args.overrideAccess) {
+      const localeCodes = req.payload.config.localization?.localeCodes
+      if (
+        localeCodes &&
+        isPlainObject(status) &&
+        Object.keys(status).some((locale) => !localeCodes.includes(locale))
+      ) {
+        // the read transform may drop such keys: the statuses upstream authorizes could differ
+        return 'restore:status:locales'
+      }
+      const statuses = args.draft ? ['draft'] : getRestoredStatusesToAuthorize(status)
+      for (const restored of statuses.length > 0 ? statuses : [undefined]) {
+        const evaluated = evaluateCompiledAccess(
+          access,
+          { id: parent, collectionConfig: config, data: { _status: restored }, req },
+          requestText,
+        )
+        if (evaluated.reason !== undefined) {
+          return evaluated.reason
+        }
+        if (evaluated.value !== true) {
+          if (accessWhere !== undefined) {
+            // `combineQueries` of several constraints: not modelled
+            return 'restore:access:wheres'
+          }
+          accessWhere = evaluated.value
+        }
+      }
+      if (
+        accessWhere !== undefined &&
+        req.payload.config.localization &&
+        hasLocalizedPath(config.flattenedFields, accessWhere)
+      ) {
+        // upstream reads the document with `locale: 'all'`, the result read with `req.locale`
+        return 'restore:access:localized'
+      }
+    }
+    const built = fusedFindByIDRequest(
+      {
+        id: parent,
+        collection,
+        depth: args.depth,
+        overrideAccess: args.overrideAccess,
+        populate: args.populate,
+        req,
+        showHiddenFields: args.showHiddenFields,
+      },
+      accessWhere,
+      requestText,
+    )
+    if (!built) {
+      return 'read'
+    }
+    // restoreVersion's afterRead passes `draft: undefined` (its dataloader keys hold `null`)
+    const read = built.population
+      ? { ...built, population: { ...built.population, draft: undefined } }
+      : built
+    if (read.population?.reachesUnserved && isBackingOff(populateBackoff, collection)) {
+      return 'backoff:populate:related'
+    }
+    return { accessWhere, read }
+  }
+  const outcome = await target.runRestore({ args, authorize, isShadow })
+  if (typeof outcome === 'string') {
+    return { bail: outcome }
+  }
+  return { read: outcome.read, result: outcome.result as WriteResult, state: () => outcome.state }
+}
+
+/**
+ * Whether a path of `where` names a localized field, or one this does not resolve (dotted paths):
+ * `buildQuery` reads those differently per locale.
+ */
+const hasLocalizedPath = (fields: Any[], where: Any): boolean =>
+  Object.entries(where ?? {}).some(([key, value]) => {
+    if (key === 'and' || key === 'or') {
+      return !Array.isArray(value) || value.some((item) => hasLocalizedPath(fields, item))
+    }
+    const field = fields.find((candidate) => candidate.name === key)
+    return !field || Boolean(field.localized) || 'fields' in field || 'blocks' in field
+  })
 
 /**
  * The write lane-shadow of one by-id call compares the fused run, the exact run and a state read
@@ -1376,16 +1586,20 @@ const fusedByID = async (
   return { read, result, state: prepared.state }
 }
 
+/** What a by-id write's fused run produced (`fusedByID`, `fusedRestore`). */
+type FusedByIDOutcome = Awaited<ReturnType<typeof fusedByID>>
+
 const runByID = async (
-  checked: CheckedByID,
-  name: ByIDName,
+  checked: { isUploadDelete?: boolean } & Checked,
+  name: 'restoreVersion' | ByIDName,
   args: Any,
   exact: Exact,
   asBytes: boolean,
+  fused: () => Promise<FusedByIDOutcome>,
 ) => {
-  let outcome: Awaited<ReturnType<typeof fusedByID>>
+  let outcome: FusedByIDOutcome
   try {
-    outcome = await fusedByID(checked, name, args, false, asBytes)
+    outcome = await fused()
   } catch {
     count(stats.bails, 'prepare:threw')
     return exact()
@@ -1407,6 +1621,10 @@ const runByID = async (
   count(stats.hits, name)
   if (typeof text !== 'string') {
     count(stats.bytes, name)
+  }
+  if (name === 'restoreVersion') {
+    // set before beforeValidate, the prepare's own writes follow
+    args.req.context.isRestoringVersion = true
   }
   if (checked.isUploadDelete) {
     // deleteByID's third text: the deleted document's stored files
@@ -1432,11 +1650,12 @@ const runByID = async (
 }
 
 const shadowByID = async (
-  checked: CheckedByID,
-  name: ByIDName,
+  checked: { isUploadDelete?: boolean } & Checked,
+  name: 'restoreVersion' | ByIDName,
   args: Any,
   exact: Exact,
   asBytes: boolean,
+  fused: () => Promise<FusedByIDOutcome>,
 ) => {
   const exactResult = asBytes ? exactAsDoc(exact) : exact
   installReplay()
@@ -1456,7 +1675,7 @@ const shadowByID = async (
   let outcome: Awaited<ReturnType<typeof fusedByID>> | undefined
   let fusedError: unknown
   try {
-    outcome = await tapes.reference(() => fusedByID(checked, name, args, true, asBytes))
+    outcome = await tapes.reference(fused)
   } catch (error) {
     fusedError = error
   }
@@ -1539,6 +1758,9 @@ const shadowByID = async (
   // the fused lane's context writes replayed onto the context before the call must equal what
   // the exact lane left
   const contextWrites = checked.isUploadDelete ? undefined : outcome.result[2]
+  if (name === 'restoreVersion') {
+    contextBefore.isRestoringVersion = true
+  }
   if (contextWrites) {
     for (const [key, value] of checked.target.contextWrites(contextWrites)) {
       contextBefore[key] = value

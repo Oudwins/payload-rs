@@ -29,11 +29,11 @@ use payload_engine::js::JsVal;
 use payload_mongo_driver::mongodb::bson::{Document, oid::ObjectId};
 
 pub use auth::{SessionChange, prepare_session_update};
-pub use ops::{prepare_create, prepare_global_update, prepare_update};
+pub use ops::{prepare_create, prepare_global_update, prepare_restore, prepare_update};
 pub use plan::{WritePlan, register_write_plan, write_plan};
 pub use text::{
   DriverPrepared, duplicate_readings, prepare_create_request, prepare_duplicate_request, prepare_global_update_request, prepare_json,
-  prepare_registered_json, prepare_update_request,
+  prepare_registered_json, prepare_restore_request, prepare_update_request,
 };
 pub use unique::UniqueLookup;
 
@@ -143,6 +143,19 @@ pub struct UpdateInput {
   /// `buildLocalizedPublishData` when the update publishes the request's locale (`stored` is then
   /// that document too). `None`: such a publish bails `drafts:localePublish`.
   pub current_doc: Option<JsVal>,
+}
+
+/// The input of `prepare_restore` from restoreVersion's reads.
+pub struct RestoreInput {
+  /// The main document as the find returned it (what `updateOne`'s `$set` applies to).
+  pub stored: Document,
+  /// The restored version's `version` after db-mongodb's read transform (`docWithLocales`).
+  pub version_data: JsVal,
+  /// `prevVersionDoc`: `afterRead` (depth 0, the validation locale) of a copy of `version_data`.
+  pub prev_version_doc: JsVal,
+  /// `originalDoc`: `afterRead` (depth 0, the validation locale) of a copy of the latest document
+  /// (`getLatestCollectionVersion`).
+  pub original_doc: JsVal,
 }
 
 /// The outcome of a prepare call (12.4).

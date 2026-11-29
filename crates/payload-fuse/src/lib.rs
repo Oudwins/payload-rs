@@ -438,10 +438,16 @@ fn execute_raw(request: &Request, session: &mut dyn ReadSession) -> FuseResult<S
 /// localization of the fused request `request_json` (the write's result read). The fused writes,
 /// packages/engine-rs/FUSED_WRITES.md section 13.
 pub fn after_read_original(request_json: &str, doc: &mut JsVal) -> FuseResult<()> {
+  after_read_original_at(request_json, None, doc)
+}
+
+/// [`after_read_original`] at `locale` instead of the request's (`None`: the request's):
+/// restoreVersion's hoisting to its validation locale.
+pub fn after_read_original_at(request_json: &str, locale: Option<&str>, doc: &mut JsVal) -> FuseResult<()> {
   let request = decode_request(request_json)?;
   let args = ReadArgs {
     plan: &request.plan,
-    locale: request.locale.clone(),
+    locale: locale.map(str::to_string).or_else(|| request.locale.clone()),
     fallback: Fallback::None,
     localization: request.localization,
     flatten_locales: true,

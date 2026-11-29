@@ -7,7 +7,7 @@ import type { Payload } from 'payload'
 import { writeFileSync } from 'node:fs'
 import { expect } from 'vitest'
 
-import { BSON, type CaseResult, ensureMonitoring, runCase } from './harness.js'
+import { BSON, type CaseResult, ensureMonitoring, runCase, runRestoreCase } from './harness.js'
 
 export type Case = {
   collection: string
@@ -18,6 +18,8 @@ export type Case = {
   duplicate?: boolean
   locale?: string
   name: string
+  /** Restore the seeded document's version at this index (oldest first) instead of updating it. */
+  restore?: number
   /**
    * A raw stored document (inserted through the driver) or Payload data to create first (with
    * `draft`: as a draft), then `updates` applied to it (drafts: versions after the main document).
@@ -112,6 +114,25 @@ export const runAll = async (payload: Payload, group: string, cases: Case[], f: 
         .db!.collection(payload.db.collections[c.collection]!.collection.name)
         .insertOne({ _id, ...c.seed.raw })
       id = _id.toHexString()
+    }
+    if (c.restore !== undefined) {
+      const { docs } = await payload.findVersions({
+        collection: c.collection as any,
+        limit: 0,
+        overrideAccess: true,
+        sort: 'createdAt',
+        where: { parent: { equals: id } },
+      })
+      const result = await runRestoreCase({
+        collection: c.collection,
+        draft: c.draft,
+        locale: c.locale,
+        payload,
+        user: c.user ? f.user : undefined,
+        versionID: String(docs[c.restore]!.id),
+      })
+      record(group, c.name, result)
+      continue
     }
     const result = await runCase({
       collection: c.collection,

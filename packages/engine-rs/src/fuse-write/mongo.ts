@@ -45,6 +45,7 @@ import {
   hasDraftsEnabled,
   hasLocalizeStatusEnabled,
 } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { isolateObjectProperty } from '../../../payload/src/utilities/isolateObjectProperty.js'
 import { sanitizeInternalFields } from '../../../payload/src/utilities/sanitizeInternalFields.js'
 import { buildAllLocalesPublicationHookDoc } from '../../../payload/src/versions/allLocalesPublicationStatus.js'
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
@@ -115,6 +116,12 @@ type FuseWriteAddon = {
     ): Promise<[string, ...string[]]>
   }
   fuseWriteMongoState?: (client: number, state: Uint8Array) => Promise<string>
+  fuseWriteMongoVersion?: (
+    client: number,
+    txn: number,
+    collection: string,
+    filter: Uint8Array,
+  ) => Promise<string[]>
   fuseWritePrepare?: (planJson: string, requestJson: string, stored?: Uint8Array) => string
   fuseWritePrepareRegistered?: (planID: number, requestJson: string) => string
   fuseWriteRegisterPlan?: (planJson: string) => number
@@ -172,7 +179,7 @@ export const registerFusedMongoWriteTarget = ({
   getLane: (adapter: object) => DriverLane | undefined
 }) => {
   const addon = loadCoreRuntimeAddon() as FuseWriteAddon
-  const { fuseWriteMongoFind, fuseWriteMongoOp, fuseWriteMongoState } = addon
+  const { fuseWriteMongoFind, fuseWriteMongoOp, fuseWriteMongoState, fuseWriteMongoVersion } = addon
   if (
     typeof fuseWriteMongoOp !== 'function' ||
     typeof fuseWriteMongoState !== 'function' ||
@@ -315,6 +322,71 @@ export const registerFusedMongoWriteTarget = ({
             read.functions,
           ),
         )
+      },
+      runRestore: async ({ args, authorize, isShadow }) => {
+        if (typeof fuseWriteMongoVersion !== 'function') {
+          return 'mongo:addon'
+        }
+        const resolved = entity(lane, args.collection.config.slug)
+        if (typeof resolved === 'string') {
+          return `mongo:${resolved}`
+        }
+        if (!resolved.VersionModel) {
+          return 'mongo:restore:versions'
+        }
+        const template = await restoreVersionTemplate(lane, resolved)
+        if (typeof template === 'string') {
+          return `mongo:${template}`
+        }
+        const client = lane.clientID
+        const txn = lane.binding.txnBegin(client)
+        const found = await busyPoll(
+          fuseWriteMongoVersion(
+            client,
+            txn,
+            resolved.VersionModel.collection.collectionName,
+            withID(template, args.id),
+          ),
+        )
+        if (found.length !== 3) {
+          // the native side aborted the transaction
+          return (found[0] ?? '!restore:find').slice(1)
+        }
+        const [parent, status, versionHex] = found as [string, string, string]
+        const prepare = async () => {
+          const authorized = authorize(parent, JSON.parse(status))
+          if (typeof authorized === 'string') {
+            return authorized
+          }
+          const version = Buffer.from(versionHex, 'hex')
+          const prepared = await prepareRestore(lane, args, resolved, parent, authorized, version)
+          return typeof prepared === 'string' ? prepared : { ...prepared, read: authorized.read }
+        }
+        const prepared = await prepare().catch(() => 'mongo:restore:threw')
+        if (typeof prepared === 'string') {
+          await lane.binding.txnEnd(txn, false)
+          return prepared
+        }
+        const { read } = prepared
+        const { bytes, client: readClient, plan } = read.payload as ReadPayload
+        if (readClient !== client) {
+          await lane.binding.txnEnd(txn, false)
+          return 'mongo:restore:client'
+        }
+        const result = await busyPoll(
+          fuseWriteMongoOp(
+            client,
+            txn,
+            prepared.op,
+            plan,
+            read.request,
+            bytes,
+            isShadow ? prepared.state : undefined,
+            false,
+            read.functions,
+          ),
+        )
+        return { read, result, state: prepared.state }
       },
       runSessions: ({ op, state }) => {
         const txn = lane.binding.txnBegin(lane.clientID)
@@ -1606,6 +1678,153 @@ const prepareByID = async (
       : []),
   ]
   return { op: lane.BSON.serialize(request), reads, state: () => lane.BSON.serialize({ r: reads }) }
+}
+
+const restoreVersionTemplates = new WeakMap<object, Promise<string | Template>>()
+
+/**
+ * restoreVersion's version read, once per versions model: `{ q }`, db-mongodb `findVersions`'
+ * `buildQuery` of `{ id: { equals } }` on the version fields for the sentinel id, cast by mongoose.
+ */
+const restoreVersionTemplate = (
+  lane: DriverLane,
+  { collectionConfig, VersionModel }: { collectionConfig: Any; VersionModel: Any },
+) => {
+  let template = restoreVersionTemplates.get(VersionModel)
+  if (!template) {
+    template = (async () => {
+      const adapter = lane.view
+      const fields = buildVersionCollectionFields(adapter.payload.config, collectionConfig, true)
+      const query = await buildQuery({ adapter, fields, where: { id: { equals: sentinelHex } } })
+      const built = toTemplate(
+        Buffer.from(lane.BSON.serialize({ q: castFilter(VersionModel, query) })),
+      )
+      return built.raw.length + built.hex.length === 0 ? 'template:id' : built
+    })().catch(() => 'template:restore')
+    restoreVersionTemplates.set(VersionModel, template)
+  }
+  return template
+}
+
+/**
+ * A `restoreVersion` request after the version read (crates/payload-fuse-write `by_id`,
+ * `ByID::Restore`): updateByID's cast filters with the parent's id (no lock check), with drafts and
+ * a where-constraint access the latest version's find combining it, the version (`rv`, its BSON),
+ * the versions model's transform plan (`rvp`), the validation locale (`vl`) and WP-I's plan with
+ * the restore prepare request (`op: 'restore'`): its readings in upstream's order, `req.context`
+ * with `isRestoringVersion` set (restoreVersion.ts sets it before beforeValidate) and `req` as
+ * `reqWithValidationLocale` (the validation locale, `fallbackLocale: null`).
+ */
+const prepareRestore = async (
+  lane: DriverLane,
+  args: Any,
+  {
+    collectionConfig,
+    Model,
+    VersionModel,
+  }: { collectionConfig: Any; Model: Any; VersionModel: Any },
+  parent: string,
+  { accessWhere, read }: { accessWhere?: unknown; read: { population?: { unserved: string[] } } },
+  version: Buffer,
+) => {
+  const { req } = args
+  const config = req.payload.config
+  const template = await byIDTemplate(lane, collectionConfig.slug, Model)
+  if (typeof template === 'string') {
+    return `mongo:${template}`
+  }
+  const isDraft = Boolean(args.draft)
+  const validationLocale = config.localization ? config.localization.defaultLocale : req.locale
+  const request: Record<string, unknown> = {
+    c: Model.collection.collectionName,
+    op: 'restoreVersion',
+    rv: version,
+    rvp: planFor(lane, 'versions', collectionConfig, config, () =>
+      buildVersionCollectionFields(config, collectionConfig),
+    ),
+    t: withID(template, parent),
+    vc: VersionModel.collection.collectionName,
+    ...(config.localization ? { vl: validationLocale } : {}),
+  }
+  if (accessWhere !== undefined && hasDraftsEnabled(collectionConfig)) {
+    // getLatestCollectionVersion's `locale: req?.locale || query.locale` (`'all'`)
+    const latest = await latestAccessTemplate(
+      lane,
+      collectionConfig,
+      VersionModel,
+      accessWhere,
+      (typeof req.locale === 'string' && req.locale) || 'all',
+    )
+    if (typeof latest === 'string') {
+      return `mongo:${latest}`
+    }
+    request.tl = withID(latest, parent)
+  }
+  const unserved = read.population?.unserved
+  if (unserved?.length) {
+    request.up = unservedPaths(collectionConfig.fields, unserved)
+  }
+  const plan = writePlanOf(args.collection, req.payload)
+  if (plan.json === undefined) {
+    return `plan:${plan.reason}`
+  }
+  if (slugDuplicateKey in req.context) {
+    return 'context:slugDuplicate'
+  }
+  const drafts = collectionConfig.versions?.drafts
+  if (isInWarmup(plan, !(isDraft && drafts && !drafts.validate))) {
+    return 'fn:warmup'
+  }
+  const validationReq = isolateObjectProperty(req, ['fallbackLocale', 'locale'])
+  validationReq.fallbackLocale = null
+  validationReq.locale = validationLocale
+  const fieldAccess = fieldAccessRequest(plan, 'update', { ...args, req: validationReq })
+  if (typeof fieldAccess === 'string') {
+    return fieldAccess
+  }
+  const planID = writePlanID(plan, plan.json)
+  if (planID === undefined) {
+    return 'prepare:addon'
+  }
+  const timestamps = Model.schema.options.timestamps
+  if (typeof timestamps === 'object' && timestamps !== null && 'currentTime' in timestamps) {
+    return 'mongo:currentTime'
+  }
+  // `result.updatedAt`, mongoose's `now` of the `updateOne` (unused, see captureUpdateReadings;
+  // none for a draft restore), saveVersion's `now`, the version's `_id`
+  const clock = [Date.now()]
+  if (!isDraft && timestamps) {
+    Date.now()
+  }
+  clock.push(Date.now())
+  const ids = [['version', new lane.mongoose.Types.ObjectId().toHexString()]]
+  try {
+    const user = req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined
+    request.p = `${JSON.stringify({
+      id: parent,
+      clock,
+      context: encodeTree({ ...req.context, isRestoringVersion: true }),
+      draft: isDraft,
+      fallbackLanguage: req.i18n?.fallbackLanguage,
+      fieldAccess,
+      ids,
+      language: req.i18n?.language ?? 'en',
+      locale: config.localization ? validationLocale : undefined,
+      op: 'restore',
+      overrideAccess: Boolean(args.overrideAccess),
+    }).slice(
+      0,
+      -1,
+    )}${requestMember(plan, validationReq)}${user ? `,"user":${JSON.stringify(user)}` : ''}}`
+  } catch {
+    return 'prepare:encode'
+  }
+  request.wp = planID
+  const objectID = new lane.mongoose.Types.ObjectId(parent)
+  return {
+    op: lane.BSON.serialize(request),
+    state: documentState(lane, Model, VersionModel, objectID),
+  }
 }
 
 const unservedPathCache = new WeakMap<object, Map<string, string[][]>>()

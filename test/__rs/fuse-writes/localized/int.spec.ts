@@ -618,6 +618,80 @@ test.suite('fused writes: localized write-side corpus', { config: './config.ts' 
     finish('localized duplicate')
   })
 
+  test('localized restores', async ({ payload }) => {
+    const f = await fixtures(payload)
+    const cases: Case[] = [
+      {
+        name: 'restore a published version (localized status)',
+        collection: 'articles',
+        data: {},
+        locale: 'de',
+        restore: 0,
+        seed: {
+          data: { _status: 'published', tags: [{ tag: 'a' }], title: 'one' },
+          updates: [{ data: { tags: [], title: 'two', views: 3 } }],
+        },
+      },
+      {
+        name: 'restore a draft version (localized status)',
+        collection: 'articles',
+        data: {},
+        locale: 'en',
+        restore: 1,
+        seed: {
+          data: { _status: 'published', title: 'live' },
+          updates: [{ data: { title: 'draft' }, draft: true }, { data: { title: 'live2' } }],
+        },
+      },
+      {
+        name: 'restore as a draft (localized status)',
+        collection: 'articles',
+        data: {},
+        draft: true,
+        locale: 'fr',
+        restore: 0,
+        seed: { data: { _status: 'published', title: 'x' }, updates: [{ data: { title: 'y' } }] },
+      },
+      {
+        name: 'restore notes',
+        collection: 'notes',
+        data: {},
+        locale: 'en',
+        restore: 0,
+        seed: {
+          data: { title: 'n1' },
+          draft: true,
+          updates: [{ data: { title: 'n2' }, draft: true }],
+        },
+      },
+      {
+        name: 'restore bulletins',
+        collection: 'bulletins',
+        data: {},
+        locale: 'de',
+        restore: 0,
+        seed: {
+          data: { items: [{ item: 'i' }], meta: { count: 2 }, title: 'b1' },
+          draft: true,
+          updates: [{ data: { items: [], title: 'b2' }, draft: true }],
+        },
+      },
+      {
+        name: 'restore test/versions drafts (maxPerDoc 0)',
+        collection: 'draftPosts',
+        data: {},
+        locale: 'en',
+        restore: 0,
+        seed: {
+          data: { _status: 'published', description: 'd1', radio: 'test', title: 'dp1' },
+          updates: [{ data: { description: 'd2', select: ['test1'] } }],
+        },
+      },
+    ]
+    await runAll(payload, 'localized restores', cases, f)
+    finish('localized restores')
+  })
+
   test('localized creates', async ({ payload }) => {
     const f = await fixtures(payload)
     await runAll(payload, 'localized create', creates(f), f)
