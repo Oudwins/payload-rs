@@ -168,11 +168,15 @@ const bail = (record: Tracked, reason: string) => {
 /** `Reflect.apply(fn, thisArg, args)`, verifying `fn` when it is a guarded compiled function. */
 /**
  * `fnIrDueFlags()`: one byte per function id, not 0 while `fnIrTakeVerify(id)` may return true,
- * so a call that is not due does not cross into the addon (`null`: every call asks).
+ * so a call that is not due does not cross into the addon (`null`: every call asks, also with
+ * `PAYLOAD_RS_FN_DUE_FLAGS=off`).
  */
 let dueFlags: null | Uint8Array | undefined
 
 const loadDueFlags = () => {
+  if (process.env.PAYLOAD_RS_FN_DUE_FLAGS === 'off') {
+    return null
+  }
   try {
     return getFnIr().fnIrDueFlags?.() ?? null
   } catch {

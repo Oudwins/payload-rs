@@ -147,6 +147,8 @@ const engineVariants = {
   'rs-merge-off': { PAYLOAD_RS_FUSE_WRITES_MERGE: 'off' },
   'rs-busy-poll-off': { PAYLOAD_RS_BUSY_POLL_US: '0' },
   'rs-driver-writes-off': { PAYLOAD_MONGO_DRIVER_WRITES: 'off' },
+  'rs-due-flags-off': { PAYLOAD_RS_FN_DUE_FLAGS: 'off' },
+  'rs-wpaq-off': { PAYLOAD_MONGO_DRIVER_WRITES: 'off', PAYLOAD_RS_FN_DUE_FLAGS: 'off' },
   'rs-globals-off': { PAYLOAD_RS_FUSE_GLOBALS: 'off' },
   'rs-overlap-read-off': { PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ: 'off' },
   'rs-versions-index-off': { PAYLOAD_RS_MONGO_VERSIONS_INDEX: 'off' },

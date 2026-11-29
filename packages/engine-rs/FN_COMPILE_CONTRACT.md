@@ -152,7 +152,8 @@ The real function is the authority. Two places verify:
   once per process) is not 0 (WP-AQ): the lanes set it whenever they make the function due (a
   sample, `mark_halfway_due`, half of `sample_every` lane calls), `set_policy` sets every byte,
   and only `take_verify` clears it, after re-reading what made it due. Without the flags (another
-  isolate of the process, external buffers not allowed, an id beyond the capacity) every call asks.
+  isolate of the process, external buffers not allowed, an id beyond the capacity,
+  `PAYLOAD_RS_FN_DUE_FLAGS=off`) every call asks.
   On `/access` (getAccessResults' access functions and field access functions, several hundred
   calls per request on the perf suite's typical shape) the crossing was 17% of its JS time.
 - On the exact lane compiled functions are only verified, never substituted: tick counts there stay
