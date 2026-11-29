@@ -131,7 +131,8 @@ for (const category of options.categories) {
  * `rs-globals-off` (globals on the exact lane, `PAYLOAD_RS_FUSE_GLOBALS=off`), `rs-hooked-off` (no
  * hooked read lane, `PAYLOAD_RS_FUSE_HOOKED=off`, src/fuse/hooked.ts), `rs-auth-off` (refresh and
  * logout on the exact lane, `PAYLOAD_RS_FUSE_AUTH=off`), `rs-duplicate-off` (duplicates on the
- * exact lane, `PAYLOAD_RS_FUSE_DUPLICATE=off`), `rs-overlap-read-off` /
+ * exact lane, `PAYLOAD_RS_FUSE_DUPLICATE=off`), `rs-uploads-off` (upload finds, population,
+ * creates and deletes on the exact lane, `PAYLOAD_RS_FUSE_UPLOADS=off`), `rs-overlap-read-off` /
  * `rs-versions-index-off` / `rs-levers-off` (owner decisions D11 / D12 / both turned off:
  * `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off`, `PAYLOAD_RS_MONGO_VERSIONS_INDEX=off`,
  * packages/engine-rs/DB_LEVERS_PROPOSAL.md), `rs-threads-<n>` (the default
@@ -156,6 +157,7 @@ const engineVariants = {
   'rs-hooked-off': { PAYLOAD_RS_FUSE_HOOKED: 'off' },
   'rs-auth-off': { PAYLOAD_RS_FUSE_AUTH: 'off' },
   'rs-duplicate-off': { PAYLOAD_RS_FUSE_DUPLICATE: 'off' },
+  'rs-uploads-off': { PAYLOAD_RS_FUSE_UPLOADS: 'off' },
   'rs-overlap-read-off': { PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ: 'off' },
   'rs-versions-index-off': { PAYLOAD_RS_MONGO_VERSIONS_INDEX: 'off' },
   'rs-levers-off': {

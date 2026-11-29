@@ -44,7 +44,7 @@ import {
   settleFusedBytes,
 } from '../fuse/index.js'
 import { hasDataProperties, isInertTree, isPlainObject } from '../fuse/inert.js'
-import { getCollectionPlan } from '../fuse/plan.js'
+import { getCollectionPlan, isUploadsOff } from '../fuse/plan.js'
 import { comparePopulated } from '../fuse/populate.js'
 import { canonical, firstDifference } from '../fuse/shadow.js'
 import { isAcceptedWhere } from '../fuse/where.js'
@@ -387,7 +387,7 @@ const checkCreate = (args: Any, isDuplicate = false) => {
   // an upload create's file steps run in JS around the Rust prepare (upload.ts); `upload.data`:
   // the data after `sanitizeUploadData`, which access and the file steps see
   let upload: undefined | UploadCreate
-  if (plan.uploadKeys && isDuplicate) {
+  if (plan.uploadKeys && (isDuplicate || isUploadsOff)) {
     // generateFileData of a duplicate (`isDuplicating`, the source's file) stays upstream's
     count(stats.ineligible, 'upload:create')
     return undefined
@@ -1260,6 +1260,10 @@ const checkByID = (name: ByIDName, args: Any) => {
   const plan = getWritePlan(collection, payload)
   if (!plan.eligible) {
     count(stats.ineligible, plan.reason)
+    return undefined
+  }
+  if (plan.uploadKeys && !isUpdate && isUploadsOff) {
+    count(stats.ineligible, 'upload:delete')
     return undefined
   }
   if (plan.uploadKeys) {

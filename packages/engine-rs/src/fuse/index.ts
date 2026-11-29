@@ -30,7 +30,7 @@ import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
 import { compiledAccess, laneFieldAccess } from './access.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
-import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan } from './plan.js'
+import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan, isUploadsOff } from './plan.js'
 import {
   comparePopulated,
   materializePopulated,
@@ -279,6 +279,10 @@ const prepare = (
     if (!isHooked) {
       count(stats.ineligible, plan.reason)
     }
+    return undefined
+  }
+  if (isUploadsOff && plan.beforeRead && !isOperationResult && op !== 'count') {
+    count(stats.ineligible, 'hooks:beforeRead')
     return undefined
   }
   const overrideAccess = Boolean(args.overrideAccess)

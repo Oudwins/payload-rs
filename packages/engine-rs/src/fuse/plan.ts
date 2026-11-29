@@ -15,6 +15,12 @@ type Any = any
 /** Set by `@payloadcms/richtext-lexical` on its editor `afterRead` hook (value: the editor config). */
 export const lexicalAfterReadMarker = Symbol.for('payload.engine-rs.lexicalAfterRead')
 
+/**
+ * `PAYLOAD_RS_FUSE_UPLOADS=off` (measurements): finds and population of upload collections stay on
+ * the exact lane, as do upload creates and deletes (src/fuse-write), as before WP-AS.
+ */
+export const isUploadsOff = process.env.PAYLOAD_RS_FUSE_UPLOADS === 'off'
+
 /** `[object, key, expected]`: the decision assumed `object[key] === expected`. */
 type Volatile = [object: Any, key: PropertyKey, expected: unknown]
 
@@ -23,6 +29,11 @@ export type CollectionPlan =
       /** Reads of the collection's read access (only reached without `overrideAccess`). */
       access: unknown
       auth: boolean
+      /**
+       * An upload collection's own `beforeRead` hook (`withLegacyCloudUploadFileData`), which the
+       * find operations run (the core's `legacy_file_data`) and a write's result read does not.
+       */
+      beforeRead: boolean
       eligible: true
       /**
        * The fields' `access.read` functions (once each): a field's `ra` is its index, the
@@ -482,6 +493,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
     const hooks = watch(builder, config, 'hooks') as Any
     const beforeReadHooks = hooks ? (watch(builder, hooks, 'beforeRead') as Any) : undefined
     let legacyFile: string[] | undefined
+    let hasUploadBeforeRead = false
     if (Array.isArray(beforeReadHooks) && beforeReadHooks.length > 0) {
       if (
         beforeReadHooks.length === 1 &&
@@ -489,6 +501,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
         builder.upload &&
         !watch(builder, builder.upload, 'fileOperations')
       ) {
+        hasUploadBeforeRead = true
         legacyFile = legacyFilePlan(builder, config)
       } else {
         // user hooks: run in JS by the hooked read lane (`readHook`), else ineligible
@@ -530,6 +543,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
     return {
       access,
       auth: Boolean(config.auth),
+      beforeRead: hasUploadBeforeRead,
       eligible: true,
       fieldAccess: builder.fieldAccess,
       hasRelations: builder.hasRelations,

@@ -20,7 +20,7 @@ import { getNativeEngine } from '../native.js'
 import { laneFieldAccess, laneFunctionID } from './access.js'
 import { isInertTree, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, type JoinAccess, predictedAccessWhere } from './joins.js'
-import { getCollectionPlan } from './plan.js'
+import { getCollectionPlan, isUploadsOff } from './plan.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- operation args keep upstream's generics */
 type Any = any
@@ -291,7 +291,7 @@ const relatedEntry = ({
     return undefined
   }
   const plan = getCollectionPlan(collection, payload)
-  if (!plan.eligible) {
+  if (!plan.eligible || (isUploadsOff && plan.beforeRead)) {
     return undefined
   }
   const config = collection.config
