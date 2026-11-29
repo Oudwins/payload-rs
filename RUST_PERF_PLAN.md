@@ -22,6 +22,10 @@ Scope: ideation only, nothing in the repo was changed. Numbers marked "measured 
 - **2026-11-25:**
   - **Parity bulk updates:** `test/__rs/mongo-harness/parity.int.spec.ts` requires, for the bulk-update steps whose documents upstream processes concurrently (`update > updateMany where`, `live > update many over several docs` / `drafts (versions)`), exactly the golden's trace entries in any order. The tracer sorts overlapping calls by content, so the goldens hold no per-document order to check. Every entry (arguments, fingerprints, events) must match; the goldens stay TS-recorded.
   - **D10, auxiliary MongoDB indexes: not built.** `packages/engine-rs/AUX_INDEXES_PROPOSAL.md` has the measurement: within noise at 1k documents, 2.3-5.1x on matched queries at 10k, two query shapes slower, and the same gain would apply to the TS engine.
+- **2026-11-29: busy polling is on by default.**
+  - **What it does:** while the engine's MongoDB calls are pending, the JS thread polls instead of sleeping, for up to 2 ms after the latest call started.
+  - **Measured trade:** single requests are 1.20-1.38x faster and use 15-38% more CPU at low load. Throughput is unchanged, at +2-4% CPU.
+  - **Opt out:** `PAYLOAD_RS_BUSY_POLL_US=0`. It is already off on machines with fewer than 4 cores.
 - **2026-11-28, database-side levers (`packages/engine-rs/DB_LEVERS_PROPOSAL.md`):**
   - **D11: approved, a fused write's result read beside the commit.** Population finds run outside the write's transaction, concurrently with the commit.
     - Accepted change: under concurrent writes, populated related documents come from the latest committed state rather than the write's snapshot.
