@@ -1163,6 +1163,14 @@ const graphql = [
     teardown: (ctx, _state, response) => deletePost(ctx, response.json.data.createPost.id),
   },
   {
+    category: 'create',
+    name: 'mutation duplicatePost',
+    setup: by,
+    run: (ctx, id) =>
+      ctx.graphql(`mutation ($id: ${ctx.idType}!) { duplicatePost(id: $id) { id } }`, { id }),
+    teardown: (ctx, _state, response) => deletePost(ctx, response.json.data.duplicatePost.id),
+  },
+  {
     category: 'partial-update',
     name: 'mutation updatePost (one field)',
     setup: (ctx, iteration) => ({ id: by(ctx, iteration), revision: iteration }),
