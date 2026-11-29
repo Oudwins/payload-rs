@@ -1,6 +1,6 @@
 import type { Payload } from 'payload'
 
-import { expect } from 'vitest'
+import { expect, vi } from 'vitest'
 
 import { fuseStats } from '../../../packages/engine-rs/src/fuse/index.js'
 import { fuseWriteStats } from '../../../packages/engine-rs/src/fuse-write/index.js'
@@ -348,6 +348,24 @@ test.suite('fuse-globals writes', { config: './config.ts' }, () => {
     expect(linked.note).toMatchObject({ id: note.id, text: 'n?' })
     expect(again.note).toMatchObject({ id: note.id, text: 'n?' })
     expect(read.note).toMatchObject({ id: note.id, text: 'n?' })
+  })
+
+  test('should call replaced adapter methods', async ({ payload }) => {
+    await seed(payload)
+    const findGlobal = vi.spyOn(payload.db, 'findGlobal')
+
+    try {
+      await payload.updateGlobal({
+        slug: 'settings',
+        data: { siteName: 'spied' },
+        overrideAccess: true,
+      })
+      await payload.findGlobal({ slug: 'settings', depth: 0, overrideAccess: true })
+
+      expect(findGlobal).toHaveBeenCalledTimes(2)
+    } finally {
+      findGlobal.mockRestore()
+    }
   })
 
   test('should run the update hooks of a global with hooks', async ({ payload }) => {

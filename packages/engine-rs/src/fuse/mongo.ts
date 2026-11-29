@@ -96,7 +96,12 @@ export const registerFusedMongoTarget = ({
   if (typeof fuseRunMongo !== 'function') {
     return
   }
-  const methods = { count: adapter.count, find: adapter.find, findOne: adapter.findOne }
+  const methods = {
+    count: adapter.count,
+    find: adapter.find,
+    findGlobal: adapter.findGlobal,
+    findOne: adapter.findOne,
+  }
   const lookup: FusedTargetLookup = (current: Any) => {
     if (
       current.find !== methods.find ||
@@ -124,7 +129,11 @@ export const registerFusedMongoTarget = ({
     }
     const target: FusedTarget = {
       backend: 'mongodb',
-      encode: (method, args, isWriteRead) => encode(lane, method, args, isWriteRead),
+      encode: (method, args, isWriteRead) =>
+        // a replaced `findGlobal` (e.g. a spy) is called by the exact lane only
+        method === 'findGlobal' && current.findGlobal !== methods.findGlobal
+          ? 'mongo:adapter-methods:findGlobal'
+          : encode(lane, method, args, isWriteRead),
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
       run: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload

@@ -113,6 +113,15 @@ type FuseWriteAddon = {
 type ReadPayload = { bytes: Uint8Array; client: number; plan: number }
 
 /** The adapter methods a fused write replaces or relies on (their identity is checked per call). */
+/** The adapter methods of a global update besides `watchedMethods` (FUSED_WRITES.md section 14). */
+const globalWatchedMethods = [
+  'createGlobal',
+  'createGlobalVersion',
+  'findGlobal',
+  'findGlobalVersions',
+  'updateGlobal',
+] as const
+
 const watchedMethods = [
   'beginTransaction',
   'commitTransaction',
@@ -161,6 +170,7 @@ export const registerFusedMongoWriteTarget = ({
     return
   }
   const methods = watchedMethods.map((name) => adapter[name])
+  const globalMethods = globalWatchedMethods.map((name) => adapter[name])
   registerFusedWriteTarget(adapter, (current: Any) => {
     for (let i = 0; i < watchedMethods.length; i++) {
       if (current[watchedMethods[i]!] !== methods[i]) {
@@ -201,7 +211,11 @@ export const registerFusedMongoWriteTarget = ({
         isTSPrepare
           ? prepareCreateTS(lane, args, data, context)
           : Promise.resolve(prepareCreateRust(lane, args, data, context, documentID, requestText)),
-      prepareGlobalUpdate: (args, unserved) => prepareGlobalUpdate(lane, args, unserved),
+      prepareGlobalUpdate: (args, unserved) =>
+        // a replaced global method (e.g. a spy) is called by the exact lane only
+        globalWatchedMethods.some((name, index) => current[name] !== globalMethods[index])
+          ? Promise.resolve('mongo:adapter-methods:global')
+          : prepareGlobalUpdate(lane, args, unserved),
       readState: (state) => busyPoll(fuseWriteMongoState(lane.clientID, state)),
       rowIdClass: rowIdClass(),
       run: ({ op, read, state }) => {
