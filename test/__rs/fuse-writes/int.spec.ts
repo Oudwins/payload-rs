@@ -709,6 +709,48 @@ const uploadCases = (f: Fixtures): Case[] =>
     { name: 'number id', data: { required: 5 } },
   ].map((c) => ({ ...c, collection: 'withUploads' }))
 
+/** Updates of an upload collection without a file (stored documents as upload creates leave them). */
+const uploadUpdates = (): Case[] => {
+  const stored = (filename: string, extra: Record<string, unknown> = {}) => ({
+    raw: {
+      alt: 'a',
+      filename,
+      filesize: 10,
+      mimeType: 'text/plain',
+      url: `/api/media/file/${encodeURIComponent(filename)}`,
+      createdAt: new Date('2026-01-02T03:04:05.000Z'),
+      updatedAt: new Date('2026-01-02T03:04:05.000Z'),
+      ...extra,
+    },
+  })
+  return [
+    { name: 'alt', data: { alt: 'b' }, seed: stored('1-a.txt') },
+    { name: 'alt cleared', data: { alt: null }, seed: stored('2-a.txt') },
+    { name: 'encoded filename', data: { alt: 'b' }, seed: stored("a b#?%ü€'(x).txt") },
+    { name: 'no stored url', data: { alt: 'b' }, seed: stored('3-a.txt', { url: null }) },
+    { name: 'no url key', data: { alt: 'b' }, seed: { raw: { alt: 'a', filename: '4-a.txt' } } },
+    {
+      name: 'external url',
+      data: { alt: 'b' },
+      seed: stored('5-a.txt', { url: 'https://cdn.example.com/a.txt' }),
+    },
+    { name: 'no filename', data: { alt: 'b' }, seed: { raw: { alt: 'a' } } },
+    {
+      name: 'original group',
+      data: { alt: 'b' },
+      seed: stored('6-a.txt', { original: { filename: 'o b.txt', filesize: 5 } }),
+    },
+    {
+      name: 'original without filename',
+      data: { alt: 'b' },
+      seed: stored('7-a.txt', { original: { mimeType: 'text/plain' } }),
+    },
+    { name: 'invalid stored filename', data: { alt: 'b' }, seed: stored('../a.txt') },
+    { name: 'windows absolute filename', data: { alt: 'b' }, seed: stored('C:\\a.txt') },
+    { name: 'empty data', data: {}, seed: stored('8-a.txt') },
+  ].map((c) => ({ ...c, collection: 'media' }))
+}
+
 const jsonCases = (): Case[] =>
   [
     { name: 'object', data: { data: { a: 1, b: [true, null, 'x'] }, required: { r: 1 } } },
@@ -1227,6 +1269,12 @@ test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
     const f = await fixtures(payload)
     await runAll(payload, 'upload create', uploadCases(f), f)
     finish('upload create')
+  })
+
+  test('upload collection updates without a file', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'upload update', uploadUpdates(), f)
+    finish('upload update')
   })
 
   test('json creates', async ({ payload }) => {

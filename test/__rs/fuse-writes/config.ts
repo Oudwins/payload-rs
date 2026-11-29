@@ -249,7 +249,7 @@ export default buildConfigWithDefaults({
       },
       {
         slug: 'media',
-        fields: [],
+        fields: [{ name: 'alt', type: 'text' }],
         upload: { staticDir: path.resolve(dirname, 'media') },
       },
       {
