@@ -1062,8 +1062,11 @@ const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | u
   }
 }
 
+/** `PAYLOAD_RS_FUSE_GLOBALS=off`: globals stay on the exact lane (measurements). */
+const isGlobalsOff = process.env.PAYLOAD_RS_FUSE_GLOBALS === 'off'
+
 export const fuseFindGlobal = (args: Any, exact: Exact): Promise<Any> | undefined => {
-  if (mode === 'off') {
+  if (mode === 'off' || isGlobalsOff) {
     return undefined
   }
   const fused = buildFindGlobalRequest(args)

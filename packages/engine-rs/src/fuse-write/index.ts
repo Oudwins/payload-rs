@@ -1809,8 +1809,11 @@ const globalUpdateArgKeys = [
  * The fused `updateGlobal` (globals/operations/update.ts, FUSED_WRITES.md section 14): called first
  * by the `globalUpdate` drop-in of src/ops-global; `undefined` when the call runs on the exact lane.
  */
+/** `PAYLOAD_RS_FUSE_GLOBALS=off`: globals stay on the exact lane (measurements). */
+const isGlobalsOff = process.env.PAYLOAD_RS_FUSE_GLOBALS === 'off'
+
 export const fuseGlobalUpdate = (args: Any, exact: Exact) => {
-  if (mode === 'off') {
+  if (mode === 'off' || isGlobalsOff) {
     return undefined
   }
   if (!isPlainObject(args)) {
@@ -1876,7 +1879,13 @@ const checkGlobalUpdate = (args: Any) => {
   if (!isPlainObject(req.context)) {
     return guard('context')
   }
-  if (args.autosave || args.publishAllLocales !== undefined || args.unpublishAllLocales) {
+  // without drafts `publishAllLocales` (REST passes `false`) only sets `getLatestGlobalVersion`'s
+  // locale to `'all'`, which its `findGlobal` of `{ globalType }` does not read
+  if (
+    args.autosave ||
+    args.unpublishAllLocales ||
+    (args.publishAllLocales !== undefined && typeof args.publishAllLocales !== 'boolean')
+  ) {
     return guard('args:options')
   }
   if (hasDraftsEnabled(globalConfig)) {

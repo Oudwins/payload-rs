@@ -2082,7 +2082,9 @@ by the `globalUpdate` drop-in of src/ops-global), target `prepareGlobalUpdate`
   ineligible for globals (`global:userFunction`: their argument objects are a collection's); the
   validators' `collectionSlug` is `undefined` (`collection: null`).
 - **Guards**: the by-id update's (inert data, accepted `req`, no transaction, no
-  `disableTransaction`, no `select`, no `autosave` / `publishAllLocales` / `unpublishAllLocales`),
+  `disableTransaction`, no `select`, no `autosave` / `unpublishAllLocales`; a boolean
+  `publishAllLocales`, which without drafts only sets `getLatestGlobalVersion`'s locale to `'all'`,
+  unread by its `findGlobal` of `{ globalType }`),
   `args.slug === globalConfig.slug`, no drafts (`global:drafts`: `getLatestGlobalVersion` reads the
   latest version first), no `id` / `_id` / `globalType` in the data, without `overrideAccess` a
   compiled update access returning `true` (`global:access:where` otherwise: a where reads the global

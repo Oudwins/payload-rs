@@ -337,3 +337,57 @@ test.suite('fuse-globals writes', { config: './config.ts' }, () => {
     expect(updateGlobalHits()).toBe(hitsBefore)
   })
 })
+
+/**
+ * REST and GraphQL reach the global operations without `overrideAccess` (the globals' compiled
+ * access, `withBaseAccess`-wrapped by sanitization): guard sampling verifies the first calls.
+ */
+test.suite('fuse-globals rest and graphql', { config: './config.ts' }, () => {
+  test('should read and update a global over REST', async ({ payload, restClient }) => {
+    await seed(payload)
+    const readHitsBefore = findGlobalHits()
+    const writeHitsBefore = updateGlobalHits()
+
+    for (let i = 0; i < 40; i++) {
+      const read = await (await restClient.GET('/globals/settings')).json()
+      const response = await restClient.POST('/globals/settings', {
+        body: JSON.stringify({ postsPerPage: i }),
+      })
+      const { result } = await response.json()
+
+      expect(read.siteName).toBe('perf')
+      expect(response.status).toBe(200)
+      expect(result.postsPerPage).toBe(i)
+      expect(result).not.toHaveProperty('id')
+    }
+
+    if (isFused()) {
+      expect(findGlobalHits() - readHitsBefore).toBeGreaterThan(0)
+    }
+    if (isFusedWrites()) {
+      expect(updateGlobalHits() - writeHitsBefore).toBeGreaterThan(0)
+    }
+  })
+
+  test('should read and update a global over GraphQL', async ({ payload, restClient }) => {
+    await seed(payload)
+
+    for (let i = 0; i < 40; i++) {
+      const read = await (
+        await restClient.GRAPHQL_POST({
+          body: JSON.stringify({ query: '{ Setting { siteName postsPerPage } }' }),
+        })
+      ).json()
+      const updated = await (
+        await restClient.GRAPHQL_POST({
+          body: JSON.stringify({
+            query: `mutation { updateSetting(data: { postsPerPage: ${i} }) { postsPerPage } }`,
+          }),
+        })
+      ).json()
+
+      expect(read.data.Setting.siteName).toBe('perf')
+      expect(updated.data.updateSetting.postsPerPage).toBe(i)
+    }
+  })
+})
