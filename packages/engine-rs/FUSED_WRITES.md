@@ -315,7 +315,7 @@ not in `payloadOwnFunctions` / `defaultFieldValidators` (hooks, `validate`, `def
 `access`, `admin.condition`, `filterOptions`) other than the compiled ones of 12.7 (field
 `validate`, field `beforeValidate` / `beforeChange` hooks, a relationship's function
 `filterOptions`, `admin.condition`: WP-AH), custom ID fields, `localization.filterAvailableLocales`,
-`drafts.schedulePublish`, upload / auth collections, join fields, blocks (until their discriminators are modelled),
+`drafts.schedulePublish`, upload collections, auth collections other than section 16's, join fields, blocks (until their discriminators are modelled),
 point / code fields, a localized unnamed group (`group:unnamed:localized`: the hooks hand its
 fields `parentIsLocalized || field.localized`, the transforms' `traverseFields` does not), json
 fields whose `jsonSchema` the plan does not convert (`json:jsonSchema:<keyword>`, section 12.6), rich text other than lexical with
@@ -765,7 +765,7 @@ prepare is never a default: it exists to prove the drivers, the transaction and 
 `validate` in `defaultFieldValidators`, or (since WP-P) a compiled `validate` / field
 `beforeValidate` / `beforeChange` hook a lane may use (section 12.7); no `filterOptions`
 function other than a relationship's / upload's (12.7), join, point, virtual field,
-block references; not upload, auth, scheduled publish (`drafts.schedulePublish`), custom ID,
+block references; not upload, auth (since WP-AX section 16's creates and updateByID), scheduled publish (`drafts.schedulePublish`), custom ID,
 no `select` function; WP-A's read plan eligible. **Guards** (per call): inert args and `data` (no Dates yet),
 accepted `req` kinds, no `transactionID`, no `disableTransaction`, no `autosave` (`draft` since
 WP-L, see Drafts below) /
@@ -2542,7 +2542,9 @@ the whole `sessions` array on every update, and the array grows with every login
   `req.user` of the collection with an ObjectId id; refresh: a `_sid`, no `beforeOperation`,
   `refresh`, `afterRead`, `afterRefresh` or `afterOperation` hooks, and an afterRead without user
   code or I/O (the user functions in it would otherwise run without upstream's transaction): no
-  field `afterRead` hooks, no field read access other than the `sessions` field's own, no function
+  field `afterRead` hooks, no field read access other than the `sessions` field's own or a compiled
+  function (since WP-AX: `applyUserReadAccess` calls it in JS, compiling proves it reads no
+  database), no function
   `defaultValue` other than Payload's own (the `sessions` rows' `createdAt`, row ids), no virtual,
   richText, join or block references, relationships only at depth 0 (REST `auth.depth`, GraphQL 0);
   logout: no `afterLogout` hooks, a `_sid` unless `allSessions`. Bails (the transaction aborted,
@@ -2718,3 +2720,75 @@ casting, the Node driver's commands sent through the Rust client, the driver lan
 cast and write transform, the statements merged, no mongoose or Node driver work on the JS thread)
 gives the rest. The JS work left per write is the hooks themselves and Payload's traversals, which
 run where upstream runs them.
+
+## 17. Creates and updates of auth collections (WP-AX, 2026-11-30)
+
+Auth collections are eligible for the fused create and updateByID (dispatch `checkCreate` /
+`checkByID` in src/fuse-write/index.ts, eligibility `authPlan` in src/fuse-write/plan.ts, write
+plan `auth` in writePlan.ts, prepare `register_local_strategy` / `save_password` in
+crates/payload-fuse-write/src/prepare/ops.rs, the email lookup `registered` in
+crates/payload-fuse-write/src/ops.rs). `PAYLOAD_RS_FUSE_AUTH_COLLECTIONS=off` keeps them on the
+exact lane (perf variant `rs-auth-collections-off`).
+
+- **Eligible**: `auth` with the local strategy or `disableLocalStrategy: true`, no `verify` (a
+  verification token from `crypto.randomBytes` and an email), no `useAPIKey` (`auth:apiKey`: the
+  collection's own `beforeRead` `omitAPIKey`, the key's `afterRead` hooks, `encryptAPIKey`'s
+  AES-GCM with a random IV and `setAPIKeyIndex`'s HMAC are not ported), no `loginWithUsername`
+  (`ensureUsernameOrEmail`, the username lookup), no `disableLocalStrategy.enableFields` (creates
+  do not hash, updates do), no top-level field named `password` or `collection` (the operations'
+  own keys). Deletes (`deleteUserPreferences` of the user), bulk writes, duplicates, restores and
+  auth upload collections stay on the exact lane (`auth:delete`, `auth:bulk`, `auth:duplicate`,
+  `auth:restore`, `auth:upload`).
+- **Payload's own functions** (`payloadOwnFunctions`): the `email` field's `beforeChange`
+  (`authEmailBeforeChange`: `value.toLowerCase().trim()` of a truthy value; ported for ASCII
+  strings, anything else bails `auth:email`) and the `sessions` rows' `createdAt` default
+  (`authSessionCreatedAtDefault`, `new Date()`: the plan marks it `dfn`, reaching it bails
+  `defaultValue:unported`). The `email` field's `validate: email` (validations.ts' built-in set
+  directly, not through sanitization's wrapper) counts as the default validator
+  (`isBuiltinValidator`): upstream calls both with `{ ...field, ...options }`. The base fields'
+  `access: { create: () => false, update: () => false }` are compiled field access (section 13).
+- **create** (create.ts `writeDocument`, auth/strategies/local/register.ts): with the local
+  strategy JS runs `generatePasswordSaltHash` on `data.password` before the native call (its
+  validation, `randomBytes` salt and pbkdf2 are upstream's functions; beforeValidate does not
+  touch `password`, so the value is the one upstream hashes; a throw bails `auth:password`, a
+  password that is not a string guards). The prepare request carries `auth: { hash, salt }`; after
+  beforeChange the prepare takes beforeChange's `email` (a string, else `auth:email`) for
+  registerLocalStrategy's lookup, deletes a truthy `password` and sets `hash` / `salt` (in place:
+  `{ ...sanitizedDoc, hash, salt }`), then db-mongodb `create` as before. The driver runs the
+  lookup in the transaction before the insert: the find of `payload.find({ where: { email: {
+  equals } }, limit: 1, depth: 0, overrideAccess: true, pagination: false })` as db-mongodb builds
+  it (with the find operation's trash filter) and mongoose casts it, a template per model with a
+  sentinel email (`ar`, mongo.ts `registeredTemplate`); a document found bails `auth:registered`
+  (the exact lane throws upstream's `ValidationError`). The result's `collection` key is the read
+  core's `auth` request flag (added before `afterRead`, as create.ts does); the version document
+  is built from the stored document (create.ts passes it `collection` too, which mongoose's strict
+  version schema drops).
+- **updateByID** (utilities/update.ts `writeDocument`): when upstream's `shouldSavePassword` holds
+  (a truthy `data.password`, the local strategy, not a draft save) JS hashes before the native call
+  (the hash does not depend on the stored document) and sends `auth: { hash, salt, sid? }`, `sid`
+  being `req.user._sid` when `req.user` is the updated user of the collection; the prepare checks
+  that it gets a hash exactly then (`auth:hash`), and on `dataToUpdate` sets `salt`, `hash`,
+  deletes `password` and, with `useSessions`, `removeExpiredSessions(docWithLocales.sessions ??
+  [])` (its own clock reading, taken before `updatedAt`'s) filtered to the session `sid` (none
+  without one). A single-locale publish with a password bails (`auth:localePublish`).
+- **Readings** (12.3): the update's sessions reading is the first clock reading
+  (`captureUpdateReadings` `isResettingSessions`); a create takes none besides a plain create's.
+  The write lane-shadow also tapes `crypto.randomBytes` for these writes (replay.ts
+  `installRandomBytesReplay`, `createReplayTapes({ isRandomReplayed })`: the salt), so the exact
+  lane writes the same hash and the stored documents compare byte for byte.
+- **Refresh** (section 15): compiled field read access no longer guards (`auth:afterRead:access`
+  only for functions that do not compile or are de-optimised).
+
+Corpus (test/__rs/fuse-writes `auth collections`, TS engine; the harness takes the hash and salt
+upstream wrote and upstream's email lookup): 24 cases, 15 equal (written), 9 bails: a registered
+email (`auth:registered`, the lookup's email compared), invalid emails and a missing one (the
+field's function label: `validation:label`), short and missing passwords (`auth:password`, as the
+dispatch), a session row without `createdAt` (`defaultValue:unported`), a non-ASCII email
+(`auth:email`). The whole corpus: 597 cases, 512 equal (384 written, 128 invalid), 85 bails, 0
+differences. Lane suite test/__rs/fuse-auth `writes.int.spec.ts` (the stored BSON of creates
+through the Local API and REST: hash and salt formats, lowercase emails, no `password`, lock
+fields from field access; a registered email and short passwords like upstream; updates keeping
+the hash; a password update ending every session, or keeping the user's own; lock and reset
+fields; forgotPassword and resetPassword) and `int.spec.ts` (refresh with compiled field read
+access fused, an opted-out one exact): 19/19 on the TS engine, the Rust engine and with
+`PAYLOAD_RS_FUSE_WRITES=shadow` (0 differences).
