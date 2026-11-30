@@ -142,7 +142,9 @@ for (const category of options.categories) {
  * `PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ=off`, `PAYLOAD_RS_MONGO_VERSIONS_INDEX=off`,
  * packages/engine-rs/DB_LEVERS_PROPOSAL.md), `rs-restore-off` / `rs-draft-access-off` /
  * `rs-wpal-off` (the fused restores, the draft reads without `overrideAccess`, both: off,
- * `PAYLOAD_RS_FUSE_RESTORE=off`, `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`), `rs-threads-<n>` (the default
+ * `PAYLOAD_RS_FUSE_RESTORE=off`, `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`), `rs-graphql-off` (upstream's
+ * GraphQL request path, `PAYLOAD_RS_GRAPHQL=off`, packages/next/src/routes/graphql/handler.ts),
+ * `rs-threads-<n>` (the default
  * selection with `PAYLOAD_MONGO_DRIVER_THREADS=<n>`, the MongoDB driver runtime's workers). Only ts
  * and rs cells are paired for the fingerprint checks and the report.
  */
@@ -178,6 +180,7 @@ const engineVariants = {
   'rs-restore-off': { PAYLOAD_RS_FUSE_RESTORE: 'off' },
   'rs-draft-access-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off' },
   'rs-wpal-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off', PAYLOAD_RS_FUSE_RESTORE: 'off' },
+  'rs-graphql-off': { PAYLOAD_RS_GRAPHQL: 'off' },
   rs: {},
   ts: { PAYLOAD_ENGINE: 'ts' },
 }

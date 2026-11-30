@@ -68,27 +68,24 @@ export const concatRules = ({
 }
 
 /**
- * `graphql.validate` with the default rules memoized per (schema, default rules, document).
- *
- * For a rule list built by `concatRules` whose document passes the default rules, validating
- * with every rule gives the same result as validating with the additional rules alone: the
- * default rules report nothing, rules share no state other than the (read-only) type info, and
- * the additional rules run in the same order. The additional rules (query complexity, which
- * depends on the variables, the introspection rule, `config.graphQL.validationRules`) still run
- * on every request. A document that fails the default rules, or any other rule list, is validated
- * with every rule, exactly as without the cache.
+ * Returned by a handler's `validationRules` for a document already known to pass every rule of the
+ * request: `validateWithCache` then reports no error without visiting the document.
  */
-export const validateWithCache = (
-  schema: GraphQLSchema,
-  document: DocumentNode,
-  rules: readonly ValidationRule[],
-) => {
-  const defaultRules = defaultRulesByRules.get(rules)
+export const noRulesLeft: readonly ValidationRule[] = Object.freeze([])
 
-  if (!defaultRules) {
-    return validate(schema, document, rules)
-  }
-
+/**
+ * Whether a document passes the default rules against a schema, memoized per (schema, default
+ * rules, document).
+ */
+export const isValidForDefaultRules = ({
+  defaultRules,
+  document,
+  schema,
+}: {
+  defaultRules: readonly ValidationRule[]
+  document: DocumentNode
+  schema: GraphQLSchema
+}) => {
   let resultsByRules = defaultRulesResults.get(schema)
 
   if (!resultsByRules) {
@@ -103,14 +100,43 @@ export const validateWithCache = (
     resultsByRules.set(defaultRules, resultsByDocument)
   }
 
-  let isValidForDefaultRules = resultsByDocument.get(document)
+  let isValid = resultsByDocument.get(document)
 
-  if (isValidForDefaultRules === undefined) {
-    isValidForDefaultRules = validate(schema, document, defaultRules).length === 0
-    resultsByDocument.set(document, isValidForDefaultRules)
+  if (isValid === undefined) {
+    isValid = validate(schema, document, defaultRules).length === 0
+    resultsByDocument.set(document, isValid)
   }
 
-  if (!isValidForDefaultRules) {
+  return isValid
+}
+
+/**
+ * `graphql.validate` with the default rules memoized per (schema, default rules, document).
+ *
+ * For a rule list built by `concatRules` whose document passes the default rules, validating
+ * with every rule gives the same result as validating with the additional rules alone: the
+ * default rules report nothing, rules share no state other than the (read-only) type info, and
+ * the additional rules run in the same order. The additional rules (query complexity, which
+ * depends on the variables, the introspection rule, `config.graphQL.validationRules`) still run
+ * on every request. A document that fails the default rules, or any other rule list, is validated
+ * with every rule, exactly as without the cache. `noRulesLeft` reports no error.
+ */
+export const validateWithCache = (
+  schema: GraphQLSchema,
+  document: DocumentNode,
+  rules: readonly ValidationRule[],
+) => {
+  if (rules === noRulesLeft) {
+    return []
+  }
+
+  const defaultRules = defaultRulesByRules.get(rules)
+
+  if (!defaultRules) {
+    return validate(schema, document, rules)
+  }
+
+  if (!isValidForDefaultRules({ defaultRules, document, schema })) {
     return validate(schema, document, rules)
   }
 

@@ -11,6 +11,8 @@
  *   `Response.json` of the parsed document
  * - packages/next/src/routes/graphql/documentCache.ts: `parseWithCache`, `concatRules`,
  *   `validateWithCache` (the GraphQL document cache), compared with `parse` / `validate` uncached
+ * - packages/graphql/src/utilities/payloadRulesCache.ts: `isValidForPayloadRules` (Payload's own
+ *   rules decided from remembered outcomes), compared with `validate`
  */
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -23,6 +25,9 @@ const targets: Record<string, string[]> = {
     'parseWithCache',
     'concatRules',
     'validateWithCache',
+  ],
+  [path.join('packages', 'graphql', 'src', 'utilities', 'payloadRulesCache.ts')]: [
+    'isValidForPayloadRules',
   ],
   [path.join('packages', 'payload', 'src', 'collections', 'endpoints', 'fusedResponse.ts')]: [
     'fusedResponse',

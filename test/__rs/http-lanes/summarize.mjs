@@ -5,8 +5,8 @@
  *   node test/__rs/http-lanes/summarize.mjs <report.jsonl>...
  *
  * Prints the count per event and every divergence; exits 1 when there is a divergence or when a
- * fast path never ran (no `jwt:hit`, no `parse:hit`, no `validate:laneRepeat`; with `--bytes`,
- * no `bytes:hit:*`).
+ * fast path never ran (no `jwt:hit`, no `parse:hit`, neither `validate:laneRepeat` nor
+ * `payloadRules:decided`; with `--bytes`, no `bytes:hit:*`).
  */
 import fs from 'node:fs'
 
@@ -39,7 +39,10 @@ for (const divergence of divergences.slice(0, 50)) {
   console.log(`DIVERGENCE ${JSON.stringify(divergence).slice(0, 2000)}`)
 }
 
-const missing = ['jwt:hit', 'parse:hit', 'validate:laneRepeat'].filter((event) => !counts[event])
+const missing = ['jwt:hit', 'parse:hit'].filter((event) => !counts[event])
+if (!counts['validate:laneRepeat'] && !counts['payloadRules:decided']) {
+  missing.push('validate:laneRepeat | payloadRules:decided')
+}
 if (isBytes && !Object.keys(counts).some((event) => event.startsWith('bytes:hit:'))) {
   missing.push('bytes:hit:*')
 }

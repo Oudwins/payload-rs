@@ -1289,6 +1289,18 @@ const throughputOperations = [
     name: 'REST GET /posts limit 10',
     run: (ctx) => ctx.rest('GET', ['posts'], { query: { depth: 0, limit: 10 } }),
   },
+  {
+    name: 'GraphQL Posts limit 10',
+    run: (ctx) => ctx.graphql(`{ Posts(limit: 10) { totalDocs docs { id title views } } }`),
+  },
+  {
+    name: 'GraphQL Post by id',
+    run: (ctx, index) =>
+      ctx.graphql(
+        `query ($id: ${ctx.idType}!) { Post(id: $id) { id title views author { name } } }`,
+        { id: by(ctx, index) },
+      ),
+  },
   { created: (doc) => doc.id, isMutating: true, name: 'create', run: (ctx) => createPost(ctx) },
   // concurrent writes target different posts (`index` advances per request), so in-flight
   // requests don't conflict on one document

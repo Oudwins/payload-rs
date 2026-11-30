@@ -15,7 +15,10 @@ import { buildPoliciesType } from './schema/buildPoliciesType.js'
 import { buildValidationResultType } from './schema/buildValidationResultType.js'
 import { initCollections } from './schema/initCollections.js'
 import { initGlobals } from './schema/initGlobals.js'
+import { registerPayloadRules } from './utilities/payloadRulesCache.js'
 import { wrapCustomFields } from './utilities/wrapCustomResolver.js'
+
+export { isValidForPayloadRules } from './utilities/payloadRulesCache.js'
 
 export function configToSchema(config: SanitizedConfig): {
   schema: GraphQL.GraphQLSchema
@@ -105,21 +108,33 @@ export function configToSchema(config: SanitizedConfig): {
     query,
   })
 
-  const validationRules = (args): GraphQL.ValidationRule[] => [
-    createComplexityRule({
-      estimators: [
-        fieldExtensionsEstimator(),
-        simpleEstimator({ defaultComplexity: 1 }), // Fallback if complexity not set
-      ],
-      maximumComplexity: config.graphQL.maxComplexity,
+  const validationRules = (args): GraphQL.ValidationRule[] => {
+    const maximumComplexity = config.graphQL.maxComplexity
+    const isIntrospectionRuleIncluded = Boolean(config.graphQL.disableIntrospectionInProduction)
+    const rules: GraphQL.ValidationRule[] = [
+      createComplexityRule({
+        estimators: [
+          fieldExtensionsEstimator(),
+          simpleEstimator({ defaultComplexity: 1 }), // Fallback if complexity not set
+        ],
+        maximumComplexity,
+        variables: args.variableValues,
+        // onComplete: (complexity) => { console.log('Query Complexity:', complexity); },
+      }),
+      ...(isIntrospectionRuleIncluded ? [NoProductionIntrospection] : []),
+    ]
+
+    if (typeof config?.graphQL?.validationRules === 'function') {
+      return [...rules, ...config.graphQL.validationRules(args)]
+    }
+
+    return registerPayloadRules({
+      isIntrospectionRuleIncluded,
+      maximumComplexity,
+      rules,
       variables: args.variableValues,
-      // onComplete: (complexity) => { console.log('Query Complexity:', complexity); },
-    }),
-    ...(config.graphQL.disableIntrospectionInProduction ? [NoProductionIntrospection] : []),
-    ...(typeof config?.graphQL?.validationRules === 'function'
-      ? config.graphQL.validationRules(args)
-      : []),
-  ]
+    })
+  }
 
   return {
     schema,

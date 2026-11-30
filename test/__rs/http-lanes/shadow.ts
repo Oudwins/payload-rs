@@ -10,6 +10,9 @@
  * - `validateWithCache`: the returned errors must serialize like `validate(schema, document, rules)`
  *   with every rule uncached; `lane` counts rule lists built by `concatRules` (the memoized path),
  *   `laneRepeat` those whose (schema, document) was validated before (a memo hit).
+ * - `isValidForPayloadRules` (the GraphQL route's fast path, Payload's own rules decided from a
+ *   remembered outcome): a rule list it reports valid must validate with no error;
+ *   `payloadRules:decided` counts them, `payloadRules:undecided` the others.
  * - `fusedResponse` (byte lanes of the default read handlers): when the lane serves a request,
  *   the exact path runs too and the responses must have the same status, header list (name, value,
  *   in order) and body bytes; the exact response is returned. `bytes:hit:<operation>` counts served
@@ -139,6 +142,26 @@ const wrappers: Record<string, (upstream: any) => any> = {
     laneRules.add(rules)
     return rules
   },
+  isValidForPayloadRules:
+    (upstream) =>
+    (args: { document: DocumentNode; rules: readonly ValidationRule[]; schema: GraphQLSchema }) => {
+      const isValid: boolean = upstream(args)
+      if (!isValid) {
+        record('payloadRules:undecided')
+        return isValid
+      }
+      try {
+        const errors = validate(args.schema, args.document, args.rules)
+        if (errors.length) {
+          record('payloadRules:divergence', { reference: errorsJSON(errors) })
+        } else {
+          record('payloadRules:decided')
+        }
+      } catch (error) {
+        record('payloadRules:divergence', { reason: `reference threw ${String(error)}` })
+      }
+      return isValid
+    },
   parseWithCache: (upstream) => (query: string) => {
     const document: DocumentNode = upstream(query)
     const isHit = seenDocuments.has(document)

@@ -1,7 +1,10 @@
 import type { GraphQLError, GraphQLFormattedError } from 'graphql'
+import type { HandlerOptions } from 'graphql-http'
+import type { FetchAPI } from 'graphql-http/lib/use/fetch'
 import type { APIError, Payload, PayloadRequest, SanitizedConfig } from 'payload'
 
-import { configToSchema } from '@payloadcms/graphql'
+import { configToSchema, isValidForPayloadRules } from '@payloadcms/graphql'
+import { createHandler as createRawHandler } from 'graphql-http'
 import { createHandler } from 'graphql-http/lib/use/fetch'
 import {
   addDataAndFileToRequest,
@@ -11,9 +14,15 @@ import {
   logError,
   mergeHeaders,
 } from 'payload'
-import { callUserFunction, httpStatus, skipCompilation } from 'payload/internal'
+import { callUserFunction, httpStatus, isRustCoreEngine, skipCompilation } from 'payload/internal'
 
-import { concatRules, parseWithCache, validateWithCache } from './documentCache.js'
+import {
+  concatRules,
+  isValidForDefaultRules,
+  noRulesLeft,
+  parseWithCache,
+  validateWithCache,
+} from './documentCache.js'
 
 const handleError = async ({
   err,
@@ -117,22 +126,35 @@ type GraphQLRequestState = {
  */
 const requestStates = new WeakMap<Request, GraphQLRequestState>()
 
+const isRustEngine = isRustCoreEngine()
+
+/**
+ * The Rust engine's GraphQL request path (off with `PAYLOAD_RS_GRAPHQL=off`, and with the
+ * TypeScript engine, which keep upstream's path):
+ * - Payload's own validation rules (query complexity, production introspection) are not run per
+ *   request when their outcome for the document and the variables is remembered
+ *   (`isValidForPayloadRules`; only without `config.graphQL.validationRules`).
+ * - The response is built once from graphql-http's response tuple, instead of a `Response`
+ *   whose body stream is wrapped into a second one. Status, headers and body bytes are the same.
+ */
+const isFastPath = () => isRustEngine && process.env.PAYLOAD_RS_GRAPHQL !== 'off'
+
+type GraphQL = Awaited<ReturnType<typeof getGraphql>>
+
 /** graphql-http handlers, built once per schema (`getGraphql`'s result). */
-const handlers = new WeakMap<
-  Awaited<ReturnType<typeof getGraphql>>,
-  (request: Request) => Promise<Response>
->()
+const handlers = new WeakMap<GraphQL, (request: Request) => Promise<Response>>()
 
-const getHandler = (graphql: Awaited<ReturnType<typeof getGraphql>>) => {
-  let handler = handlers.get(graphql)
+/** graphql-http handlers returning the response tuple (the fast path), once per schema. */
+const rawHandlers = new WeakMap<GraphQL, ReturnType<typeof createRawHandler>>()
 
-  if (handler) {
-    return handler
-  }
-
-  const { schema, validationRules } = graphql
-
-  handler = createHandler<GraphQLRequestState['context']>({
+const getHandlerOptions = ({
+  graphql: { schema, validationRules },
+  isFastPath,
+}: {
+  graphql: GraphQL
+  isFastPath: boolean
+}) =>
+  ({
     context: (request) => requestStates.get(request.raw as Request)!.context,
     onOperation: async (request, args, result) => {
       const { payload, req } = requestStates.get(request.raw as Request)!
@@ -158,13 +180,95 @@ const getHandler = (graphql: Awaited<ReturnType<typeof getGraphql>>) => {
     parse: parseWithCache,
     schema,
     validate: validateWithCache,
-    validationRules: (_, args, defaultRules) =>
-      concatRules({ additionalRules: validationRules(args), defaultRules }),
-  })
+    validationRules: (_, args, defaultRules) => {
+      const additionalRules = validationRules(args)
+
+      if (
+        isFastPath &&
+        isValidForDefaultRules({ defaultRules, document: args.document, schema: args.schema }) &&
+        isValidForPayloadRules({
+          document: args.document,
+          rules: additionalRules,
+          schema: args.schema,
+        })
+      ) {
+        return noRulesLeft
+      }
+
+      return concatRules({ additionalRules, defaultRules })
+    },
+  }) satisfies HandlerOptions<Request, FetchAPI, GraphQLRequestState['context']>
+
+const getHandler = (graphql: GraphQL) => {
+  let handler = handlers.get(graphql)
+
+  if (handler) {
+    return handler
+  }
+
+  handler = createHandler<GraphQLRequestState['context']>(
+    getHandlerOptions({ graphql, isFastPath: false }),
+  )
 
   handlers.set(graphql, handler)
 
   return handler
+}
+
+const getRawHandler = (graphql: GraphQL) => {
+  let handler = rawHandlers.get(graphql)
+
+  if (handler) {
+    return handler
+  }
+
+  handler = createRawHandler(getHandlerOptions({ graphql, isFastPath: true }))
+
+  rawHandlers.set(graphql, handler)
+
+  return handler
+}
+
+/**
+ * What graphql-http's fetch adapter (`graphql-http/lib/use/fetch`) responds with, without building
+ * its `Response`: the same request object for the handler, the same error handling, and the
+ * headers that `new Response(body, init)` has (a string body without a content type gets
+ * `text/plain;charset=UTF-8`).
+ */
+const handleRawRequest = async ({
+  handler,
+  request,
+}: {
+  handler: ReturnType<typeof getRawHandler>
+  request: Request
+}) => {
+  try {
+    /* oxlint-disable perfectionist/sort-objects -- the request object of the fetch adapter's `toRequest`, keys in its order (`payload.extensions` receives it) */
+    const [body, init] = await handler({
+      method: request.method,
+      url: request.url,
+      headers: request.headers,
+      body: () => request.text(),
+      raw: request,
+      context: { Response, TextEncoder, ReadableStream },
+    })
+    /* oxlint-enable perfectionist/sort-objects */
+    const headers = new Headers(init.headers)
+
+    if (body !== null && !headers.has('content-type')) {
+      headers.set('content-type', 'text/plain;charset=UTF-8')
+    }
+
+    return { body, headers, status: init.status ?? 200 }
+  } catch (err) {
+    // eslint-disable-next-line no-console
+    console.error(
+      'Internal error occurred during request handling. Please check your implementation.',
+      err,
+    )
+
+    return { body: null, headers: new Headers(), status: 500 }
+  }
 }
 
 export const POST =
@@ -191,10 +295,14 @@ export const POST =
 
     const headers = {}
     requestStates.set(originalRequest, { context: { headers, req }, payload, req })
-    const apiResponse = await getHandler(graphql)(originalRequest)
+
+    const apiResponse = isFastPath()
+      ? await handleRawRequest({ handler: getRawHandler(graphql), request: originalRequest })
+      : await getHandler(graphql)(originalRequest)
 
     const resHeaders = headersWithCors({
-      headers: new Headers(apiResponse.headers),
+      headers:
+        apiResponse instanceof Response ? new Headers(apiResponse.headers) : apiResponse.headers,
       req,
     })
 

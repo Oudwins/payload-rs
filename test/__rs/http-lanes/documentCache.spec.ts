@@ -244,3 +244,135 @@ describe.each(Object.entries(implementations))(
     })
   },
 )
+
+/**
+ * Payload's own rules decided from remembered outcomes (packages/graphql/src/utilities/
+ * payloadRulesCache.ts, the GraphQL route's fast path): whenever `isValidForPayloadRules` says a
+ * rule list reports no error, validating with it must report none, for every (query, variables,
+ * maximum complexity, NODE_ENV) and in any order of requests.
+ */
+describe('Payload rules outcome cache vs running the rules', () => {
+  const PlainAuthor: GraphQLObjectType = new GraphQLObjectType({
+    name: 'Author',
+    fields: () => ({
+      name: { type: GraphQLString },
+      posts: {
+        args: { limit: { type: GraphQLInt } },
+        extensions: { complexity: 10 },
+        type: new GraphQLList(PlainPost),
+      },
+    }),
+  })
+  const PlainPost: GraphQLObjectType = new GraphQLObjectType({
+    name: 'Post',
+    fields: () => ({
+      author: { extensions: { complexity: 10 }, type: PlainAuthor },
+      id: { type: new GraphQLNonNull(GraphQLString) },
+      title: { type: GraphQLString },
+      views: { type: GraphQLInt },
+    }),
+  })
+  const plainSchema = new GraphQLSchema({
+    query: new GraphQLObjectType({
+      name: 'Query',
+      fields: {
+        Post: { args: { id: { type: new GraphQLNonNull(GraphQLString) } }, type: PlainPost },
+        Posts: { args: { limit: { type: GraphQLInt } }, type: new GraphQLList(PlainPost) },
+      },
+    }),
+  })
+  const Introspection: ValidationRule = (context) => ({
+    Field(node) {
+      if (
+        process.env.NODE_ENV === 'production' &&
+        (node.name.value === '__schema' || node.name.value === '__type')
+      ) {
+        context.reportError(new GraphQLError('introspection', { nodes: [node] }))
+      }
+    },
+  })
+  const plainQueries = [
+    '{ Posts(limit: 10) { id title views } }',
+    '{ Posts { id author { name posts { id } } } }',
+    'query ($deep: Boolean!) { Posts { id author @include(if: $deep) { name } } }',
+    'query ($skip: Boolean = false) { Posts { id author @skip(if: $skip) { name } } }',
+    'query ($id: String = "1") { Post(id: $id) { id author { name } } }',
+    'query ($id: String!) { Post(id: $id) { id } }',
+    'query A ($deep: Boolean!) { Posts { author @include(if: $deep) { name } } } query B { Posts { id } }',
+    'fragment F on Post { author { name } } query ($deep: Boolean!) { Posts { id ...F @include(if: $deep) } }',
+    '{ __schema { types { name } } }',
+    '{ Posts { id } __type(name: "Post") { name } }',
+  ]
+  const plainVariables: (Record<string, unknown> | undefined)[] = [
+    undefined,
+    {},
+    { deep: false, skip: true },
+    { deep: true, skip: false },
+    { deep: null, skip: null },
+    { deep: 'yes' },
+    { id: '1' },
+    { id: null },
+    { id: 1 },
+  ]
+
+  it('should report no error whenever the remembered outcome says so', async () => {
+    const { isValidForPayloadRules, registerPayloadRules } =
+      await import('../../../packages/graphql/src/utilities/payloadRulesCache.js')
+    const previousEnv = process.env.NODE_ENV
+    let decided = 0
+    let compared = 0
+    try {
+      for (let round = 0; round < 3; round++) {
+        for (const nodeEnv of ['test', 'production']) {
+          process.env.NODE_ENV = nodeEnv
+          for (const maximumComplexity of [5, 15, 1000]) {
+            for (const isIntrospectionRuleIncluded of [false, true]) {
+              // the second round visits the variables in reverse order
+              const variableSets = round === 1 ? [...plainVariables].reverse() : plainVariables
+              for (const variables of variableSets) {
+                for (const query of plainQueries) {
+                  const rules = registerPayloadRules({
+                    isIntrospectionRuleIncluded,
+                    maximumComplexity,
+                    rules: [
+                      createComplexityRule({
+                        estimators: [
+                          fieldExtensionsEstimator(),
+                          simpleEstimator({ defaultComplexity: 1 }),
+                        ],
+                        maximumComplexity,
+                        variables,
+                      }),
+                      ...(isIntrospectionRuleIncluded ? [Introspection] : []),
+                    ],
+                    variables,
+                  })
+                  const isKnownValid = isValidForPayloadRules({
+                    document: nextDocumentCache.parseWithCache(query),
+                    rules,
+                    schema: plainSchema,
+                  })
+                  const reference = outcome(() => validate(plainSchema, parse(query), rules))
+                  if (isKnownValid) {
+                    expect({ query, reference, variables }).toStrictEqual({
+                      query,
+                      reference: '[]',
+                      variables,
+                    })
+                    decided++
+                  }
+                  compared++
+                }
+              }
+            }
+          }
+        }
+      }
+    } finally {
+      process.env.NODE_ENV = previousEnv
+    }
+
+    expect(compared).toBe(3 * 2 * 3 * 2 * plainVariables.length * plainQueries.length)
+    expect(decided).toBeGreaterThan(compared / 4)
+  })
+})
