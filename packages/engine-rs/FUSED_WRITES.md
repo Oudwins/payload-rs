@@ -2792,3 +2792,62 @@ the hash; a password update ending every session, or keeping the user's own; loc
 fields; forgotPassword and resetPassword) and `int.spec.ts` (refresh with compiled field read
 access fused, an opted-out one exact): 19/19 on the TS engine, the Rust engine and with
 `PAYLOAD_RS_FUSE_WRITES=shadow` (0 differences).
+
+Measured (test/__rs/perf, MongoDB 8.2 rs0 on :27068, 1k posts, release addon, packed install
+verified against the builds, CPUs 16-31, in a heavy-run slot, category `auth`, 3 interleaved
+rounds of `ts`, `rs` and `rs-auth-collections-off` (before: auth collections' writes on the exact
+lane, refresh as WP-AR left it); `ts/<engine>`, geometric mean of the per-round median ratios,
+95% t interval over the rounds; the machine's load average fell from ~200 to ~30 just before the
+pass). New scenarios: `create user`, `update user (name)` (Local API), `PATCH /users/:id (name)`
+(REST, as the user), `mutation updateUser (name)` (GraphQL).
+
+| scenario                     | shape   | before           | after            | medians ms ts / rs / before |
+| ---------------------------- | ------- | ---------------- | ---------------- | --------------------------- |
+| `update user (name)`         | typical | 1.01 [0.88-1.16] | 2.39 [1.68-3.42] | 8.39 / 3.63 / 8.03          |
+|                              | complex | 0.98 [0.86-1.12] | 2.32 [1.50-3.59] | 7.34 / 3.79 / 7.63          |
+|                              | hooks   | 1.00 [0.94-1.07] | 2.07 [1.64-2.61] | 8.37 / 4.13 / 8.23          |
+| `PATCH /users/:id (name)`    | typical | 0.90 [0.61-1.34] | 1.86 [0.96-3.58] | 11.39 / 5.92 / 11.93        |
+|                              | complex | 0.98 [0.92-1.06] | 2.17 [1.77-2.67] | 11.24 / 5.03 / 11.28        |
+|                              | hooks   | 1.04 [0.84-1.27] | 2.02 [1.77-2.30] | 12.29 / 6.09 / 11.82        |
+| `mutation updateUser (name)` | typical | 0.96 [0.86-1.09] | 1.93 [1.73-2.15] | 8.99 / 4.75 / 9.42          |
+|                              | complex | 0.95 [0.89-1.02] | 1.87 [1.48-2.37] | 9.47 / 4.79 / 9.66          |
+|                              | hooks   | 1.02 [0.94-1.10] | 1.73 [1.19-2.53] | 11.33 / 5.61 / 10.91        |
+| `create user`                | typical | 1.01 [0.94-1.09] | 1.04 [1.01-1.07] | 97.6 / 94.1 / 95.6          |
+|                              | complex | 1.00 [0.97-1.04] | 1.03 [1.00-1.06] | 95.8 / 94.1 / 95.4          |
+|                              | hooks   | 1.00 [0.94-1.07] | 1.03 [0.96-1.10] | 96.2 / 94.9 / 96.5          |
+
+Category (`auth`, every scenario) before → after: typical 1.13 [1.01-1.27] → 1.35 [1.26-1.44],
+complex 1.13 [1.09-1.18] → 1.34 [1.18-1.52], hooks 1.13 [1.06-1.21] → 1.32 [1.23-1.41]; GraphQL
+typical 1.24 → 1.77, complex 1.24 → 1.71, hooks 1.20 → 1.58; REST typical 1.27 → 1.50, complex
+1.29 → 1.55, hooks 1.27 → 1.49; Local API typical 1.01 → 1.16, complex 1.01 → 1.13, hooks 1.03 →
+1.14. A user create is pbkdf2-bound (~95 ms of 600k iterations, the same JS on every engine), as
+are login and resetPassword. forgotPassword stays exact: its `payload.update` runs inside the
+operation's own transaction (`req.transactionID`: guard `transaction`), so fusing it needs the
+operation itself fused (0.92-0.95 on both trees, within its spread). The perf suite's refresh is
+unchanged (its users have no field read access); WP-AR's refresh numbers stand.
+
+Bars on the final tree (mongod 8.2 rs0 on :27068, CPUs 16-31, heavy runs in slots, machine load
+200-300 for most of the runs): the MongoDB harness `--engine default` 126/135 files clean, then the
+files that differed rerun alone: test/auth, fields, plugin-ecommerce, upload-transformers and both
+file-versioning suites clean; test/queues and file-versioning (one test each) timed out at 90 s
+under load once more; the remaining differences are test/cli (the worktree path), test/hmr and the
+emulator suites (absent), test/create-payload-app (load). `--fuse shadow --fuse-writes shadow`
+124/135, 1 lane-shadow difference in the full run (test/upload-transformers: the exact lane's
+create of a user threw a transient `Please retry your operation` after the fused lane's aborted
+run, under load), rerun alone 7/8 files clean with 0 lane-shadow differences (test/auth 116/0/1,
+fields, file-versioning, queues, upload-transformers, plugin-ecommerce clean;
+create-payload-app load). Fused writes served in the shadow run: 4680 creates, 207 updateByID,
+334 deleteByID, 224 delete-many. The 8 shadow files 6/8 then the 2 load-affected ones alone 2/2,
+0 divergences. Parity 503/503 twice; glue 33/33; driver lane 4/4; HTTP lanes 18/18; fn-compile
+41/41; switch 9/9; the corpus 49/49 (597 cases, 0 differences); the lane suites 179/179 in default
+and shadow mode (the load timeouts of test/__rs/fuse-auth, fuse-populate/joins-access and
+fuse-writes-lane/drafts-localized rerun clean, 39/39 in both modes; 0 lane differences);
+test/__rs/fuse-auth 19/19 on the TS engine; packaging OK; tsc no errors in src/ beyond the 3
+pre-existing ones. PostgreSQL (payload's own sanitization changed): 119/135 clean, the rest load
+timeouts (plugin-cloud-storage's follow-on filename errors after a timed-out test), cli, the
+emulator suites and create-payload-app. SQLite `--fuse shadow`: 0 lane-shadow differences; by
+repo-relative path 105 files equal to `.rs-baseline/sqlite-all.json`, of the others the solo
+reruns of the load-affected ones made 16 more equal; test/database/migrate-to-blocks-as-json timed
+out at 90 s again, test/cli differs by the path and test/create-payload-app is a load failure.
+A second solo pass of test/queues failed another hook at 90 s (load 340), file-versioning timed
+out as a whole.
