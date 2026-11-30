@@ -648,6 +648,59 @@ time). JS-thread times are higher than WP-AH's (cores 0-15) on these cores for b
     by the worktree path and one trash hook timeout that was clean on its rerun (= baseline).
     Packaging: OK.
 
+WP-AU (2026-11-30), the REST request envelope (MongoDB, typical, 1k posts, cores 16-31, load
+average 7-350 over the runs):
+
+- **Landed:** `createPayloadRequestFromWebRequest` parses a flat query string (`?name=value&...`,
+  names and values of `[\w.,~-]`, distinct names, none an `Object.prototype` property) without qs:
+  qs gives exactly `{ name: value }` in query order for those; every other query goes through qs
+  with the same options. Differential fuzz against qs-esm: 200,009 queries (10,462 on the fast
+  path), 0 differences. A few µs per REST read with a query string.
+- **Measured, not landed: one threadsafe function for every driver-runtime promise.** napi-rs
+  `create_deferred` builds a threadsafe function per call (async resource, `uv_async_t`, cleanup
+  hook) and closes it on settle. Settling plain `napi_deferred`s through one per-environment
+  function (patch kept outside the tree) cut the JS-thread time of one async native call at x64
+  from 9.2 to 5.5 µs and a sequential round trip from 28 to 17 µs (microbenchmark), and REST GET
+  x64 JS-thread time 0.389 -> 0.364 ms (3 rounds). It was dropped: under REST POST x64 some request
+  stalled about 1 s in every round (max latency 160-200 -> 990-1,030 ms), which let REST PATCH x64
+  requests reach a post another request was still writing (500, `WriteConflict` /
+  `TransientTransactionError`), and Local `update` x64 lost 7%. Not explained yet: a settle that
+  lands late. Worth a second look: two async calls per REST read and three or more per write pay
+  this cost.
+- **Profile** (inspector at 100 µs, REST GET x64, µs of JS thread per request, WP-AM's base, 405 µs
+  in all): the bench client's `response.json()` 76 and `Request` 30, the byte lane `fusedResponse`
+  60 plus its synchronous request building 48 (`encodingKey` 11), the JWT user lookup's
+  `findByID` 50 (request building 30, the `fuseRunMongo` call 17), `createPayloadRequestFromWebRequest`
+  44 (qs 12, the `Object.assign` onto the `Request` 8, `createPayloadRequest` 5), undici `Response`
+  41 (the body stream and its copy of the bytes), `(program)` 27. `formatAdminURL` (3 calls, two
+  `process.env` reads each, 0.2 µs per read) and `headersWithCors` are small. The envelope parts
+  left are spread thin; the larger levers are inside the fused lanes (the user lookup's request
+  building, `encodingKey`) and the native call cost above.
+- **Throughput** (rs only, base = HEAD + WP-AM and this tree back to back, 3 rounds, req/s new /
+  base with the 95% interval, JS-thread ms per request base > new; the upstream process aborted on a
+  `TransientTransactionError` of a concurrent create at load average 230-310, in both trees, so
+  rs / ts ratios are not from this run): REST GET x64 1.13 [0.88-1.44], 0.457 > 0.403; REST GET x8
+  1.11 [0.92-1.33]; REST POST x64 1.11 [0.72-1.69]; REST PATCH x64 0.89 [0.27-2.90]; the Local
+  scenarios 1.09-1.17 at x64 with the same spread. Load moved between 7 and 122 within the rounds:
+  every interval contains 1, as expected for a cut of a few µs.
+- Single-request REST latency (base / this tree alternating, 3 rounds, 31 scenarios, both
+  engines): geomean new / base 0.964, rs / ts 1.64 -> 1.70 (the engines of a round are measured
+  seconds apart; the trees minutes apart, at load average 11-28).
+- **Verification** (final tree with 72baaeb3 cherry-picked, cores 16-31):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 18/18, 41/41, 9/9. Parity
+    503/503 in 2 of 2 runs. Corpus 42/42; lane suites (`fuse-globals` included) 136/136 with and
+    without `--fuse shadow --fuse-writes shadow`. Default-path check: OK.
+  - MongoDB `--engine default`: 130/135 clean, the five being the absent emulators (import-export,
+    azure, gcs), hmr, and create-payload-app timed out under load and clean on its rerun; 9,046
+    fused read hits, 0 lane-shadow differences.
+  - The same with `--fuse shadow --fuse-writes shadow`: 3330 / 164 / 422 (= baseline), 0 lane
+    differences, 0 fused-write differences (4,423 creates, 578 updateByID, 242 deleteByID, 216
+    deleteMany, 6 updateMany, 17 updateGlobal, 236 REST writes through the byte lane).
+  - Shadow 8/8 files, 22,519 calls, 0 divergences. SQLite `--fuse shadow`: 133/135, 0 lane
+    differences (create-payload-app failed -> passed as before; plugin-mcp timed out under load and
+    was identical on its rerun alone). PostgreSQL 131/135. Packaging: OK (one SQLite candidate
+    killed by its timeout under load; OK when rerun alone).
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
