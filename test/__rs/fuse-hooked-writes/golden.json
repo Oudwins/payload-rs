@@ -1,0 +1,1741 @@
+[
+  {
+    "name": "create depth 0",
+    "log": [
+      "notes.beforeOperation create depth=0 transaction=string",
+      "field title.beforeValidate create   first   path=title value=\"  first  \" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field author.beforeValidate path=author value=\"<author:ada>\"",
+      "field meta.summary.beforeValidate create   first   path=meta.summary value=\"first summary\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeValidate create   first   path=rows.0.cell value=\"first a\" previous=undefined sibling=cell original=-",
+      "field rows.cell.beforeValidate create   first   path=rows.1.cell value=\"first b\" previous=undefined sibling=cell,extra original=-",
+      "field quote.text.beforeValidate create   first   path=layout.0.text value=\"first quote\" previous=undefined sibling=blockType,text original=-",
+      "field details.note.beforeValidate create   first   path=details.note value=\"first note\" previous=undefined sibling=note original=-",
+      "field flat.beforeValidate create   first   path=flat value=\"first flat\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field inRow.beforeValidate create   first   path=inRow value=\"first row\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field views.beforeValidate path=views value=7",
+      "notes.beforeValidate#1 start create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=- seen=1",
+      "notes.beforeValidate#1 end",
+      "probe notes.beforeValidate#1 1",
+      "notes.beforeValidate#2 title=  first  +",
+      "probe notes.beforeValidate#1 2",
+      "notes.beforeChange create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=first  + original=-",
+      "probe notes.beforeValidate#1 3",
+      "probe notes.beforeChange 1",
+      "field title.beforeChange create first  + path=title value=\"first  +\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange create first  + path=body value=\"first body\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field author.beforeChange path=author value=\"<author:ada>\"",
+      "field meta.beforeChange create first  + path=meta value={\"summary\":\"first summary+\",\"score\":1} previous={} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field details.note.beforeChange create first  + path=details.note value=\"first note+\" previous=undefined sibling=note original=-",
+      "field flat.beforeChange create first  + path=flat value=\"first flat+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field inRow.beforeChange create first  + path=inRow value=\"first row+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "probe notes.beforeValidate#1 4",
+      "probe notes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 create first  + path=body value=\"first body+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field rows.cell.beforeChange create first  + path=rows.0.cell value=\"first a+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange create first  + path=rows.1.cell value=\"first b+\" previous=undefined sibling=cell,extra,id original=-",
+      "field quote.text.beforeChange create first  + path=layout.0.text value=\"first quote+\" previous=undefined sibling=blockName,blockType,id,text original=-",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe notes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange create first  ++ path=meta.summary value=\"first summary+\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe notes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read first  ++ path=title value=\"first  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first  ++",
+      "field body.afterRead path=body value=\"first body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read first  ++ path=meta.summary value=\"first summary++\" previous=undefined sibling=score,summary original=first  ++",
+      "field rows.cell.afterRead read first  ++ path=rows.0.cell value=\"first a++\" previous=undefined sibling=cell,id original=first  ++",
+      "field rows.cell.afterRead read first  ++ path=rows.1.cell value=\"first b++\" previous=undefined sibling=cell,extra,id original=first  ++",
+      "field quote.text.afterRead read first  ++ path=layout.0.text value=\"first quote++\" previous=undefined sibling=blockType,id,text original=first  ++",
+      "field details.note.afterRead read first  ++ path=details.note value=\"first note++\" previous=undefined sibling=note original=first  ++",
+      "field flat.afterRead read first  ++ path=flat value=\"first flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first  ++",
+      "field inRow.afterRead read first  ++ path=inRow value=\"first row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first  ++",
+      "notes.afterRead#1 first  +++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe notes.afterRead#1 1",
+      "field title.afterChange path=title value=\"first  +++\"",
+      "field author.afterChange path=author value=\"<author:ada>\"",
+      "field meta.summary.afterChange path=meta.summary value=\"first summary+++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"first a+++\",\"id\":\"<generated id>\"},{\"cell\":\"first b+++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"first quote+++\"",
+      "field details.note.afterChange path=details.note value=\"first note+++\"",
+      "field flat.afterChange path=flat value=\"first flat+++\"",
+      "field inRow.afterChange path=inRow value=\"first row+++\"",
+      "probe notes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"first a+++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"first b+++\"",
+      "probe notes.afterRead#1 3",
+      "probe notes.afterRead#1 4",
+      "notes.afterChange#1 create doc=first  +++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=-",
+      "probe notes.afterChange#1 1",
+      "notes.afterChange#2 start first  +++ mark=notes:first  +++",
+      "probe notes.afterChange#1 2",
+      "notes.afterChange#2 end first  +++",
+      "probe notes.afterChange#1 3",
+      "notes.afterOperation create doc=first  +++ mark=notes:first  +++",
+      "probe notes.afterChange#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "first  +++",
+      "body": "first body++",
+      "views": 7,
+      "restricted": "first restricted",
+      "author": "<author:ada>",
+      "meta": {
+        "summary": "first summary+++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "first a+++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "first b+++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "first quote+++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "first note+++"
+      },
+      "flat": "first flat+++",
+      "inRow": "first row+++",
+      "changedBy": "beforeChange",
+      "id": "<note:first>",
+      "afterReadMark": "notes:first  +++",
+      "afterChangeMark": "notes:first  +++"
+    }
+  },
+  {
+    "name": "create depth 1",
+    "log": [
+      "notes.beforeOperation create depth=1 transaction=string",
+      "field title.beforeValidate create   second   path=title value=\"  second  \" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field author.beforeValidate path=author value=\"<author:grace>\"",
+      "field meta.summary.beforeValidate create   second   path=meta.summary value=\"second summary\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeValidate create   second   path=rows.0.cell value=\"second a\" previous=undefined sibling=cell original=-",
+      "field rows.cell.beforeValidate create   second   path=rows.1.cell value=\"second b\" previous=undefined sibling=cell,extra original=-",
+      "field quote.text.beforeValidate create   second   path=layout.0.text value=\"second quote\" previous=undefined sibling=blockType,text original=-",
+      "field details.note.beforeValidate create   second   path=details.note value=\"second note\" previous=undefined sibling=note original=-",
+      "field flat.beforeValidate create   second   path=flat value=\"second flat\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field inRow.beforeValidate create   second   path=inRow value=\"second row\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field views.beforeValidate path=views value=7",
+      "notes.beforeValidate#1 start create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=- seen=1",
+      "notes.beforeValidate#1 end",
+      "probe notes.beforeValidate#1 1",
+      "notes.beforeValidate#2 title=  second  +",
+      "probe notes.beforeValidate#1 2",
+      "notes.beforeChange create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=second  + original=-",
+      "probe notes.beforeValidate#1 3",
+      "probe notes.beforeChange 1",
+      "field title.beforeChange create second  + path=title value=\"second  +\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange create second  + path=body value=\"second body\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field author.beforeChange path=author value=\"<author:grace>\"",
+      "field meta.beforeChange create second  + path=meta value={\"summary\":\"second summary+\",\"score\":1} previous={} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field details.note.beforeChange create second  + path=details.note value=\"second note+\" previous=undefined sibling=note original=-",
+      "field flat.beforeChange create second  + path=flat value=\"second flat+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field inRow.beforeChange create second  + path=inRow value=\"second row+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "probe notes.beforeValidate#1 4",
+      "probe notes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 create second  + path=body value=\"second body+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field rows.cell.beforeChange create second  + path=rows.0.cell value=\"second a+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange create second  + path=rows.1.cell value=\"second b+\" previous=undefined sibling=cell,extra,id original=-",
+      "field quote.text.beforeChange create second  + path=layout.0.text value=\"second quote+\" previous=undefined sibling=blockName,blockType,id,text original=-",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe notes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange create second  ++ path=meta.summary value=\"second summary+\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe notes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read second  ++ path=title value=\"second  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  ++",
+      "field body.afterRead path=body value=\"second body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field author.afterRead path=author value=\"<author:grace>\"",
+      "field meta.summary.afterRead read second  ++ path=meta.summary value=\"second summary++\" previous=undefined sibling=score,summary original=second  ++",
+      "field rows.cell.afterRead read second  ++ path=rows.0.cell value=\"second a++\" previous=undefined sibling=cell,id original=second  ++",
+      "field rows.cell.afterRead read second  ++ path=rows.1.cell value=\"second b++\" previous=undefined sibling=cell,extra,id original=second  ++",
+      "field quote.text.afterRead read second  ++ path=layout.0.text value=\"second quote++\" previous=undefined sibling=blockType,id,text original=second  ++",
+      "field details.note.afterRead read second  ++ path=details.note value=\"second note++\" previous=undefined sibling=note original=second  ++",
+      "field flat.afterRead read second  ++ path=flat value=\"second flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  ++",
+      "field inRow.afterRead read second  ++ path=inRow value=\"second row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  ++",
+      "field authors.name read grace path=name value=\"grace\" previous=undefined sibling=createdAt,id,name,updatedAt original=grace",
+      "field authors.name resumed path=name",
+      "authors.afterRead grace+",
+      "notes.afterRead#1 second  +++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe notes.afterRead#1 1",
+      "field title.afterChange path=title value=\"second  +++\"",
+      "field author.afterChange path=author value={\"createdAt\":\"<date>\",\"updatedAt\":\"<date>\",\"name\":\"grace+\",\"id\":\"<author:grace>\"}",
+      "field meta.summary.afterChange path=meta.summary value=\"second summary+++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"second a+++\",\"id\":\"<generated id>\"},{\"cell\":\"second b+++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"second quote+++\"",
+      "field details.note.afterChange path=details.note value=\"second note+++\"",
+      "field flat.afterChange path=flat value=\"second flat+++\"",
+      "field inRow.afterChange path=inRow value=\"second row+++\"",
+      "probe notes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"second a+++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"second b+++\"",
+      "probe notes.afterRead#1 3",
+      "probe notes.afterRead#1 4",
+      "notes.afterChange#1 create doc=second  +++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=-",
+      "probe notes.afterChange#1 1",
+      "notes.afterChange#2 start second  +++ mark=notes:second  +++",
+      "probe notes.afterChange#1 2",
+      "notes.afterChange#2 end second  +++",
+      "probe notes.afterChange#1 3",
+      "notes.afterOperation create doc=second  +++ mark=notes:second  +++",
+      "probe notes.afterChange#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "second  +++",
+      "body": "second body++",
+      "views": 7,
+      "restricted": "second restricted",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "grace+",
+        "id": "<author:grace>"
+      },
+      "meta": {
+        "summary": "second summary+++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "second a+++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "second b+++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "second quote+++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "second note+++"
+      },
+      "flat": "second flat+++",
+      "inRow": "second row+++",
+      "changedBy": "beforeChange",
+      "id": "<note:second>",
+      "afterReadMark": "notes:second  +++",
+      "afterChangeMark": "notes:second  +++"
+    }
+  },
+  {
+    "name": "create with context and without overrideAccess",
+    "log": [
+      "blindNotes.beforeOperation create",
+      "blindNotes access create   blind  ",
+      "field title.beforeValidate create   blind   path=title value=\"  blind  \" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field author.beforeValidate path=author value=\"<author:ada>\"",
+      "field meta.summary.beforeValidate create   blind   path=meta.summary value=\"blind summary\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeValidate create   blind   path=rows.0.cell value=\"blind a\" previous=undefined sibling=cell original=-",
+      "field rows.cell.beforeValidate create   blind   path=rows.1.cell value=\"blind b\" previous=undefined sibling=cell,extra original=-",
+      "field quote.text.beforeValidate create   blind   path=layout.0.text value=\"blind quote\" previous=undefined sibling=blockType,text original=-",
+      "field details.note.beforeValidate create   blind   path=details.note value=\"blind note\" previous=undefined sibling=note original=-",
+      "field flat.beforeValidate create   blind   path=flat value=\"blind flat\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field inRow.beforeValidate create   blind   path=inRow value=\"blind row\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field views.beforeValidate path=views value=7",
+      "blindNotes.beforeValidate#1 start create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=- seen=11",
+      "blindNotes.beforeValidate#1 end",
+      "probe blindNotes.beforeValidate#1 1",
+      "blindNotes.beforeValidate#2 title=  blind  +",
+      "probe blindNotes.beforeValidate#1 2",
+      "blindNotes.beforeChange create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=blind  + original=-",
+      "probe blindNotes.beforeValidate#1 3",
+      "probe blindNotes.beforeChange 1",
+      "field title.beforeChange create blind  + path=title value=\"blind  +\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange create blind  + path=body value=\"blind body\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field author.beforeChange path=author value=\"<author:ada>\"",
+      "field meta.beforeChange create blind  + path=meta value={\"summary\":\"blind summary+\",\"score\":1} previous={} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field details.note.beforeChange create blind  + path=details.note value=\"blind note+\" previous=undefined sibling=note original=-",
+      "field flat.beforeChange create blind  + path=flat value=\"blind flat+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field inRow.beforeChange create blind  + path=inRow value=\"blind row+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "probe blindNotes.beforeValidate#1 4",
+      "probe blindNotes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 create blind  + path=body value=\"blind body+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field rows.cell.beforeChange create blind  + path=rows.0.cell value=\"blind a+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange create blind  + path=rows.1.cell value=\"blind b+\" previous=undefined sibling=cell,extra,id original=-",
+      "field quote.text.beforeChange create blind  + path=layout.0.text value=\"blind quote+\" previous=undefined sibling=blockName,blockType,id,text original=-",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe blindNotes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange create blind  ++ path=meta.summary value=\"blind summary+\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe blindNotes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read blind  ++ path=title value=\"blind  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  ++",
+      "field body.afterRead path=body value=\"blind body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "access restricted read blind  ++",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read blind  ++ path=meta.summary value=\"blind summary++\" previous=undefined sibling=score,summary original=blind  ++",
+      "field rows.cell.afterRead read blind  ++ path=rows.0.cell value=\"blind a++\" previous=undefined sibling=cell,id original=blind  ++",
+      "field rows.cell.afterRead read blind  ++ path=rows.1.cell value=\"blind b++\" previous=undefined sibling=cell,extra,id original=blind  ++",
+      "field quote.text.afterRead read blind  ++ path=layout.0.text value=\"blind quote++\" previous=undefined sibling=blockType,id,text original=blind  ++",
+      "field details.note.afterRead read blind  ++ path=details.note value=\"blind note++\" previous=undefined sibling=note original=blind  ++",
+      "field flat.afterRead read blind  ++ path=flat value=\"blind flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  ++",
+      "field inRow.afterRead read blind  ++ path=inRow value=\"blind row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  ++",
+      "field authors.name read ada path=name value=\"ada\" previous=undefined sibling=createdAt,id,name,updatedAt original=ada",
+      "field authors.name resumed path=name",
+      "authors.afterRead ada+",
+      "blindNotes.afterRead#1 blind  +++ override=false keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe blindNotes.afterRead#1 1",
+      "field title.afterChange path=title value=\"blind  +++\"",
+      "field author.afterChange path=author value={\"createdAt\":\"<date>\",\"updatedAt\":\"<date>\",\"name\":\"ada+\",\"id\":\"<author:ada>\"}",
+      "field meta.summary.afterChange path=meta.summary value=\"blind summary+++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"blind a+++\",\"id\":\"<generated id>\"},{\"cell\":\"blind b+++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"blind quote+++\"",
+      "field details.note.afterChange path=details.note value=\"blind note+++\"",
+      "field flat.afterChange path=flat value=\"blind flat+++\"",
+      "field inRow.afterChange path=inRow value=\"blind row+++\"",
+      "probe blindNotes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"blind a+++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"blind b+++\"",
+      "probe blindNotes.afterRead#1 3",
+      "probe blindNotes.afterRead#1 4",
+      "blindNotes.afterChange#1 create doc=blind  +++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=-",
+      "probe blindNotes.afterChange#1 1",
+      "blindNotes.afterChange#2 start blind  +++ mark=blindNotes:blind  +++",
+      "probe blindNotes.afterChange#1 2",
+      "blindNotes.afterChange#2 end blind  +++",
+      "probe blindNotes.afterChange#1 3",
+      "blindNotes.afterOperation create doc=blind  +++ mark=blindNotes:blind  +++",
+      "probe blindNotes.afterChange#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "blind  +++",
+      "body": "blind body++",
+      "views": 7,
+      "restricted": "blind restricted",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "ada+",
+        "id": "<author:ada>"
+      },
+      "meta": {
+        "summary": "blind summary+++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "blind a+++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "blind b+++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "blind quote+++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "blind note+++"
+      },
+      "flat": "blind flat+++",
+      "inRow": "blind row+++",
+      "changedBy": "beforeChange",
+      "id": "<blind:first>",
+      "afterReadMark": "blindNotes:blind  +++",
+      "afterChangeMark": "blindNotes:blind  +++"
+    }
+  },
+  {
+    "name": "create unversioned",
+    "log": [
+      "unversioned.beforeOperation create",
+      "field title.beforeValidate create u path=title value=\"u\" previous=undefined sibling=author,title original=-",
+      "unversioned.beforeValidate#1 start create data=author,createdAt,createdBy,title,updatedAt,updatedBy original=- seen=1",
+      "unversioned.beforeValidate#1 end",
+      "probe unversioned.beforeValidate#1 1",
+      "unversioned.beforeValidate#2 title=u+",
+      "probe unversioned.beforeValidate#1 2",
+      "unversioned.beforeChange create data=author,createdAt,createdBy,title,updatedAt,updatedBy title=u+ original=-",
+      "probe unversioned.beforeValidate#1 3",
+      "probe unversioned.beforeChange 1",
+      "field title.beforeChange create u+ path=title value=\"u+\" previous=undefined sibling=author,changedBy,createdAt,createdBy,title,updatedAt,updatedBy original=-",
+      "probe unversioned.beforeValidate#1 4",
+      "probe unversioned.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "probe unversioned.beforeChange 3",
+      "probe unversioned.beforeChange 4",
+      "field title.afterRead read u++ path=title value=\"u++\" previous=undefined sibling=author,createdAt,id,title,updatedAt original=u++",
+      "field authors.name read ada path=name value=\"ada\" previous=undefined sibling=createdAt,id,name,updatedAt original=ada",
+      "field authors.name resumed path=name",
+      "authors.afterRead ada+",
+      "unversioned.afterRead#1 u+++ override=true keys=author,createdAt,id,title,updatedAt",
+      "probe unversioned.afterRead#1 1",
+      "field title.afterChange path=title value=\"u+++\"",
+      "probe unversioned.afterRead#1 2",
+      "probe unversioned.afterRead#1 3",
+      "probe unversioned.afterRead#1 4",
+      "unversioned.afterChange#1 create doc=u+++ keys=afterReadMark,author,createdAt,id,title,updatedAt data=author,changedBy,createdAt,createdBy,title,updatedAt,updatedBy previous=-",
+      "probe unversioned.afterChange#1 1",
+      "unversioned.afterChange#2 start u+++ mark=unversioned:u+++",
+      "probe unversioned.afterChange#1 2",
+      "unversioned.afterChange#2 end u+++",
+      "probe unversioned.afterChange#1 3",
+      "unversioned.afterOperation create doc=u+++ mark=unversioned:u+++",
+      "probe unversioned.afterChange#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "u+++",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "ada+",
+        "id": "<author:ada>"
+      },
+      "id": "<unversioned:first>",
+      "afterReadMark": "unversioned:u+++",
+      "afterChangeMark": "unversioned:u+++"
+    }
+  },
+  {
+    "name": "update scalar",
+    "log": [
+      "notes.beforeOperation update depth=0 transaction=string",
+      "field title.afterRead read first  ++ path=title value=\"first  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first  ++",
+      "field body.afterRead path=body value=\"first body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=\"hidden\"",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read first  ++ path=meta.summary value=\"first summary++\" previous=undefined sibling=score,summary original=first  ++",
+      "field rows.cell.afterRead read first  ++ path=rows.0.cell value=\"first a++\" previous=undefined sibling=cell,id original=first  ++",
+      "field rows.cell.afterRead read first  ++ path=rows.1.cell value=\"first b++\" previous=undefined sibling=cell,extra,id original=first  ++",
+      "field quote.text.afterRead read first  ++ path=layout.0.text value=\"first quote++\" previous=undefined sibling=blockType,id,text original=first  ++",
+      "field details.note.afterRead read first  ++ path=details.note value=\"first note++\" previous=undefined sibling=note original=first  ++",
+      "field flat.afterRead read first  ++ path=flat value=\"first flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first  ++",
+      "field inRow.afterRead read first  ++ path=inRow value=\"first row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first  ++",
+      "field title.beforeValidate update  first changed  path=title value=\" first changed \" previous=\"first  +++\" sibling=title,views original=first  +++",
+      "field views.beforeValidate path=views value=3",
+      "field author.beforeValidate path=author value=\"<author:ada>\"",
+      "field meta.summary.beforeValidate update  first changed + path=meta.summary value=\"first summary+++\" previous=\"first summary+++\" sibling=score,summary original=first  +++",
+      "field rows.cell.beforeValidate update  first changed + path=rows.0.cell value=\"first a+++\" previous=\"first a+++\" sibling=cell,id original=first  +++",
+      "field rows.cell.beforeValidate update  first changed + path=rows.1.cell value=\"first b+++\" previous=\"first b+++\" sibling=cell,extra,id original=first  +++",
+      "field quote.text.beforeValidate update  first changed + path=layout.0.text value=\"first quote+++\" previous=\"first quote+++\" sibling=blockType,id,text original=first  +++",
+      "field details.note.beforeValidate update  first changed + path=details.note value=\"first note+++\" previous=\"first note+++\" sibling=note original=first  +++",
+      "field flat.beforeValidate update  first changed + path=flat value=\"first flat+++\" previous=\"first flat+++\" sibling=body,details,hiddenNote,layout,meta,restricted,rows,title,views original=first  +++",
+      "field inRow.beforeValidate update  first changed + path=inRow value=\"first row+++\" previous=\"first row+++\" sibling=body,details,hiddenNote,layout,meta,restricted,rows,title,views original=first  +++",
+      "notes.beforeValidate#1 start update data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++ seen=1",
+      "notes.beforeValidate#1 end",
+      "probe notes.beforeValidate#1 1",
+      "notes.beforeValidate#2 title= first changed +",
+      "probe notes.beforeValidate#1 2",
+      "notes.beforeChange update data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=first changed + original=first  +++",
+      "probe notes.beforeValidate#1 3",
+      "probe notes.beforeChange 1",
+      "field title.beforeChange update first changed + path=title value=\"first changed +\" previous=\"first  +++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++",
+      "field body.beforeChange update first changed + path=body value=\"first body++\" previous=\"first body++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++",
+      "field author.beforeChange path=author value=\"<author:ada>\"",
+      "field meta.beforeChange update first changed + path=meta value={\"summary\":\"first summary++++\",\"score\":1} previous={\"summary\":\"first summary+++\",\"score\":1} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++",
+      "field details.note.beforeChange update first changed + path=details.note value=\"first note++++\" previous=\"first note+++\" sibling=note original=first  +++",
+      "field flat.beforeChange update first changed + path=flat value=\"first flat++++\" previous=\"first flat+++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++",
+      "field inRow.beforeChange update first changed + path=inRow value=\"first row++++\" previous=\"first row+++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++",
+      "probe notes.beforeValidate#1 4",
+      "probe notes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 update first changed + path=body value=\"first body+++\" previous=\"first body++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=first  +++",
+      "field rows.cell.beforeChange update first changed + path=rows.0.cell value=\"first a++++\" previous=\"first a+++\" sibling=cell,extra,id original=first  +++",
+      "field rows.cell.beforeChange update first changed + path=rows.1.cell value=\"first b++++\" previous=\"first b+++\" sibling=cell,extra,id original=first  +++",
+      "field quote.text.beforeChange update first changed + path=layout.0.text value=\"first quote++++\" previous=\"first quote+++\" sibling=blockName,blockType,id,text original=first  +++",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe notes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange update first changed ++ path=meta.summary value=\"first summary++++\" previous=\"first summary+++\" sibling=score,summary original=first  +++",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe notes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read first changed ++ path=title value=\"first changed ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first changed ++",
+      "field body.afterRead path=body value=\"first body++++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read first changed ++ path=meta.summary value=\"first summary+++++\" previous=undefined sibling=score,summary original=first changed ++",
+      "field rows.cell.afterRead read first changed ++ path=rows.0.cell value=\"first a+++++\" previous=undefined sibling=cell,id original=first changed ++",
+      "field rows.cell.afterRead read first changed ++ path=rows.1.cell value=\"first b+++++\" previous=undefined sibling=cell,extra,id original=first changed ++",
+      "field quote.text.afterRead read first changed ++ path=layout.0.text value=\"first quote+++++\" previous=undefined sibling=blockType,id,text original=first changed ++",
+      "field details.note.afterRead read first changed ++ path=details.note value=\"first note+++++\" previous=undefined sibling=note original=first changed ++",
+      "field flat.afterRead read first changed ++ path=flat value=\"first flat+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first changed ++",
+      "field inRow.afterRead read first changed ++ path=inRow value=\"first row+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first changed ++",
+      "notes.afterRead#1 first changed +++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe notes.afterRead#1 1",
+      "field title.afterChange path=title value=\"first changed +++\"",
+      "field author.afterChange path=author value=\"<author:ada>\"",
+      "field meta.summary.afterChange path=meta.summary value=\"first summary++++++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"first a++++++\",\"id\":\"<generated id>\"},{\"cell\":\"first b++++++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"first quote++++++\"",
+      "field details.note.afterChange path=details.note value=\"first note++++++\"",
+      "field flat.afterChange path=flat value=\"first flat++++++\"",
+      "field inRow.afterChange path=inRow value=\"first row++++++\"",
+      "probe notes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"first a++++++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"first b++++++\"",
+      "probe notes.afterRead#1 3",
+      "probe notes.afterRead#1 4",
+      "notes.afterChange#1 update doc=first changed +++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=first  +++",
+      "probe notes.afterChange#1 1",
+      "notes.afterChange#2 start first changed +++ mark=notes:first changed +++",
+      "probe notes.afterChange#1 2",
+      "notes.afterChange#2 end first changed +++",
+      "probe notes.afterChange#1 3",
+      "probe notes.afterChange#1 4",
+      "notes.afterOperation updateByID doc=first changed +++ mark=notes:first changed +++"
+    ],
+    "result": {
+      "title": "first changed +++",
+      "body": "first body++++",
+      "views": 3,
+      "restricted": "first restricted",
+      "author": "<author:ada>",
+      "meta": {
+        "summary": "first summary++++++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "first a++++++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "first b++++++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "first quote++++++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "first note++++++"
+      },
+      "flat": "first flat++++++",
+      "inRow": "first row++++++",
+      "changedBy": "beforeChange",
+      "updatedAt": "<updatedAt>",
+      "createdAt": "<createdAt>",
+      "id": "<note:first>",
+      "afterReadMark": "notes:first changed +++",
+      "afterChangeMark": "notes:first changed +++"
+    }
+  },
+  {
+    "name": "update rows and group depth 1",
+    "log": [
+      "notes.beforeOperation update depth=1 transaction=string",
+      "field title.afterRead read second  ++ path=title value=\"second  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  ++",
+      "field body.afterRead path=body value=\"second body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=\"hidden\"",
+      "field author.afterRead path=author value=\"<author:grace>\"",
+      "field meta.summary.afterRead read second  ++ path=meta.summary value=\"second summary++\" previous=undefined sibling=score,summary original=second  ++",
+      "field rows.cell.afterRead read second  ++ path=rows.0.cell value=\"second a++\" previous=undefined sibling=cell,id original=second  ++",
+      "field rows.cell.afterRead read second  ++ path=rows.1.cell value=\"second b++\" previous=undefined sibling=cell,extra,id original=second  ++",
+      "field quote.text.afterRead read second  ++ path=layout.0.text value=\"second quote++\" previous=undefined sibling=blockType,id,text original=second  ++",
+      "field details.note.afterRead read second  ++ path=details.note value=\"second note++\" previous=undefined sibling=note original=second  ++",
+      "field flat.afterRead read second  ++ path=flat value=\"second flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  ++",
+      "field inRow.afterRead read second  ++ path=inRow value=\"second row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  ++",
+      "field meta.summary.beforeValidate update - path=meta.summary value=\"new summary\" previous=\"second summary+++\" sibling=summary original=second  +++",
+      "field rows.cell.beforeValidate update - path=rows.0.cell value=\"only\" previous=undefined sibling=cell original=second  +++",
+      "field title.beforeValidate update - path=title value=\"second  +++\" previous=\"second  +++\" sibling=meta,rows original=second  +++",
+      "field views.beforeValidate path=views value=7",
+      "field author.beforeValidate path=author value=\"<author:grace>\"",
+      "field quote.text.beforeValidate update - path=layout.0.text value=\"second quote+++\" previous=\"second quote+++\" sibling=blockType,id,text original=second  +++",
+      "field details.note.beforeValidate update - path=details.note value=\"second note+++\" previous=\"second note+++\" sibling=note original=second  +++",
+      "field flat.beforeValidate update - path=flat value=\"second flat+++\" previous=\"second flat+++\" sibling=body,details,hiddenNote,layout,meta,restricted,rows original=second  +++",
+      "field inRow.beforeValidate update - path=inRow value=\"second row+++\" previous=\"second row+++\" sibling=body,details,hiddenNote,layout,meta,restricted,rows original=second  +++",
+      "notes.beforeValidate#1 start update data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++ seen=1",
+      "notes.beforeValidate#1 end",
+      "probe notes.beforeValidate#1 1",
+      "notes.beforeValidate#2 title=second  ++++",
+      "probe notes.beforeValidate#1 2",
+      "notes.beforeChange update data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=second  ++++ original=second  +++",
+      "probe notes.beforeValidate#1 3",
+      "probe notes.beforeChange 1",
+      "field title.beforeChange update second  ++++ path=title value=\"second  ++++\" previous=\"second  +++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++",
+      "field body.beforeChange update second  ++++ path=body value=\"second body++\" previous=\"second body++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++",
+      "field author.beforeChange path=author value=\"<author:grace>\"",
+      "field meta.beforeChange update second  ++++ path=meta value={\"summary\":\"new summary+\",\"score\":1} previous={\"summary\":\"second summary+++\",\"score\":1} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++",
+      "field details.note.beforeChange update second  ++++ path=details.note value=\"second note++++\" previous=\"second note+++\" sibling=note original=second  +++",
+      "field flat.beforeChange update second  ++++ path=flat value=\"second flat++++\" previous=\"second flat+++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++",
+      "field inRow.beforeChange update second  ++++ path=inRow value=\"second row++++\" previous=\"second row+++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++",
+      "probe notes.beforeValidate#1 4",
+      "probe notes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 update second  ++++ path=body value=\"second body+++\" previous=\"second body++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=second  +++",
+      "field rows.cell.beforeChange update second  ++++ path=rows.0.cell value=\"only+\" previous=undefined sibling=cell,extra,id original=second  +++",
+      "field quote.text.beforeChange update second  ++++ path=layout.0.text value=\"second quote++++\" previous=\"second quote+++\" sibling=blockName,blockType,id,text original=second  +++",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe notes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange update second  +++++ path=meta.summary value=\"new summary+\" previous=\"second summary+++\" sibling=score,summary original=second  +++",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe notes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read second  +++++ path=title value=\"second  +++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  +++++",
+      "field body.afterRead path=body value=\"second body++++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field author.afterRead path=author value=\"<author:grace>\"",
+      "field meta.summary.afterRead read second  +++++ path=meta.summary value=\"new summary++\" previous=undefined sibling=score,summary original=second  +++++",
+      "field rows.cell.afterRead read second  +++++ path=rows.0.cell value=\"only++\" previous=undefined sibling=cell,id original=second  +++++",
+      "field quote.text.afterRead read second  +++++ path=layout.0.text value=\"second quote+++++\" previous=undefined sibling=blockType,id,text original=second  +++++",
+      "field details.note.afterRead read second  +++++ path=details.note value=\"second note+++++\" previous=undefined sibling=note original=second  +++++",
+      "field flat.afterRead read second  +++++ path=flat value=\"second flat+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  +++++",
+      "field inRow.afterRead read second  +++++ path=inRow value=\"second row+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=second  +++++",
+      "field authors.name read grace path=name value=\"grace\" previous=undefined sibling=createdAt,id,name,updatedAt original=grace",
+      "field authors.name resumed path=name",
+      "authors.afterRead grace+",
+      "notes.afterRead#1 second  ++++++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe notes.afterRead#1 1",
+      "field title.afterChange path=title value=\"second  ++++++\"",
+      "field author.afterChange path=author value={\"createdAt\":\"<date>\",\"updatedAt\":\"<date>\",\"name\":\"grace+\",\"id\":\"<author:grace>\"}",
+      "field meta.summary.afterChange path=meta.summary value=\"new summary+++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"only+++\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"second quote++++++\"",
+      "field details.note.afterChange path=details.note value=\"second note++++++\"",
+      "field flat.afterChange path=flat value=\"second flat++++++\"",
+      "field inRow.afterChange path=inRow value=\"second row++++++\"",
+      "probe notes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"only+++\"",
+      "probe notes.afterRead#1 3",
+      "probe notes.afterRead#1 4",
+      "notes.afterChange#1 update doc=second  ++++++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=second  +++",
+      "probe notes.afterChange#1 1",
+      "notes.afterChange#2 start second  ++++++ mark=notes:second  ++++++",
+      "probe notes.afterChange#1 2",
+      "notes.afterChange#2 end second  ++++++",
+      "probe notes.afterChange#1 3",
+      "probe notes.afterChange#1 4",
+      "notes.afterOperation updateByID doc=second  ++++++ mark=notes:second  ++++++"
+    ],
+    "result": {
+      "title": "second  ++++++",
+      "body": "second body++++",
+      "views": 7,
+      "restricted": "second restricted",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "grace+",
+        "id": "<author:grace>"
+      },
+      "meta": {
+        "summary": "new summary+++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "only+++",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "second quote++++++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "second note++++++"
+      },
+      "flat": "second flat++++++",
+      "inRow": "second row++++++",
+      "changedBy": "beforeChange",
+      "updatedAt": "<updatedAt>",
+      "createdAt": "<createdAt>",
+      "id": "<note:second>",
+      "afterReadMark": "notes:second  ++++++",
+      "afterChangeMark": "notes:second  ++++++"
+    }
+  },
+  {
+    "name": "update without overrideAccess",
+    "log": [
+      "blindNotes.beforeOperation update",
+      "blindNotes access update string",
+      "field title.afterRead read blind  ++ path=title value=\"blind  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  ++",
+      "field body.afterRead path=body value=\"blind body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=\"hidden\"",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read blind  ++ path=meta.summary value=\"blind summary++\" previous=undefined sibling=score,summary original=blind  ++",
+      "field rows.cell.afterRead read blind  ++ path=rows.0.cell value=\"blind a++\" previous=undefined sibling=cell,id original=blind  ++",
+      "field rows.cell.afterRead read blind  ++ path=rows.1.cell value=\"blind b++\" previous=undefined sibling=cell,extra,id original=blind  ++",
+      "field quote.text.afterRead read blind  ++ path=layout.0.text value=\"blind quote++\" previous=undefined sibling=blockType,id,text original=blind  ++",
+      "field details.note.afterRead read blind  ++ path=details.note value=\"blind note++\" previous=undefined sibling=note original=blind  ++",
+      "field flat.afterRead read blind  ++ path=flat value=\"blind flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  ++",
+      "field inRow.afterRead read blind  ++ path=inRow value=\"blind row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  ++",
+      "access restricted update -",
+      "field author.beforeValidate path=author value=\"<author:grace>\"",
+      "field title.beforeValidate update - path=title value=\"blind  +++\" previous=\"blind  +++\" sibling=author,restricted original=blind  +++",
+      "field views.beforeValidate path=views value=7",
+      "field meta.summary.beforeValidate update - path=meta.summary value=\"blind summary+++\" previous=\"blind summary+++\" sibling=score,summary original=blind  +++",
+      "field rows.cell.beforeValidate update - path=rows.0.cell value=\"blind a+++\" previous=\"blind a+++\" sibling=cell,id original=blind  +++",
+      "field rows.cell.beforeValidate update - path=rows.1.cell value=\"blind b+++\" previous=\"blind b+++\" sibling=cell,extra,id original=blind  +++",
+      "field quote.text.beforeValidate update - path=layout.0.text value=\"blind quote+++\" previous=\"blind quote+++\" sibling=blockType,id,text original=blind  +++",
+      "field details.note.beforeValidate update - path=details.note value=\"blind note+++\" previous=\"blind note+++\" sibling=note original=blind  +++",
+      "field flat.beforeValidate update - path=flat value=\"blind flat+++\" previous=\"blind flat+++\" sibling=author,body,details,hiddenNote,layout,meta,restricted,rows original=blind  +++",
+      "field inRow.beforeValidate update - path=inRow value=\"blind row+++\" previous=\"blind row+++\" sibling=author,body,details,hiddenNote,layout,meta,restricted,rows original=blind  +++",
+      "blindNotes.beforeValidate#1 start update data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++ seen=1",
+      "blindNotes.beforeValidate#1 end",
+      "probe blindNotes.beforeValidate#1 1",
+      "blindNotes.beforeValidate#2 title=blind  ++++",
+      "probe blindNotes.beforeValidate#1 2",
+      "blindNotes.beforeChange update data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=blind  ++++ original=blind  +++",
+      "probe blindNotes.beforeValidate#1 3",
+      "probe blindNotes.beforeChange 1",
+      "field title.beforeChange update blind  ++++ path=title value=\"blind  ++++\" previous=\"blind  +++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++",
+      "field body.beforeChange update blind  ++++ path=body value=\"blind body++\" previous=\"blind body++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++",
+      "field author.beforeChange path=author value=\"<author:grace>\"",
+      "field meta.beforeChange update blind  ++++ path=meta value={\"summary\":\"blind summary++++\",\"score\":1} previous={\"summary\":\"blind summary+++\",\"score\":1} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++",
+      "field details.note.beforeChange update blind  ++++ path=details.note value=\"blind note++++\" previous=\"blind note+++\" sibling=note original=blind  +++",
+      "field flat.beforeChange update blind  ++++ path=flat value=\"blind flat++++\" previous=\"blind flat+++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++",
+      "field inRow.beforeChange update blind  ++++ path=inRow value=\"blind row++++\" previous=\"blind row+++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++",
+      "probe blindNotes.beforeValidate#1 4",
+      "probe blindNotes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 update blind  ++++ path=body value=\"blind body+++\" previous=\"blind body++\" sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=blind  +++",
+      "field rows.cell.beforeChange update blind  ++++ path=rows.0.cell value=\"blind a++++\" previous=\"blind a+++\" sibling=cell,extra,id original=blind  +++",
+      "field rows.cell.beforeChange update blind  ++++ path=rows.1.cell value=\"blind b++++\" previous=\"blind b+++\" sibling=cell,extra,id original=blind  +++",
+      "field quote.text.beforeChange update blind  ++++ path=layout.0.text value=\"blind quote++++\" previous=\"blind quote+++\" sibling=blockName,blockType,id,text original=blind  +++",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe blindNotes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange update blind  +++++ path=meta.summary value=\"blind summary++++\" previous=\"blind summary+++\" sibling=score,summary original=blind  +++",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe blindNotes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read blind  +++++ path=title value=\"blind  +++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  +++++",
+      "field body.afterRead path=body value=\"blind body++++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "access restricted read blind  +++++",
+      "field author.afterRead path=author value=\"<author:grace>\"",
+      "field meta.summary.afterRead read blind  +++++ path=meta.summary value=\"blind summary+++++\" previous=undefined sibling=score,summary original=blind  +++++",
+      "field rows.cell.afterRead read blind  +++++ path=rows.0.cell value=\"blind a+++++\" previous=undefined sibling=cell,id original=blind  +++++",
+      "field rows.cell.afterRead read blind  +++++ path=rows.1.cell value=\"blind b+++++\" previous=undefined sibling=cell,extra,id original=blind  +++++",
+      "field quote.text.afterRead read blind  +++++ path=layout.0.text value=\"blind quote+++++\" previous=undefined sibling=blockType,id,text original=blind  +++++",
+      "field details.note.afterRead read blind  +++++ path=details.note value=\"blind note+++++\" previous=undefined sibling=note original=blind  +++++",
+      "field flat.afterRead read blind  +++++ path=flat value=\"blind flat+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  +++++",
+      "field inRow.afterRead read blind  +++++ path=inRow value=\"blind row+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  +++++",
+      "field authors.name read grace path=name value=\"grace\" previous=undefined sibling=createdAt,id,name,updatedAt original=grace",
+      "field authors.name resumed path=name",
+      "authors.afterRead grace+",
+      "blindNotes.afterRead#1 blind  ++++++ override=false keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe blindNotes.afterRead#1 1",
+      "field title.afterChange path=title value=\"blind  ++++++\"",
+      "field author.afterChange path=author value={\"createdAt\":\"<date>\",\"updatedAt\":\"<date>\",\"name\":\"grace+\",\"id\":\"<author:grace>\"}",
+      "field meta.summary.afterChange path=meta.summary value=\"blind summary++++++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"blind a++++++\",\"id\":\"<generated id>\"},{\"cell\":\"blind b++++++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"blind quote++++++\"",
+      "field details.note.afterChange path=details.note value=\"blind note++++++\"",
+      "field flat.afterChange path=flat value=\"blind flat++++++\"",
+      "field inRow.afterChange path=inRow value=\"blind row++++++\"",
+      "probe blindNotes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"blind a++++++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"blind b++++++\"",
+      "probe blindNotes.afterRead#1 3",
+      "probe blindNotes.afterRead#1 4",
+      "blindNotes.afterChange#1 update doc=blind  ++++++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=blind  +++",
+      "probe blindNotes.afterChange#1 1",
+      "blindNotes.afterChange#2 start blind  ++++++ mark=blindNotes:blind  ++++++",
+      "probe blindNotes.afterChange#1 2",
+      "blindNotes.afterChange#2 end blind  ++++++",
+      "probe blindNotes.afterChange#1 3",
+      "probe blindNotes.afterChange#1 4",
+      "blindNotes.afterOperation updateByID doc=blind  ++++++ mark=blindNotes:blind  ++++++"
+    ],
+    "result": {
+      "title": "blind  ++++++",
+      "body": "blind body++++",
+      "views": 7,
+      "restricted": "changed",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "grace+",
+        "id": "<author:grace>"
+      },
+      "meta": {
+        "summary": "blind summary++++++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "blind a++++++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "blind b++++++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "blind quote++++++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "blind note++++++"
+      },
+      "flat": "blind flat++++++",
+      "inRow": "blind row++++++",
+      "changedBy": "beforeChange",
+      "updatedAt": "<updatedAt>",
+      "createdAt": "<createdAt>",
+      "id": "<blind:first>",
+      "afterReadMark": "blindNotes:blind  ++++++",
+      "afterChangeMark": "blindNotes:blind  ++++++"
+    }
+  },
+  {
+    "name": "update unversioned",
+    "log": [
+      "unversioned.beforeOperation update",
+      "field title.afterRead read u++ path=title value=\"u++\" previous=undefined sibling=author,createdAt,id,title,updatedAt original=u++",
+      "field title.beforeValidate update u2 path=title value=\"u2\" previous=\"u+++\" sibling=title original=u+++",
+      "unversioned.beforeValidate#1 start update data=author,createdAt,createdBy,title,updatedAt,updatedBy original=u+++ seen=1",
+      "unversioned.beforeValidate#1 end",
+      "probe unversioned.beforeValidate#1 1",
+      "unversioned.beforeValidate#2 title=u2+",
+      "probe unversioned.beforeValidate#1 2",
+      "unversioned.beforeChange update data=author,createdAt,createdBy,title,updatedAt,updatedBy title=u2+ original=u+++",
+      "probe unversioned.beforeValidate#1 3",
+      "probe unversioned.beforeChange 1",
+      "field title.beforeChange update u2+ path=title value=\"u2+\" previous=\"u+++\" sibling=author,changedBy,createdAt,createdBy,id,title,updatedAt,updatedBy original=u+++",
+      "probe unversioned.beforeValidate#1 4",
+      "probe unversioned.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "probe unversioned.beforeChange 3",
+      "probe unversioned.beforeChange 4",
+      "field title.afterRead read u2++ path=title value=\"u2++\" previous=undefined sibling=author,createdAt,id,title,updatedAt original=u2++",
+      "field authors.name read ada path=name value=\"ada\" previous=undefined sibling=createdAt,id,name,updatedAt original=ada",
+      "field authors.name resumed path=name",
+      "authors.afterRead ada+",
+      "unversioned.afterRead#1 u2+++ override=true keys=author,createdAt,id,title,updatedAt",
+      "probe unversioned.afterRead#1 1",
+      "field title.afterChange path=title value=\"u2+++\"",
+      "probe unversioned.afterRead#1 2",
+      "probe unversioned.afterRead#1 3",
+      "probe unversioned.afterRead#1 4",
+      "unversioned.afterChange#1 update doc=u2+++ keys=afterReadMark,author,createdAt,id,title,updatedAt data=author,changedBy,createdAt,createdBy,title,updatedAt,updatedBy previous=u+++",
+      "probe unversioned.afterChange#1 1",
+      "unversioned.afterChange#2 start u2+++ mark=unversioned:u2+++",
+      "probe unversioned.afterChange#1 2",
+      "unversioned.afterChange#2 end u2+++",
+      "probe unversioned.afterChange#1 3",
+      "probe unversioned.afterChange#1 4",
+      "unversioned.afterOperation updateByID doc=u2+++ mark=unversioned:u2+++"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "u2+++",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "ada+",
+        "id": "<author:ada>"
+      },
+      "id": "<unversioned:first>",
+      "afterReadMark": "unversioned:u2+++",
+      "afterChangeMark": "unversioned:u2+++"
+    }
+  },
+  {
+    "name": "delete depth 0",
+    "log": [
+      "notes.beforeOperation delete depth=0 transaction=string",
+      "notes.beforeDelete id=string",
+      "probe notes.beforeDelete 1",
+      "probe notes.beforeDelete 2",
+      "probe notes.beforeDelete 3",
+      "probe notes.beforeDelete 4",
+      "field title.afterRead read first changed ++ path=title value=\"first changed ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first changed ++",
+      "field body.afterRead path=body value=\"first body++++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read first changed ++ path=meta.summary value=\"first summary+++++\" previous=undefined sibling=score,summary original=first changed ++",
+      "field rows.cell.afterRead read first changed ++ path=rows.0.cell value=\"first a+++++\" previous=undefined sibling=cell,id original=first changed ++",
+      "field rows.cell.afterRead read first changed ++ path=rows.1.cell value=\"first b+++++\" previous=undefined sibling=cell,extra,id original=first changed ++",
+      "field quote.text.afterRead read first changed ++ path=layout.0.text value=\"first quote+++++\" previous=undefined sibling=blockType,id,text original=first changed ++",
+      "field details.note.afterRead read first changed ++ path=details.note value=\"first note+++++\" previous=undefined sibling=note original=first changed ++",
+      "field flat.afterRead read first changed ++ path=flat value=\"first flat+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first changed ++",
+      "field inRow.afterRead read first changed ++ path=inRow value=\"first row+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=first changed ++",
+      "notes.afterRead#1 first changed +++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe notes.afterRead#1 1",
+      "notes.afterDelete start first changed +++ id=string mark=notes:first changed +++",
+      "probe notes.afterRead#1 2",
+      "notes.afterDelete end",
+      "probe notes.afterRead#1 3",
+      "notes.afterOperation deleteByID doc=first changed +++ mark=undefined",
+      "probe notes.afterRead#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "first changed +++",
+      "body": "first body++++",
+      "views": 3,
+      "restricted": "first restricted",
+      "author": "<author:ada>",
+      "meta": {
+        "summary": "first summary++++++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "first a++++++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "first b++++++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "first quote++++++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "first note++++++"
+      },
+      "flat": "first flat++++++",
+      "inRow": "first row++++++",
+      "changedBy": "beforeChange",
+      "id": "<note:first>",
+      "afterReadMark": "notes:first changed +++",
+      "afterDeleteMark": true
+    }
+  },
+  {
+    "name": "delete depth 1 without overrideAccess",
+    "log": [
+      "blindNotes.beforeOperation delete",
+      "blindNotes access delete string",
+      "blindNotes.beforeDelete id=string",
+      "probe blindNotes.beforeDelete 1",
+      "probe blindNotes.beforeDelete 2",
+      "probe blindNotes.beforeDelete 3",
+      "probe blindNotes.beforeDelete 4",
+      "field title.afterRead read blind  +++++ path=title value=\"blind  +++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  +++++",
+      "field body.afterRead path=body value=\"blind body++++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "access restricted read blind  +++++",
+      "field author.afterRead path=author value=\"<author:grace>\"",
+      "field meta.summary.afterRead read blind  +++++ path=meta.summary value=\"blind summary+++++\" previous=undefined sibling=score,summary original=blind  +++++",
+      "field rows.cell.afterRead read blind  +++++ path=rows.0.cell value=\"blind a+++++\" previous=undefined sibling=cell,id original=blind  +++++",
+      "field rows.cell.afterRead read blind  +++++ path=rows.1.cell value=\"blind b+++++\" previous=undefined sibling=cell,extra,id original=blind  +++++",
+      "field quote.text.afterRead read blind  +++++ path=layout.0.text value=\"blind quote+++++\" previous=undefined sibling=blockType,id,text original=blind  +++++",
+      "field details.note.afterRead read blind  +++++ path=details.note value=\"blind note+++++\" previous=undefined sibling=note original=blind  +++++",
+      "field flat.afterRead read blind  +++++ path=flat value=\"blind flat+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  +++++",
+      "field inRow.afterRead read blind  +++++ path=inRow value=\"blind row+++++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=blind  +++++",
+      "field authors.name read grace path=name value=\"grace\" previous=undefined sibling=createdAt,id,name,updatedAt original=grace",
+      "field authors.name resumed path=name",
+      "authors.afterRead grace+",
+      "blindNotes.afterRead#1 blind  ++++++ override=false keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "probe blindNotes.afterRead#1 1",
+      "blindNotes.afterDelete start blind  ++++++ id=string mark=blindNotes:blind  ++++++",
+      "probe blindNotes.afterRead#1 2",
+      "blindNotes.afterDelete end",
+      "probe blindNotes.afterRead#1 3",
+      "blindNotes.afterOperation deleteByID doc=blind  ++++++ mark=undefined",
+      "probe blindNotes.afterRead#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "blind  ++++++",
+      "body": "blind body++++",
+      "views": 7,
+      "restricted": "changed",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "grace+",
+        "id": "<author:grace>"
+      },
+      "meta": {
+        "summary": "blind summary++++++",
+        "score": 1
+      },
+      "rows": [
+        {
+          "cell": "blind a++++++",
+          "id": "<generated id>"
+        },
+        {
+          "cell": "blind b++++++",
+          "extra": "x",
+          "id": "<generated id>"
+        }
+      ],
+      "layout": [
+        {
+          "blockType": "quote",
+          "text": "blind quote++++++",
+          "id": "<generated id>"
+        }
+      ],
+      "details": {
+        "note": "blind note++++++"
+      },
+      "flat": "blind flat++++++",
+      "inRow": "blind row++++++",
+      "changedBy": "beforeChange",
+      "id": "<blind:first>",
+      "afterReadMark": "blindNotes:blind  ++++++",
+      "afterDeleteMark": true
+    }
+  },
+  {
+    "name": "delete unversioned",
+    "log": [
+      "unversioned.beforeOperation delete",
+      "unversioned.beforeDelete id=string",
+      "probe unversioned.beforeDelete 1",
+      "probe unversioned.beforeDelete 2",
+      "probe unversioned.beforeDelete 3",
+      "probe unversioned.beforeDelete 4",
+      "field title.afterRead read u2++ path=title value=\"u2++\" previous=undefined sibling=author,createdAt,id,title,updatedAt original=u2++",
+      "field authors.name read ada path=name value=\"ada\" previous=undefined sibling=createdAt,id,name,updatedAt original=ada",
+      "field authors.name resumed path=name",
+      "authors.afterRead ada+",
+      "unversioned.afterRead#1 u2+++ override=true keys=author,createdAt,id,title,updatedAt",
+      "probe unversioned.afterRead#1 1",
+      "unversioned.afterDelete start u2+++ id=string mark=unversioned:u2+++",
+      "probe unversioned.afterRead#1 2",
+      "unversioned.afterDelete end",
+      "probe unversioned.afterRead#1 3",
+      "unversioned.afterOperation deleteByID doc=u2+++ mark=undefined",
+      "probe unversioned.afterRead#1 4"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "u2+++",
+      "author": {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "name": "ada+",
+        "id": "<author:ada>"
+      },
+      "id": "<unversioned:first>",
+      "afterReadMark": "unversioned:u2+++",
+      "afterDeleteMark": true
+    }
+  },
+  {
+    "name": "delete missing throws",
+    "log": ["notes.beforeOperation delete depth=undefined transaction=string"],
+    "result": "thrown NotFound: Not Found"
+  },
+  {
+    "name": "create invalid throws",
+    "log": [
+      "notes.beforeOperation create depth=undefined transaction=string",
+      "field title.beforeValidate create   invalid   path=title value=\"  invalid  \" previous=undefined sibling=author,body,code,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field author.beforeValidate path=author value=\"<author:ada>\"",
+      "field meta.summary.beforeValidate create   invalid   path=meta.summary value=\"invalid summary\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeValidate create   invalid   path=rows.0.cell value=\"invalid a\" previous=undefined sibling=cell original=-",
+      "field rows.cell.beforeValidate create   invalid   path=rows.1.cell value=\"invalid b\" previous=undefined sibling=cell,extra original=-",
+      "field quote.text.beforeValidate create   invalid   path=layout.0.text value=\"invalid quote\" previous=undefined sibling=blockType,text original=-",
+      "field details.note.beforeValidate create   invalid   path=details.note value=\"invalid note\" previous=undefined sibling=note original=-",
+      "field flat.beforeValidate create   invalid   path=flat value=\"invalid flat\" previous=undefined sibling=author,body,code,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field inRow.beforeValidate create   invalid   path=inRow value=\"invalid row\" previous=undefined sibling=author,body,code,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field views.beforeValidate path=views value=7",
+      "notes.beforeValidate#1 start create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=- seen=1",
+      "notes.beforeValidate#1 end",
+      "probe notes.beforeValidate#1 1",
+      "notes.beforeValidate#2 title=  invalid  +",
+      "probe notes.beforeValidate#1 2",
+      "notes.beforeChange create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=invalid  + original=-",
+      "probe notes.beforeValidate#1 3",
+      "probe notes.beforeChange 1",
+      "field title.beforeChange create invalid  + path=title value=\"invalid  +\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange create invalid  + path=body value=\"invalid body\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field author.beforeChange path=author value=\"<author:ada>\"",
+      "field meta.beforeChange create invalid  + path=meta value={\"summary\":\"invalid summary+\",\"score\":1} previous={} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field details.note.beforeChange create invalid  + path=details.note value=\"invalid note+\" previous=undefined sibling=note original=-",
+      "field flat.beforeChange create invalid  + path=flat value=\"invalid flat+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field inRow.beforeChange create invalid  + path=inRow value=\"invalid row+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "probe notes.beforeValidate#1 4",
+      "probe notes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 create invalid  + path=body value=\"invalid body+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field rows.cell.beforeChange create invalid  + path=rows.0.cell value=\"invalid a+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange create invalid  + path=rows.1.cell value=\"invalid b+\" previous=undefined sibling=cell,extra,id original=-",
+      "field quote.text.beforeChange create invalid  + path=layout.0.text value=\"invalid quote+\" previous=undefined sibling=blockName,blockType,id,text original=-",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe notes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange create invalid  ++ path=meta.summary value=\"invalid summary+\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe notes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary"
+    ],
+    "result": "thrown ValidationError: The following field is invalid: Code"
+  },
+  {
+    "name": "create afterChange throws (rolled back)",
+    "log": [
+      "notes.beforeOperation create depth=undefined transaction=string",
+      "field title.beforeValidate create   thrower   path=title value=\"  thrower  \" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title original=-",
+      "field author.beforeValidate path=author value=\"<author:ada>\"",
+      "field meta.summary.beforeValidate create   thrower   path=meta.summary value=\"thrower summary\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeValidate create   thrower   path=rows.0.cell value=\"thrower a\" previous=undefined sibling=cell original=-",
+      "field rows.cell.beforeValidate create   thrower   path=rows.1.cell value=\"thrower b\" previous=undefined sibling=cell,extra original=-",
+      "field quote.text.beforeValidate create   thrower   path=layout.0.text value=\"thrower quote\" previous=undefined sibling=blockType,text original=-",
+      "field details.note.beforeValidate create   thrower   path=details.note value=\"thrower note\" previous=undefined sibling=note original=-",
+      "field flat.beforeValidate create   thrower   path=flat value=\"thrower flat\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title original=-",
+      "field inRow.beforeValidate create   thrower   path=inRow value=\"thrower row\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title original=-",
+      "field views.beforeValidate path=views value=7",
+      "notes.beforeValidate#1 start create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=- seen=1",
+      "notes.beforeValidate#1 end",
+      "probe notes.beforeValidate#1 1",
+      "notes.beforeValidate#2 title=  thrower  +",
+      "probe notes.beforeValidate#1 2",
+      "notes.beforeChange create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=thrower  + original=-",
+      "probe notes.beforeValidate#1 3",
+      "probe notes.beforeChange 1",
+      "field title.beforeChange create thrower  + path=title value=\"thrower  +\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange create thrower  + path=body value=\"thrower body\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field author.beforeChange path=author value=\"<author:ada>\"",
+      "field meta.beforeChange create thrower  + path=meta value={\"summary\":\"thrower summary+\",\"score\":1} previous={} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field details.note.beforeChange create thrower  + path=details.note value=\"thrower note+\" previous=undefined sibling=note original=-",
+      "field flat.beforeChange create thrower  + path=flat value=\"thrower flat+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field inRow.beforeChange create thrower  + path=inRow value=\"thrower row+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "probe notes.beforeValidate#1 4",
+      "probe notes.beforeChange 2",
+      "field title.beforeChange resumed path=title",
+      "field body.beforeChange#2 create thrower  + path=body value=\"thrower body+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field rows.cell.beforeChange create thrower  + path=rows.0.cell value=\"thrower a+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange create thrower  + path=rows.1.cell value=\"thrower b+\" previous=undefined sibling=cell,extra,id original=-",
+      "field quote.text.beforeChange create thrower  + path=layout.0.text value=\"thrower quote+\" previous=undefined sibling=blockName,blockType,id,text original=-",
+      "field details.note.beforeChange resumed path=details.note",
+      "field flat.beforeChange resumed path=flat",
+      "field inRow.beforeChange resumed path=inRow",
+      "probe notes.beforeChange 3",
+      "field body.beforeChange#2 resumed path=body",
+      "field meta.summary.beforeChange create thrower  ++ path=meta.summary value=\"thrower summary+\" previous=undefined sibling=score,summary original=-",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "probe notes.beforeChange 4",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field title.afterRead read thrower  ++ path=title value=\"thrower  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,views original=thrower  ++",
+      "field body.afterRead path=body value=\"thrower body++\"",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field meta.summary.afterRead read thrower  ++ path=meta.summary value=\"thrower summary++\" previous=undefined sibling=score,summary original=thrower  ++",
+      "field rows.cell.afterRead read thrower  ++ path=rows.0.cell value=\"thrower a++\" previous=undefined sibling=cell,id original=thrower  ++",
+      "field rows.cell.afterRead read thrower  ++ path=rows.1.cell value=\"thrower b++\" previous=undefined sibling=cell,extra,id original=thrower  ++",
+      "field quote.text.afterRead read thrower  ++ path=layout.0.text value=\"thrower quote++\" previous=undefined sibling=blockType,id,text original=thrower  ++",
+      "field details.note.afterRead read thrower  ++ path=details.note value=\"thrower note++\" previous=undefined sibling=note original=thrower  ++",
+      "field flat.afterRead read thrower  ++ path=flat value=\"thrower flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,views original=thrower  ++",
+      "field inRow.afterRead read thrower  ++ path=inRow value=\"thrower row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,views original=thrower  ++",
+      "field authors.name read ada path=name value=\"ada\" previous=undefined sibling=createdAt,id,name,updatedAt original=ada",
+      "field authors.name resumed path=name",
+      "authors.afterRead ada+",
+      "notes.afterRead#1 thrower  +++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,views",
+      "probe notes.afterRead#1 1",
+      "field title.afterChange path=title value=\"thrower  +++\"",
+      "field author.afterChange path=author value={\"createdAt\":\"<date>\",\"updatedAt\":\"<date>\",\"name\":\"ada+\",\"id\":\"<author:ada>\"}",
+      "field meta.summary.afterChange path=meta.summary value=\"thrower summary+++\"",
+      "field rows.afterChange path=rows value=[{\"cell\":\"thrower a+++\",\"id\":\"<generated id>\"},{\"cell\":\"thrower b+++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field quote.text.afterChange path=layout.0.text value=\"thrower quote+++\"",
+      "field details.note.afterChange path=details.note value=\"thrower note+++\"",
+      "field flat.afterChange path=flat value=\"thrower flat+++\"",
+      "field inRow.afterChange path=inRow value=\"thrower row+++\"",
+      "probe notes.afterRead#1 2",
+      "field rows.cell.afterChange path=rows.0.cell value=\"thrower a+++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"thrower b+++\"",
+      "probe notes.afterRead#1 3",
+      "probe notes.afterRead#1 4"
+    ],
+    "result": "thrown Error: afterChange threw"
+  },
+  {
+    "name": "update missing throws",
+    "log": ["notes.beforeOperation update depth=undefined transaction=string"],
+    "result": "thrown NotFound: Not Found"
+  },
+  {
+    "name": "create reading req (exact lane)",
+    "log": [
+      "field title.beforeValidate create r path=title value=\"r\" previous=undefined sibling=title original=-",
+      "reqNotes.beforeChange transaction=string",
+      "field title.beforeChange create r+ path=title value=\"r+\" previous=undefined sibling=createdAt,createdBy,title,updatedAt,updatedBy original=-",
+      "field title.beforeChange resumed path=title",
+      "field title.afterRead read r++ path=title value=\"r++\" previous=undefined sibling=createdAt,id,title,updatedAt original=r++",
+      "field title.afterChange path=title value=\"r+++\""
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "r+++",
+      "id": "<generated id>"
+    }
+  },
+  {
+    "name": "create sharing the transaction in beforeOperation",
+    "log": [
+      "field authors.name read grace path=name value=\"grace\" previous=undefined sibling=createdAt,id,name,updatedAt original=grace",
+      "field authors.name resumed path=name",
+      "authors.afterRead grace+",
+      "sharing.beforeOperation create authors=2",
+      "field title.beforeValidate create s path=title value=\"s\" previous=undefined sibling=title original=-",
+      "field title.beforeChange create s+ path=title value=\"s+\" previous=undefined sibling=createdAt,createdBy,title,updatedAt,updatedBy original=-",
+      "field title.beforeChange resumed path=title",
+      "field title.afterRead read s++ path=title value=\"s++\" previous=undefined sibling=createdAt,id,title,updatedAt original=s++",
+      "field title.afterChange path=title value=\"s+++\"",
+      "sharing.afterChange s+++"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "s+++",
+      "id": "<generated id>"
+    }
+  },
+  {
+    "name": "create with arguments changed by beforeOperation",
+    "log": [
+      "argsChanging.beforeOperation create",
+      "field title.beforeValidate create a path=title value=\"a\" previous=undefined sibling=title original=-",
+      "argsChanging.beforeChange a+",
+      "field title.beforeChange create a+ path=title value=\"a+\" previous=undefined sibling=createdAt,createdBy,title,updatedAt,updatedBy original=-",
+      "field title.beforeChange resumed path=title",
+      "field title.afterRead read a++ path=title value=\"a++\" previous=undefined sibling=createdAt,id,title,updatedAt original=a++",
+      "field title.afterChange path=title value=\"a+++\""
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "a+++",
+      "id": "<generated id>"
+    }
+  },
+  {
+    "name": "concurrent creates",
+    "log": [
+      "authors.afterRead ada+",
+      "blindNotes.afterChange#1 create doc=c1  +++ keys=afterReadMark,author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views previous=-",
+      "blindNotes.afterChange#2 end c1  +++",
+      "blindNotes.afterChange#2 start c1  +++ mark=blindNotes:c1  +++",
+      "blindNotes.afterOperation create doc=c1  +++ mark=blindNotes:c1  +++",
+      "blindNotes.afterRead#1 c1  +++ override=true keys=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views",
+      "blindNotes.beforeChange create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views title=c1  + original=-",
+      "blindNotes.beforeOperation create",
+      "blindNotes.beforeValidate#1 end",
+      "blindNotes.beforeValidate#1 start create data=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=- seen=1",
+      "blindNotes.beforeValidate#2 title=  c1  +",
+      "field author.afterChange path=author value={\"createdAt\":\"<date>\",\"updatedAt\":\"<date>\",\"name\":\"ada+\",\"id\":\"<author:ada>\"}",
+      "field author.afterRead path=author value=\"<author:ada>\"",
+      "field author.beforeChange path=author value=\"<author:ada>\"",
+      "field author.beforeValidate path=author value=\"<author:ada>\"",
+      "field authors.name read ada path=name value=\"ada\" previous=undefined sibling=createdAt,id,name,updatedAt original=ada",
+      "field authors.name resumed path=name",
+      "field body.afterRead path=body value=\"c1 body++\"",
+      "field body.beforeChange create c1  + path=body value=\"c1 body\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange#2 create c1  + path=body value=\"c1 body+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field body.beforeChange#2 resumed path=body",
+      "field details.note.afterChange path=details.note value=\"c1 note+++\"",
+      "field details.note.afterRead read c1  ++ path=details.note value=\"c1 note++\" previous=undefined sibling=note original=c1  ++",
+      "field details.note.beforeChange create c1  + path=details.note value=\"c1 note+\" previous=undefined sibling=note original=-",
+      "field details.note.beforeChange resumed path=details.note",
+      "field details.note.beforeValidate create   c1   path=details.note value=\"c1 note\" previous=undefined sibling=note original=-",
+      "field flat.afterChange path=flat value=\"c1 flat+++\"",
+      "field flat.afterRead read c1  ++ path=flat value=\"c1 flat++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=c1  ++",
+      "field flat.beforeChange create c1  + path=flat value=\"c1 flat+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field flat.beforeChange resumed path=flat",
+      "field flat.beforeValidate create   c1   path=flat value=\"c1 flat\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field hiddenNote.afterRead path=hiddenNote value=undefined",
+      "field inRow.afterChange path=inRow value=\"c1 row+++\"",
+      "field inRow.afterRead read c1  ++ path=inRow value=\"c1 row++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=c1  ++",
+      "field inRow.beforeChange create c1  + path=inRow value=\"c1 row+\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field inRow.beforeChange resumed path=inRow",
+      "field inRow.beforeValidate create   c1   path=inRow value=\"c1 row\" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field meta.beforeChange create c1  + path=meta value={\"summary\":\"c1 summary+\",\"score\":1} previous={} sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field meta.summary.afterChange path=meta.summary value=\"c1 summary+++\"",
+      "field meta.summary.afterRead read c1  ++ path=meta.summary value=\"c1 summary++\" previous=undefined sibling=score,summary original=c1  ++",
+      "field meta.summary.beforeChange create c1  ++ path=meta.summary value=\"c1 summary+\" previous=undefined sibling=score,summary original=-",
+      "field meta.summary.beforeChange resumed path=meta.summary",
+      "field meta.summary.beforeValidate create   c1   path=meta.summary value=\"c1 summary\" previous=undefined sibling=score,summary original=-",
+      "field quote.text.afterChange path=layout.0.text value=\"c1 quote+++\"",
+      "field quote.text.afterRead read c1  ++ path=layout.0.text value=\"c1 quote++\" previous=undefined sibling=blockType,id,text original=c1  ++",
+      "field quote.text.beforeChange create c1  + path=layout.0.text value=\"c1 quote+\" previous=undefined sibling=blockName,blockType,id,text original=-",
+      "field quote.text.beforeChange resumed path=layout.0.text",
+      "field quote.text.beforeValidate create   c1   path=layout.0.text value=\"c1 quote\" previous=undefined sibling=blockType,text original=-",
+      "field rows.afterChange path=rows value=[{\"cell\":\"c1 a+++\",\"id\":\"<generated id>\"},{\"cell\":\"c1 b+++\",\"extra\":\"x\",\"id\":\"<generated id>\"}]",
+      "field rows.cell.afterChange path=rows.0.cell value=\"c1 a+++\"",
+      "field rows.cell.afterChange path=rows.1.cell value=\"c1 b+++\"",
+      "field rows.cell.afterRead read c1  ++ path=rows.0.cell value=\"c1 a++\" previous=undefined sibling=cell,id original=c1  ++",
+      "field rows.cell.afterRead read c1  ++ path=rows.1.cell value=\"c1 b++\" previous=undefined sibling=cell,extra,id original=c1  ++",
+      "field rows.cell.beforeChange create c1  + path=rows.0.cell value=\"c1 a+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange create c1  + path=rows.1.cell value=\"c1 b+\" previous=undefined sibling=cell,extra,id original=-",
+      "field rows.cell.beforeChange resumed path=rows.0.cell",
+      "field rows.cell.beforeChange resumed path=rows.1.cell",
+      "field rows.cell.beforeValidate create   c1   path=rows.0.cell value=\"c1 a\" previous=undefined sibling=cell original=-",
+      "field rows.cell.beforeValidate create   c1   path=rows.1.cell value=\"c1 b\" previous=undefined sibling=cell,extra original=-",
+      "field title.afterChange path=title value=\"c1  +++\"",
+      "field title.afterChange path=title value=\"c2+++\"",
+      "field title.afterRead read c1  ++ path=title value=\"c1  ++\" previous=undefined sibling=author,body,changedBy,createdAt,details,flat,hiddenNote,id,inRow,layout,meta,restricted,rows,title,updatedAt,views original=c1  ++",
+      "field title.afterRead read c2++ path=title value=\"c2++\" previous=undefined sibling=createdAt,id,title,updatedAt original=c2++",
+      "field title.beforeChange create c1  + path=title value=\"c1  +\" previous=undefined sibling=author,body,changedBy,code,createdAt,createdBy,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,throwAfterChange,title,updatedAt,updatedBy,views original=-",
+      "field title.beforeChange create c2+ path=title value=\"c2+\" previous=undefined sibling=author,changedBy,createdAt,createdBy,title,updatedAt,updatedBy original=-",
+      "field title.beforeChange resumed path=title",
+      "field title.beforeChange resumed path=title",
+      "field title.beforeValidate create   c1   path=title value=\"  c1  \" previous=undefined sibling=author,body,details,flat,hiddenNote,inRow,layout,meta,restricted,rows,title original=-",
+      "field title.beforeValidate create c2 path=title value=\"c2\" previous=undefined sibling=title original=-",
+      "field views.beforeValidate path=views value=7",
+      "probe blindNotes.afterChange#1 1",
+      "probe blindNotes.afterChange#1 2",
+      "probe blindNotes.afterChange#1 3",
+      "probe blindNotes.afterChange#1 4",
+      "probe blindNotes.afterRead#1 1",
+      "probe blindNotes.afterRead#1 2",
+      "probe blindNotes.afterRead#1 3",
+      "probe blindNotes.afterRead#1 4",
+      "probe blindNotes.beforeChange 1",
+      "probe blindNotes.beforeChange 2",
+      "probe blindNotes.beforeChange 3",
+      "probe blindNotes.beforeChange 4",
+      "probe blindNotes.beforeValidate#1 1",
+      "probe blindNotes.beforeValidate#1 2",
+      "probe blindNotes.beforeValidate#1 3",
+      "probe blindNotes.beforeValidate#1 4",
+      "probe unversioned.afterChange#1 1",
+      "probe unversioned.afterChange#1 2",
+      "probe unversioned.afterChange#1 3",
+      "probe unversioned.afterChange#1 4",
+      "probe unversioned.afterRead#1 1",
+      "probe unversioned.afterRead#1 2",
+      "probe unversioned.afterRead#1 3",
+      "probe unversioned.afterRead#1 4",
+      "probe unversioned.beforeChange 1",
+      "probe unversioned.beforeChange 2",
+      "probe unversioned.beforeChange 3",
+      "probe unversioned.beforeChange 4",
+      "probe unversioned.beforeValidate#1 1",
+      "probe unversioned.beforeValidate#1 2",
+      "probe unversioned.beforeValidate#1 3",
+      "probe unversioned.beforeValidate#1 4",
+      "unversioned.afterChange#1 create doc=c2+++ keys=afterReadMark,createdAt,id,title,updatedAt data=author,changedBy,createdAt,createdBy,title,updatedAt,updatedBy previous=-",
+      "unversioned.afterChange#2 end c2+++",
+      "unversioned.afterChange#2 start c2+++ mark=unversioned:c2+++",
+      "unversioned.afterOperation create doc=c2+++ mark=unversioned:c2+++",
+      "unversioned.afterRead#1 c2+++ override=true keys=createdAt,id,title,updatedAt",
+      "unversioned.beforeChange create data=author,createdAt,createdBy,title,updatedAt,updatedBy title=c2+ original=-",
+      "unversioned.beforeOperation create",
+      "unversioned.beforeValidate#1 end",
+      "unversioned.beforeValidate#1 start create data=author,createdAt,createdBy,title,updatedAt,updatedBy original=- seen=1",
+      "unversioned.beforeValidate#2 title=c2+"
+    ],
+    "result": [
+      {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "title": "c1  +++",
+        "body": "c1 body++",
+        "views": 7,
+        "restricted": "c1 restricted",
+        "author": {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "name": "ada+",
+          "id": "<author:ada>"
+        },
+        "meta": {
+          "summary": "c1 summary+++",
+          "score": 1
+        },
+        "rows": [
+          {
+            "cell": "c1 a+++",
+            "id": "<generated id>"
+          },
+          {
+            "cell": "c1 b+++",
+            "extra": "x",
+            "id": "<generated id>"
+          }
+        ],
+        "layout": [
+          {
+            "blockType": "quote",
+            "text": "c1 quote+++",
+            "id": "<generated id>"
+          }
+        ],
+        "details": {
+          "note": "c1 note+++"
+        },
+        "flat": "c1 flat+++",
+        "inRow": "c1 row+++",
+        "changedBy": "beforeChange",
+        "id": "<generated id>",
+        "afterReadMark": "blindNotes:c1  +++",
+        "afterChangeMark": "blindNotes:c1  +++"
+      },
+      {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "title": "c2+++",
+        "id": "<generated id>",
+        "afterReadMark": "unversioned:c2+++",
+        "afterChangeMark": "unversioned:c2+++"
+      }
+    ]
+  },
+  {
+    "name": "stored",
+    "log": [],
+    "result": {
+      "notes": {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "second  +++++",
+            "body": "second body++++",
+            "views": 7,
+            "hiddenNote": "hidden",
+            "restricted": "second restricted",
+            "author": "<author:grace>",
+            "meta": {
+              "summary": "new summary++",
+              "score": 1
+            },
+            "rows": [
+              {
+                "cell": "only++",
+                "id": "<generated id>"
+              }
+            ],
+            "layout": [
+              {
+                "blockType": "quote",
+                "text": "second quote+++++",
+                "id": "<generated id>"
+              }
+            ],
+            "details": {
+              "note": "second note+++++"
+            },
+            "flat": "second flat+++++",
+            "inRow": "second row+++++",
+            "changedBy": "beforeChange",
+            "id": "<note:second>"
+          }
+        ],
+        "versions": [
+          {
+            "parent": "<note:second>",
+            "version": {
+              "title": "second  ++",
+              "body": "second body++",
+              "views": 7,
+              "hiddenNote": "hidden",
+              "restricted": "second restricted",
+              "author": "<author:grace>",
+              "meta": {
+                "summary": "second summary++",
+                "score": 1
+              },
+              "rows": [
+                {
+                  "cell": "second a++",
+                  "id": "<generated id>"
+                },
+                {
+                  "cell": "second b++",
+                  "extra": "x",
+                  "id": "<generated id>"
+                }
+              ],
+              "layout": [
+                {
+                  "blockType": "quote",
+                  "text": "second quote++",
+                  "id": "<generated id>"
+                }
+              ],
+              "details": {
+                "note": "second note++"
+              },
+              "flat": "second flat++",
+              "inRow": "second row++",
+              "changedBy": "beforeChange",
+              "updatedAt": "<updatedAt>",
+              "createdAt": "<createdAt>"
+            }
+          },
+          {
+            "parent": "<note:second>",
+            "version": {
+              "title": "second  +++++",
+              "body": "second body++++",
+              "views": 7,
+              "hiddenNote": "hidden",
+              "restricted": "second restricted",
+              "author": "<author:grace>",
+              "meta": {
+                "summary": "new summary++",
+                "score": 1
+              },
+              "rows": [
+                {
+                  "cell": "only++",
+                  "id": "<generated id>"
+                }
+              ],
+              "layout": [
+                {
+                  "blockType": "quote",
+                  "text": "second quote+++++",
+                  "id": "<generated id>"
+                }
+              ],
+              "details": {
+                "note": "second note+++++"
+              },
+              "flat": "second flat+++++",
+              "inRow": "second row+++++",
+              "changedBy": "beforeChange",
+              "updatedAt": "<updatedAt>",
+              "createdAt": "<createdAt>"
+            }
+          }
+        ]
+      },
+      "blindNotes": {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "c1  ++",
+            "body": "c1 body++",
+            "views": 7,
+            "hiddenNote": "hidden",
+            "restricted": "c1 restricted",
+            "author": "<author:ada>",
+            "meta": {
+              "summary": "c1 summary++",
+              "score": 1
+            },
+            "rows": [
+              {
+                "cell": "c1 a++",
+                "id": "<generated id>"
+              },
+              {
+                "cell": "c1 b++",
+                "extra": "x",
+                "id": "<generated id>"
+              }
+            ],
+            "layout": [
+              {
+                "blockType": "quote",
+                "text": "c1 quote++",
+                "id": "<generated id>"
+              }
+            ],
+            "details": {
+              "note": "c1 note++"
+            },
+            "flat": "c1 flat++",
+            "inRow": "c1 row++",
+            "changedBy": "beforeChange",
+            "id": "<generated id>"
+          }
+        ],
+        "versions": [
+          {
+            "parent": "<generated id>",
+            "version": {
+              "title": "c1  ++",
+              "body": "c1 body++",
+              "views": 7,
+              "hiddenNote": "hidden",
+              "restricted": "c1 restricted",
+              "author": "<author:ada>",
+              "meta": {
+                "summary": "c1 summary++",
+                "score": 1
+              },
+              "rows": [
+                {
+                  "cell": "c1 a++",
+                  "id": "<generated id>"
+                },
+                {
+                  "cell": "c1 b++",
+                  "extra": "x",
+                  "id": "<generated id>"
+                }
+              ],
+              "layout": [
+                {
+                  "blockType": "quote",
+                  "text": "c1 quote++",
+                  "id": "<generated id>"
+                }
+              ],
+              "details": {
+                "note": "c1 note++"
+              },
+              "flat": "c1 flat++",
+              "inRow": "c1 row++",
+              "changedBy": "beforeChange",
+              "updatedAt": "<updatedAt>",
+              "createdAt": "<createdAt>"
+            }
+          }
+        ]
+      },
+      "unversioned": {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "c2++",
+            "id": "<generated id>"
+          }
+        ],
+        "versions": []
+      },
+      "reqNotes": {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "r++",
+            "id": "<generated id>"
+          }
+        ],
+        "versions": [
+          {
+            "parent": "<generated id>",
+            "version": {
+              "title": "r++",
+              "updatedAt": "<updatedAt>",
+              "createdAt": "<createdAt>"
+            }
+          }
+        ]
+      },
+      "sharing": {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "s++",
+            "id": "<generated id>"
+          }
+        ],
+        "versions": [
+          {
+            "parent": "<generated id>",
+            "version": {
+              "title": "s++",
+              "updatedAt": "<updatedAt>",
+              "createdAt": "<createdAt>"
+            }
+          }
+        ]
+      },
+      "argsChanging": {
+        "docs": [
+          {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "a++",
+            "id": "<generated id>"
+          }
+        ],
+        "versions": [
+          {
+            "parent": "<generated id>",
+            "version": {
+              "title": "a++",
+              "updatedAt": "<updatedAt>",
+              "createdAt": "<createdAt>"
+            }
+          }
+        ]
+      }
+    }
+  }
+]
