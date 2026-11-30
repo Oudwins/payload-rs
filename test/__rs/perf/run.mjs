@@ -129,7 +129,10 @@ for (const category of options.categories) {
  * one command per statement, `PAYLOAD_RS_FUSE_WRITES_MERGE=off`), `rs-busy-poll-off` (no busy
  * polling while engine calls are pending, `PAYLOAD_RS_BUSY_POLL_US=0`, src/busyPoll.ts),
  * `rs-globals-off` (globals on the exact lane, `PAYLOAD_RS_FUSE_GLOBALS=off`), `rs-hooked-off` (no
- * hooked read lane, `PAYLOAD_RS_FUSE_HOOKED=off`, src/fuse/hooked.ts), `rs-auth-off` (refresh and
+ * hooked read lane, `PAYLOAD_RS_FUSE_HOOKED=off`, src/fuse/hooked.ts), `rs-hooked-writes-off` /
+ * `rs-hooked-writes-upstream` (no hooked write lane, `PAYLOAD_RS_FUSE_HOOKED_WRITES=off`, or the
+ * lane with upstream's database steps in its Rust-owned transaction,
+ * `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream`, src/fuse-write/hooked.ts), `rs-auth-off` (refresh and
  * logout on the exact lane, `PAYLOAD_RS_FUSE_AUTH=off`), `rs-duplicate-off` (duplicates on the
  * exact lane, `PAYLOAD_RS_FUSE_DUPLICATE=off`), `rs-uploads-off` (upload finds, population,
  * creates and deletes on the exact lane, `PAYLOAD_RS_FUSE_UPLOADS=off`), `rs-overlap-read-off` /
@@ -157,6 +160,8 @@ const engineVariants = {
   'rs-wpaq-off': { PAYLOAD_MONGO_DRIVER_WRITES: 'off', PAYLOAD_RS_FN_DUE_FLAGS: 'off' },
   'rs-globals-off': { PAYLOAD_RS_FUSE_GLOBALS: 'off' },
   'rs-hooked-off': { PAYLOAD_RS_FUSE_HOOKED: 'off' },
+  'rs-hooked-writes-off': { PAYLOAD_RS_FUSE_HOOKED_WRITES: 'off' },
+  'rs-hooked-writes-upstream': { PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP: 'upstream' },
   'rs-auth-off': { PAYLOAD_RS_FUSE_AUTH: 'off' },
   'rs-duplicate-off': { PAYLOAD_RS_FUSE_DUPLICATE: 'off' },
   'rs-uploads-off': { PAYLOAD_RS_FUSE_UPLOADS: 'off' },
