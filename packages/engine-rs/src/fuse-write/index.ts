@@ -1700,7 +1700,7 @@ const fusedByID = async (
 type FusedByIDOutcome = Awaited<ReturnType<typeof fusedByID>>
 
 const runByID = async (
-  checked: { isUploadDelete?: boolean } & Checked,
+  checked: Pick<CheckedByID, 'isUploadDelete' | 'password'> & Checked,
   name: 'restoreVersion' | ByIDName,
   args: Any,
   exact: Exact,
@@ -1760,7 +1760,7 @@ const runByID = async (
 }
 
 const shadowByID = async (
-  checked: { isUploadDelete?: boolean } & Checked,
+  checked: Pick<CheckedByID, 'isUploadDelete' | 'password'> & Checked,
   name: 'restoreVersion' | ByIDName,
   args: Any,
   exact: Exact,
