@@ -748,6 +748,30 @@ const local = [
   },
   {
     category: 'auth',
+    name: 'create user',
+    setup: (ctx) => ({
+      name: 'Perf',
+      email: `perf-user-${ctx.nextIndex()}@payloadcms.com`,
+      password: 'perf-password',
+    }),
+    run: (ctx, data) => ctx.payload.create({ collection: 'users', data, overrideAccess: true }),
+    teardown: (ctx, _state, result) =>
+      ctx.payload.delete({ collection: 'users', id: result.id, overrideAccess: true }),
+  },
+  {
+    category: 'auth',
+    name: 'update user (name)',
+    setup: (_ctx, iteration) => iteration,
+    run: (ctx, iteration) =>
+      ctx.payload.update({
+        collection: 'users',
+        data: { name: `Perf ${iteration}` },
+        id: ctx.userID(),
+        overrideAccess: true,
+      }),
+  },
+  {
+    category: 'auth',
     name: 'unlock',
     run: (ctx) =>
       ctx.payload.unlock({
@@ -1013,6 +1037,13 @@ const rest = [
   },
   {
     category: 'auth',
+    name: 'PATCH /users/:id (name)',
+    setup: (_ctx, iteration) => iteration,
+    run: (ctx, iteration) =>
+      ctx.rest('PATCH', ['users', String(ctx.userID())], { body: { name: `Perf ${iteration}` } }),
+  },
+  {
+    category: 'auth',
     name: 'POST /users/logout',
     run: (ctx) => ctx.rest('POST', ['users', 'logout']),
     // logging out ends the session the other scenarios send
@@ -1127,6 +1158,16 @@ const graphql = [
     category: 'globals',
     name: 'query Setting',
     run: (ctx) => ctx.graphql(`{ Setting { siteName postsPerPage } }`),
+  },
+  {
+    category: 'auth',
+    name: 'mutation updateUser (name)',
+    setup: (_ctx, iteration) => iteration,
+    run: (ctx, iteration) =>
+      ctx.graphql(
+        `mutation ($id: ${ctx.idType}!, $name: String) { updateUser(id: $id, data: { name: $name }) { id name } }`,
+        { id: ctx.userID(), name: `Perf ${iteration}` },
+      ),
   },
   {
     category: 'auth',

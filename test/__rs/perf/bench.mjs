@@ -335,6 +335,8 @@ async function seed() {
     textFile,
     /** Fresh document indexes: per scenario from its own base, so ts and rs create equal data. */
     nextIndex: () => counter.base + counter.next++,
+    /** The id of the logged-in perf user (the auth scenarios' updates). */
+    userID: () => user.id,
     /** A new session for the REST / GraphQL scenarios (after one that ended the sessions). */
     relogin: async () => {
       ;({ token, user } = await payload.login({ collection: 'users', data: credentials }))

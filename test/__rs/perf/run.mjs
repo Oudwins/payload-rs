@@ -133,7 +133,9 @@ for (const category of options.categories) {
  * `rs-hooked-writes-upstream` (no hooked write lane, `PAYLOAD_RS_FUSE_HOOKED_WRITES=off`, or the
  * lane with upstream's database steps in its Rust-owned transaction,
  * `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream`, src/fuse-write/hooked.ts), `rs-auth-off` (refresh and
- * logout on the exact lane, `PAYLOAD_RS_FUSE_AUTH=off`), `rs-duplicate-off` (duplicates on the
+ * logout on the exact lane, `PAYLOAD_RS_FUSE_AUTH=off`), `rs-auth-collections-off` (auth
+ * collections' creates and updates on the exact lane, `PAYLOAD_RS_FUSE_AUTH_COLLECTIONS=off`),
+ * `rs-duplicate-off` (duplicates on the
  * exact lane, `PAYLOAD_RS_FUSE_DUPLICATE=off`), `rs-uploads-off` (upload finds, population,
  * creates and deletes on the exact lane, `PAYLOAD_RS_FUSE_UPLOADS=off`), `rs-overlap-read-off` /
  * `rs-versions-index-off` / `rs-levers-off` (owner decisions D11 / D12 / both turned off:
@@ -163,6 +165,7 @@ const engineVariants = {
   'rs-hooked-writes-off': { PAYLOAD_RS_FUSE_HOOKED_WRITES: 'off' },
   'rs-hooked-writes-upstream': { PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP: 'upstream' },
   'rs-auth-off': { PAYLOAD_RS_FUSE_AUTH: 'off' },
+  'rs-auth-collections-off': { PAYLOAD_RS_FUSE_AUTH_COLLECTIONS: 'off' },
   'rs-duplicate-off': { PAYLOAD_RS_FUSE_DUPLICATE: 'off' },
   'rs-uploads-off': { PAYLOAD_RS_FUSE_UPLOADS: 'off' },
   'rs-overlap-read-off': { PAYLOAD_RS_FUSE_WRITES_OVERLAP_READ: 'off' },
