@@ -897,7 +897,7 @@ pub(crate) fn version_writes(database: &Option<String>, collection: &str, versio
 
 /// `enforceMaxVersions`' `find` (`skip: max, limit: 1`) in the transaction: the oldest version to
 /// keep, if any (`None` without `max_find`: `max` is 0).
-async fn max_versions_find(
+pub(crate) async fn max_versions_find(
   client: u32,
   txn: u32,
   database: Option<&str>,

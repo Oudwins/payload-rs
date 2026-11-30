@@ -546,6 +546,37 @@ fn version_statements_with(run: &Run<'_>, heap: &mut Heap, result: Ref, draft: b
   Ok(VersionWrite { doc, flip_filter, flip_update })
 }
 
+/// The hooked write lane's create (packages/engine-rs/src/fuse-write/hooked.ts, the operation's
+/// traversals and hooks ran in JS): db-mongodb `create` and saveVersion's `createVersion` of
+/// `data`, beforeChange's result (`dataWithLocales`).
+pub fn prepare_create_statements(plan: &WritePlan, data: &JsVal, ctx: &mut WriteCtx<'_>) -> Result<Prepared, Bail> {
+  let run = new_run(plan, ctx, Operation::Create, None, false)?;
+  let data = import_obj(&run, data, "data")?;
+  let write = create_statements(&run, data)?;
+  Ok(Prepared { caller_data: None, validated_data: None, context_writes: Vec::new(), outcome: Ok(write) })
+}
+
+/// The hooked write lane's update (utilities/update.ts `writeDocument`, its traversals and hooks
+/// ran in JS): db-mongodb `updateOne`'s `$set` of `data`, `dataToUpdate` (beforeChange's result
+/// with `updatedAt`).
+pub fn prepare_update_set(plan: &WritePlan, data: &JsVal, ctx: &mut WriteCtx<'_>) -> Result<Document, Bail> {
+  let run = new_run(plan, ctx, Operation::Update, None, false)?;
+  let data = import_obj(&run, data, "data")?;
+  let mut heap = run.heap.borrow_mut();
+  transform_write(plan, &mut heap, &plan.fields, data, &mut || run.now())?;
+  cast_set_update(&heap, &plan.schema, &V::Ref(data))
+}
+
+/// The hooked write lane's update: saveVersion's version of `stored_after`, the document
+/// `findAndModify` returned (db-mongodb `updateOne`'s result, read-transformed, is saveVersion's
+/// `docWithLocales`).
+pub fn prepare_update_version(plan: &WritePlan, stored_after: &Document, ctx: &mut WriteCtx<'_>) -> Result<VersionWrite, Bail> {
+  let run = new_run(plan, ctx, Operation::Update, None, false)?;
+  let mut heap = run.heap.borrow_mut();
+  let stored = read_document(plan, &mut heap, stored_after)?;
+  version_statements(&run, &mut heap, stored)
+}
+
 /// `payload.update({ id })` / `updateByID` (collections/operations/updateByID.ts,
 /// utilities/update.ts) of an eligible collection, after the lock check, on the stored document.
 pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &UpdateInput, ctx: &mut WriteCtx<'_>) -> Result<Prepared, Bail> {

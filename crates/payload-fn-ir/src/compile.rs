@@ -271,6 +271,31 @@ pub fn analyze(source: &str) -> R<Analysis> {
   })
 }
 
+/// A function's parameters, without looking at its body (see [`parameters`]).
+#[derive(Clone, Debug, Default)]
+pub struct Parameters {
+  /// Declared parameters (a rest parameter not counted).
+  pub params: usize,
+  pub has_rest: bool,
+  /// Per parameter, the top-level keys of its object pattern when it is one without a rest
+  /// element or computed keys (`None`: the function may read any of the argument).
+  pub arg_keys: Vec<Option<Vec<String>>>,
+}
+
+/// The parameters of the function `source` (the hooked write lane's check that a user function
+/// cannot reach `req`, packages/engine-rs/src/fuse-write/hookedPlan.ts): any body is accepted, the
+/// caller checks what it needs of it.
+pub fn parameters(source: &str) -> R<Parameters> {
+  with_function(source, |func| {
+    let params = func.params();
+    Ok(Parameters {
+      params: params.items.len(),
+      has_rest: params.rest.is_some(),
+      arg_keys: params.items.iter().map(|p| top_level_keys(&p.pattern)).collect(),
+    })
+  })
+}
+
 /// Compiles `source` with the resolutions of its free identifiers.
 pub fn compile(source: &str, resolutions: &HashMap<String, Resolution>) -> R<FnDef> {
   with_function(source, |func| {

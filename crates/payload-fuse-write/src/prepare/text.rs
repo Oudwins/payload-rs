@@ -25,12 +25,12 @@ use payload_engine::js::{JsVal, decode_value_bson, encode_value_text};
 use payload_mongo_driver::mongodb::bson::Document;
 
 use super::before_duplicate::{DuplicateCtx, duplicate_source};
-use super::ops::{DuplicatedFrom, prepare_create_from};
+use super::ops::{DuplicatedFrom, prepare_create_from, prepare_create_statements, prepare_update_set, prepare_update_version};
 use super::plan::decode;
 use super::plan::WritePlan;
 use super::{
-  Bail, Entropy, IdUse, Prepared, RecordedEntropy, RestoreInput, UpdateInput, WriteCtx, prepare_create, prepare_global_update, prepare_restore,
-  prepare_update,
+  Bail, Entropy, IdUse, Prepared, RecordedEntropy, RestoreInput, UpdateInput, VersionWrite, WriteCtx, prepare_create, prepare_global_update,
+  prepare_restore, prepare_update,
 };
 
 fn hex(doc: &Document) -> Result<String, Bail> {
@@ -219,10 +219,40 @@ pub fn prepare_restore_request(plan: &WritePlan, request_json: &str, input: &Res
 pub fn prepare_create_request(plan: &WritePlan, request_json: &str) -> Result<DriverPrepared, Bail> {
   let mut request = parse(request_json)?;
   let data = request.data.clone();
-  let prepared = prepare_create(plan, &data, &mut request.ctx())?;
+  // `st`: the hooked write lane's statements of beforeChange's result (crates/payload-fuse-write
+  // `hooked`)
+  let prepared = if request.json.get("st").and_then(Json::as_bool) == Some(true) {
+    prepare_create_statements(plan, &data, &mut request.ctx())?
+  } else {
+    prepare_create(plan, &data, &mut request.ctx())?
+  };
   let left = request.left();
   let context_writes = format!("[{}]", context_writes_text(&prepared).join(","));
   Ok(DriverPrepared { prepared, left, context_writes })
+}
+
+/// The hooked write lane's update (crates/payload-fuse-write `hooked`) with the request
+/// `request_json` (`data`: `dataToUpdate`): the `$set` of `updateOne`, which takes no reading.
+pub fn prepare_update_set_request(plan: &WritePlan, request_json: &str) -> Result<Document, Bail> {
+  let mut request = parse(request_json)?;
+  let readings = request.left();
+  let data = request.data.clone();
+  let update = prepare_update_set(plan, &data, &mut request.ctx())?;
+  if request.left() != readings {
+    return Err(Bail::new("readings:set"));
+  }
+  Ok(update)
+}
+
+/// The hooked write lane's update: saveVersion's version of the updated document `stored_after`,
+/// with the request's readings (saveVersion's `now`, the version's id), all of them used.
+pub fn prepare_update_version_request(plan: &WritePlan, request_json: &str, stored_after: &Document) -> Result<VersionWrite, Bail> {
+  let mut request = parse(request_json)?;
+  let version = prepare_update_version(plan, stored_after, &mut request.ctx())?;
+  if request.left() != (0, 0) {
+    return Err(Bail::new("readings-left"));
+  }
+  Ok(version)
 }
 
 /// getDuplicateDocumentData's step after the read: the source document `source` (after the read

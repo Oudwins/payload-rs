@@ -67,6 +67,7 @@ import {
 } from '../mongo-driver/lane.js'
 import { verifyMode } from '../mongo-driver/verify.js'
 import { isTracing } from '../shadow-mongo/trace.js'
+import { hookedTarget } from './hookedMongo.js'
 import { registerFusedWriteTarget } from './targets.js'
 import { storedFilesRequest } from './upload.js'
 import { buildWritePlan, type WritePlanResult } from './writePlan.js'
@@ -223,6 +224,13 @@ export const registerFusedMongoWriteTarget = ({
       contextWrites: (text) =>
         JSON.parse(text).map(([key, value]: Any) => [key, decodeTree(value)]),
       endTransaction: (txn, shouldCommit) => lane.binding.txnEnd(txn, shouldCommit),
+      hooked: hookedTarget(lane, {
+        byIDTemplate,
+        documentState,
+        encodeTree,
+        entity,
+        writePlanID,
+      }),
       objectIdClass: lane.mongoose.Types.ObjectId,
       prepareByID: (name, args, unserved, accessWhere) =>
         prepareByID(lane, name, args, unserved, accessWhere),

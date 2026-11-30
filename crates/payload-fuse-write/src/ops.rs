@@ -100,11 +100,11 @@ fn bailed(text: String) -> CreateOutcome {
   CreateOutcome { outcome: Outcome { text, state: None, context: None, committed: None }, caller_data: None }
 }
 
-type Lookups = Option<(Result<UniqueTemplates, String>, Vec<(String, String, Bson)>)>;
+pub(crate) type Lookups = Option<(Result<UniqueTemplates, String>, Vec<(String, String, Bson)>)>;
 
 /// The prepare of a create the driver runs: its statements, unique lookups, context writes and
 /// caller data, or the bail text (`!prepare:...`, as the JS side's prepare reported them).
-fn prepared_create(
+pub(crate) fn prepared_create(
   prepare: CreatePrepare,
   database: Option<&str>,
   read: Option<&ResultRead>,

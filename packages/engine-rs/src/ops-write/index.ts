@@ -23,6 +23,7 @@ import { afterRead as tsAfterRead } from '../../../payload/src/fields/hooks/afte
 import { beforeChange as tsBeforeChange } from '../../../payload/src/fields/hooks/beforeChange/index.js'
 import { beforeValidate as tsBeforeValidate } from '../../../payload/src/fields/hooks/beforeValidate/index.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
+import { hookedWrite } from '../fuse-write/hooked.js'
 import { fuseWrite, fuseWriteBytes } from '../fuse-write/index.js'
 import { getCoreOps } from '../ops/index.js'
 import { getCoreHooksAfter } from '../runtime/afterChange/binding.js'
@@ -37,16 +38,20 @@ type Any = any
 export type CoreOpsWriteBinding = {
   /** Host-helper contract version (crates/payload-core-ops-write/src/binding.rs `API_VERSION`). */
   apiVersion?: number
-  create: (args: unknown) => Promise<unknown>
+  /**
+   * `afterBeforeOperation` (create, updateByID, deleteByID): `args` are what the `beforeOperation`
+   * hooks returned (the hooked write lane ran them); the operation continues after them.
+   */
+  create: (args: unknown, afterBeforeOperation?: boolean) => Promise<unknown>
   delete: (args: unknown) => Promise<unknown>
-  deleteByID: (args: unknown) => Promise<unknown>
+  deleteByID: (args: unknown, afterBeforeOperation?: boolean) => Promise<unknown>
   duplicate: (args: unknown) => Promise<unknown>
   init: (host: Record<string, unknown>) => void
   restoreVersion: (args: unknown) => Promise<unknown>
   /** Number of operations the crate has served in this process. */
   stats: () => number
   update: (args: unknown) => Promise<unknown>
-  updateByID: (args: unknown) => Promise<unknown>
+  updateByID: (args: unknown, afterBeforeOperation?: boolean) => Promise<unknown>
   updateDocument: (args: unknown) => Promise<unknown>
   validate: (args: unknown) => Promise<unknown>
 }
@@ -54,7 +59,7 @@ export type CoreOpsWriteBinding = {
 let binding: CoreOpsWriteBinding | undefined
 
 /** The binding contract this host implements (crates/payload-core-ops-write/src/binding.rs). */
-const CORE_OPS_WRITE_API_VERSION = 1
+const CORE_OPS_WRITE_API_VERSION = 2
 
 export const getCoreOpsWrite = (): CoreOpsWriteBinding => {
   if (binding) {
@@ -121,9 +126,32 @@ const op =
   (name: OperationName) =>
   (args: Any): Promise<Any> => {
     // the fused write lanes (src/fuse-write): `undefined` when the call runs here
-    const fused = fuseWrite(name, args, () => runExact(name, args))
-    return fused ?? runExact(name, args)
+    const fused = fuseWrite(name, args, () => runHookedOrExact(name, args))
+    return fused ?? runHookedOrExact(name, args)
   }
+
+/** The hooked write lane (src/fuse-write/hooked.ts), else the exact lane. */
+const runHookedOrExact = (name: OperationName, args: Any): Promise<Any> =>
+  (name === 'create' || name === 'updateByID' || name === 'deleteByID'
+    ? hookedWrite(name, args, (next) => continueAfterBeforeOperation(name, next))
+    : undefined) ?? runExact(name, args)
+
+/** The exact lane of `name` after the `beforeOperation` hooks the hooked lane ran. */
+const continueAfterBeforeOperation = (
+  name: 'create' | 'deleteByID' | 'updateByID',
+  args: Any,
+): Promise<Any> => {
+  try {
+    const promise = getCoreOpsWrite()[name](args, true)
+    if (statsFile) {
+      recordStats()
+    }
+    return promise
+  } catch (error) {
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    return Promise.reject(error)
+  }
+}
 
 const runExact = (name: OperationName, args: Any): Promise<Any> => {
   if (isAdapterTransactionEnabled) {
@@ -174,7 +202,7 @@ export const fusedWriteResult = ({
 }: {
   operation: 'create' | 'updateByID'
   operationArgs: Any
-}) => fuseWriteBytes(operation, operationArgs, () => runExact(operation, operationArgs))
+}) => fuseWriteBytes(operation, operationArgs, () => runHookedOrExact(operation, operationArgs))
 
 /** Operations served by the Rust crate so far in this process (0 before the first call). */
 export const getCoreOpsWriteCalls = (): number => (binding ? binding.stats() : 0)

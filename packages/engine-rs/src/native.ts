@@ -64,6 +64,7 @@ export const engineAddonExports = [
   'fnIrLaneEvaluateText',
   'fnIrLaneShouldVerify',
   'fnIrMarkUnguarded',
+  'fnIrParameters',
   'fnIrRecord',
   'fnIrReserve',
   'fnIrResultToJs',

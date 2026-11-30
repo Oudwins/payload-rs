@@ -45,12 +45,14 @@ export!(init, 1, |[host_obj]| {
   Ok(js::undefined())
 });
 
-export!(create_export, 1, |[args]| create::create(args));
+// (args, afterBeforeOperation?): `true` continues after the `beforeOperation` hooks (the hooked
+// write lane ran them, packages/engine-rs/src/fuse-write/hooked.ts)
+export!(create_export, 2, |[args, after]| create::create(args, js::truthy(after)));
 export!(update_export, 1, |[args]| update::update(args));
-export!(update_by_id_export, 1, |[args]| update_by_id::update_by_id(args));
+export!(update_by_id_export, 2, |[args, after]| update_by_id::update_by_id(args, js::truthy(after)));
 export!(update_document_export, 1, |[args]| update_document::update_document(args));
 export!(delete_export, 1, |[args]| delete::delete(args));
-export!(delete_by_id_export, 1, |[args]| delete_by_id::delete_by_id(args));
+export!(delete_by_id_export, 2, |[args, after]| delete_by_id::delete_by_id(args, js::truthy(after)));
 export!(duplicate_export, 1, |[args]| duplicate::duplicate(args));
 export!(restore_version_export, 1, |[args]| restore_version::restore_version(args));
 export!(validate_export, 1, |[args]| validate::validate(args));
@@ -61,7 +63,7 @@ export!(stats_export, 0, |[]| {
 });
 
 /// Version of the binding / host-helper contract with `packages/engine-rs/src/ops-write`.
-pub const API_VERSION: u32 = 1;
+pub const API_VERSION: u32 = 2;
 
 /// Builds the binding object.
 pub fn create() -> JsResult<Local> {

@@ -11,13 +11,13 @@ use crate::common::{
 use crate::host::{self, Cell, at, call, call_fn, call_val, get, get_val, is_nullish, val};
 
 /// `createOperation(incomingArgs)`: returns its promise.
-pub fn create(incoming_args: Local) -> JsResult<Local> {
+pub fn create(incoming_args: Local, after_before_operation: bool) -> JsResult<Local> {
   host::count_call();
   let incoming_args = val(incoming_args)?;
-  spawn(run(incoming_args))
+  spawn(run(incoming_args, after_before_operation))
 }
 
-async fn run(incoming_args: Val) -> JsResult<Val> {
+async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> {
   let mut args = incoming_args;
   // let restoreCloudHookState: (() => void) | undefined
   let restore_cloud_hook_state = Cell::new(Val::Undefined);
@@ -29,7 +29,7 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
 
   call("assertNoValidationWrite", &[get(args.get(), "req")?])?;
 
-  let outcome = match body(&mut args, &restore_cloud_hook_state, has_file_operation_scope).await {
+  let outcome = match body(&mut args, &restore_cloud_hook_state, has_file_operation_scope, after_before_operation).await {
     Ok(v) => Ok(v),
     Err(error) => catch_with_unlink(&args, has_file_operation_scope, error).await,
   };
@@ -42,7 +42,12 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
   outcome
 }
 
-async fn body(args: &mut Val, restore_cloud_hook_state: &Cell, has_file_operation_scope: bool) -> JsResult<Val> {
+async fn body(
+  args: &mut Val,
+  restore_cloud_hook_state: &Cell,
+  has_file_operation_scope: bool,
+  after_before_operation: bool,
+) -> JsResult<Val> {
   let should_commit = init_transaction_unless_disabled(args).await?;
 
   let mut external_upload_source = Val::Undefined;
@@ -57,10 +62,13 @@ async fn body(args: &mut Val, restore_cloud_hook_state: &Cell, has_file_operatio
   let initial_intent = call_val("createInitialPublicationIntent", &[args.get()])?;
   call("ensureUsernameOrEmailCreate", &[args.get()])?;
 
-  // beforeOperation - Collection
-  let collection = get_val(get(args.get(), "collection")?, "config")?;
-  let override_access_arg = get_val(args.get(), "overrideAccess")?;
-  *args = await_js(build_before_operation(args.clone(), collection, "create", override_access_arg)?).await?;
+  // beforeOperation - Collection (`after_before_operation`: the hooked write lane ran it, `args`
+  // are what its hooks returned)
+  if !after_before_operation {
+    let collection = get_val(get(args.get(), "collection")?, "config")?;
+    let override_access_arg = get_val(args.get(), "overrideAccess")?;
+    *args = await_js(build_before_operation(args.clone(), collection, "create", override_access_arg)?).await?;
+  }
 
   let d = call("createArgs", &[args.get()])?;
   let autosave = at(d, 0)?;

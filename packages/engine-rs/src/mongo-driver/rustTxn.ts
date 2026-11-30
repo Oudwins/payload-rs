@@ -50,6 +50,20 @@ export class RustSession {
     readonly txn: number,
   ) {}
 
+  async abortTransaction() {
+    if (!this.hasEnded) {
+      await this.end(false)
+    }
+  }
+
+  /**
+   * The `ClientSession` methods db-mongodb's `commitTransaction` / `rollbackTransaction` call on a
+   * `payload.db.sessions` entry (the hooked write lane, src/fuse-write/hooked.ts).
+   */
+  commitTransaction() {
+    return this.end(true)
+  }
+
   /** Commits or aborts it on the Rust client (an abort's error is ignored, like upstream's). */
   async end(shouldCommit: boolean) {
     this.hasEnded = true
@@ -58,6 +72,8 @@ export class RustSession {
       throw serverError(this.lane, JSON.parse(error))
     }
   }
+
+  endSession() {}
 
   inTransaction() {
     return !this.hasEnded
@@ -434,7 +450,7 @@ const unmappedCollectionCalls = [
 const patched = new WeakSet<object>()
 
 /** Routes calls carrying a `RustSession` (last argument's `session`) into its transaction. */
-const patchCollections = (lane: DriverLane) => {
+export const patchCollections = (lane: DriverLane) => {
   const prototype = lane.mongoose.Collection.prototype
   if (patched.has(prototype)) {
     return

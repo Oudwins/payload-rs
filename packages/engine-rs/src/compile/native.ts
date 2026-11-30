@@ -79,6 +79,13 @@ export type FnIrBinding = {
   fnIrLaneShouldVerify: (id: number) => boolean
   /** A function the compiler rejected: the Rust core calls it without the call guard. */
   fnIrMarkUnguarded: (fn: unknown) => void
+  /**
+   * A function's parameters, its body not analysed (`compile::parameters`): `argKeys` per
+   * parameter as in `Analysis`; `hasRest`: a rest parameter.
+   */
+  fnIrParameters: (
+    source: string,
+  ) => { argKeys: (null | string[])[]; hasRest: boolean; params: number } | { reject: string }
   fnIrRecord: (id: number, outcome: 0 | 1 | 2) => void
   fnIrReserve: () => number
   fnIrResultToJs: (result: CompiledResult) => unknown

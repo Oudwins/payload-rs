@@ -115,6 +115,16 @@ pub fn fn_ir_analyze(source: String) -> serde_json::Value {
   }
 }
 
+/// `fnIrParameters(source)`: `{ params, hasRest, argKeys }` of the function, its body not
+/// analysed, or `{ reject }` when the source does not parse as a function.
+#[napi]
+pub fn fn_ir_parameters(source: String) -> serde_json::Value {
+  match compile::parameters(&source) {
+    Ok(p) => serde_json::json!({ "params": p.params, "hasRest": p.has_rest, "argKeys": p.arg_keys }),
+    Err(r) => serde_json::json!({ "reject": r.0 }),
+  }
+}
+
 #[napi]
 pub fn fn_ir_reserve() -> u32 {
   registry::reserve()

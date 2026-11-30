@@ -220,6 +220,57 @@ pub fn fuse_write_mongo_find<'env>(
   Ok(promise)
 }
 
+/// `fuseWriteMongoHooked(client, txn, op)`: the database step of a hooked write
+/// (crates/payload-fuse-write `hooked`, packages/engine-rs/src/fuse-write/hooked.ts) in the
+/// Rust-owned transaction `txn`, which stays open: `op` a create request (`ops::decode`) or an
+/// `updateByID` request (`by_id::decode`), its prepare in `st` mode. Resolves with `[hex]` (the
+/// result document's BSON) or `[!reason]` (the transaction is aborted); with `state` (the
+/// shadow's reads, as for `fuseWriteMongoOp`) `[hex, stateJson]`, the transaction aborted. Never
+/// rejects.
+#[napi]
+pub fn fuse_write_mongo_hooked<'env>(
+  env: &'env Env,
+  client: u32,
+  txn: u32,
+  op: BufferSlice,
+  state: Option<BufferSlice>,
+) -> Result<Object<'env>> {
+  let op = op.to_vec();
+  let state = state.map(|state| payload_fuse_write::state::decode_state_reads(&state));
+  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  payload_mongo_driver::runtime().spawn(async move {
+    let state = match state {
+      None => None,
+      Some(Ok(state)) => Some(state),
+      Some(Err(_)) => {
+        let outcome = aborted(txn, "!shadow:state".to_string()).await;
+        deferred.resolve(Box::new(move |_| Ok(outcome)));
+        return;
+      }
+    };
+    let raw = payload_mongo_driver::mongodb::bson::RawDocument::from_bytes(&op);
+    let outcome = match raw.map(|doc| matches!(doc.get_str("op"), Ok("updateByID" | "deleteByID"))) {
+      Ok(true) => match payload_mongo_driver::mongodb::bson::RawDocument::from_bytes(&op).map_err(|e| e.to_string()).and_then(payload_fuse_write::by_id::decode) {
+        Ok(request) => payload_fuse_write::hooked::update(client, txn, request, state).await,
+        Err(reason) => aborted(txn, format!("!hooked:{reason}")).await,
+      },
+      Ok(false) => match payload_fuse_write::ops::decode(&op) {
+        Ok(request) => payload_fuse_write::hooked::create(client, txn, request, state).await,
+        Err(reason) => aborted(txn, format!("!hooked:{reason}")).await,
+      },
+      Err(_) => aborted(txn, "!hooked:args".to_string()).await,
+    };
+    deferred.resolve(Box::new(move |_| Ok(outcome)));
+  });
+  Ok(promise)
+}
+
+/// Aborts the Rust-owned transaction `txn`: `[reason]`.
+async fn aborted(txn: u32, reason: String) -> Vec<String> {
+  let _ = payload_mongo_driver::txn_end(txn, false).await;
+  vec![reason]
+}
+
 /// `fuseWriteMongoDuplicateSource(client, txn, op, plan, requestJson, reads)`: the first of a
 /// fused `duplicate`'s two calls on the Rust-owned transaction `txn` (crates/payload-fuse-write
 /// `duplicate`): the source document's read (`reads`, the fused `findByID` request of the source;
@@ -255,15 +306,16 @@ pub fn fuse_write_mongo_duplicate_source<'env>(
 }
 
 /// `fuseWriteMongoState(client, state)`: the write lane-shadow's reads (`{ d?, r: [...] }`)
-/// outside any transaction (the exact lane's side, after its commit), as canonical extended JSON
+/// outside any transaction (the exact lane's side, after its commit), or with `txn` inside that
+/// Rust-owned transaction (the hooked write lane's shadow), as canonical extended JSON
 /// (crates/payload-fuse-write `state`). Resolves with `!<reason>` on a failure.
 #[napi]
-pub fn fuse_write_mongo_state<'env>(env: &'env Env, client: u32, state: BufferSlice) -> Result<Object<'env>> {
+pub fn fuse_write_mongo_state<'env>(env: &'env Env, client: u32, state: BufferSlice, txn: Option<u32>) -> Result<Object<'env>> {
   let reads = payload_fuse_write::state::decode_state_reads(&state);
   let (deferred, promise) = env.create_deferred::<String, Resolver>()?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match reads {
-      Ok((database, reads)) => payload_fuse_write::state::read_state(client, database.as_deref(), None, &reads)
+      Ok((database, reads)) => payload_fuse_write::state::read_state(client, database.as_deref(), txn, &reads)
         .await
         .unwrap_or_else(|error| format!("!state:{error}")),
       Err(error) => format!("!state:{error}"),

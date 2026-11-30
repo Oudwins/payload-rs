@@ -126,6 +126,8 @@ type Builder = {
   isGlobal: boolean
   /** Planning the fields of array / block rows (their functions run per row). */
   isInRows: boolean
+  /** A statements plan (`isStatementsOnly`): a storage plan with the versions. */
+  isStatementsOnly: boolean
   /** A storage plan (`isStorageOnly`): no hooks, access, defaults or validators. */
   isStorageOnly: boolean
   payload: Any
@@ -153,12 +155,18 @@ const watch = (builder: Builder, object: Any, key: PropertyKey) => {
 export const buildWritePlan = ({
   collection,
   global,
+  isStatementsOnly = false,
   isStorageOnly = false,
   payload,
 }: {
   collection?: Any
   /** a global's sanitized config instead of `collection` (FUSED_WRITES.md section 14) */
   global?: Any
+  /**
+   * With `isStorageOnly`: the versions too, the statements of a write whose field traversals and
+   * hooks run in JS (the hooked write lane, hooked.ts, FUSED_WRITES.md section 16).
+   */
+  isStatementsOnly?: boolean
   /**
    * Only what db-mongodb's read and write transforms and mongoose's casting need: the plan of a
    * database-level write of a whole document (the auth session updates, FUSED_WRITES.md section
@@ -172,6 +180,7 @@ export const buildWritePlan = ({
     fieldAccess: [],
     isGlobal: Boolean(global),
     isInRows: false,
+    isStatementsOnly,
     isStorageOnly,
     payload,
     readsReq: false,
@@ -220,7 +229,7 @@ export const buildWritePlan = ({
     }
     const max = getVersionsMax(config)
     let versions: unknown = null
-    if (config.versions && !isStorageOnly) {
+    if (config.versions && (!isStorageOnly || isStatementsOnly)) {
       const VersionModel = adapter.versions?.[config.slug]
       if (!VersionModel?.schema) {
         ineligible('versionModel')
@@ -607,8 +616,13 @@ const storageFieldPlan = (
   named: boolean,
 ) => {
   if (type === 'richText') {
-    // the editor plan is a validation plan
-    return ineligible('storage:richText')
+    // the editor plan is a validation and hook plan: a statements plan (its value is only
+    // transformed and cast) has an empty one, a storage plan none
+    if (!builder.isStatementsOnly) {
+      return ineligible('storage:richText')
+    }
+    out.lx = { maps: false, nodeValidations: {}, validated: [] }
+    return out
   }
   return withSubFields(builder, field, type, out, named)
 }

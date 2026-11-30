@@ -64,6 +64,50 @@ export type RestoreRead = {
   request: string
 }
 
+/**
+ * The hooked write lane's backend part (hooked.ts): the operation's transaction is a Rust-owned
+ * one, registered as the `payload.db.sessions` entry of `req.transactionID` (Payload's own reads
+ * inside the operation run in it, its commit and rollback are upstream's), and the database step of
+ * the operation runs as one native call.
+ */
+export type HookedTarget = {
+  /**
+   * create's database step (`payload.db.create` and saveVersion) of `data` (beforeChange's
+   * result) in `req`'s transaction: `payload.db.create`'s result; `upstream` runs upstream's step
+   * when the native one does not run (the write lane-shadow runs both and returns upstream's).
+   */
+  create: (req: Any, collection: Any, data: Any, upstream: () => Promise<Any>) => Promise<Any>
+  /**
+   * deleteByID's database steps (`deleteCollectionVersions`, `payload.db.deleteOne` without a
+   * select, `deleteUserPreferences`): `deleteOne`'s result, as `create`.
+   */
+  delete: (req: Any, collection: Any, id: unknown, upstream: () => Promise<Any>) => Promise<Any>
+  /**
+   * Replaces `req`'s Rust-owned transaction, in which nothing was written, by an upstream
+   * (mongoose) one under the same id: the rest of the operation may run user code that could
+   * share it.
+   */
+  demote: (req: Any) => Promise<void>
+  /** Begins a Rust-owned transaction as `req`'s (`req.transactionID = id`). */
+  open: (req: Any, id: string) => void
+  /**
+   * Replaces upstream's mongoose transaction of `req` by a Rust-owned one under the same id, when
+   * no statement ran in it (`false`: it is left as it is).
+   */
+  swap: (req: Any) => Promise<boolean>
+  /**
+   * updateByID's database step (`payload.db.updateOne` and saveVersion) of `data`
+   * (`dataToUpdate`): saveVersion's result (without versions `updateOne`'s), as `create`.
+   */
+  update: (
+    req: Any,
+    collection: Any,
+    id: unknown,
+    data: Any,
+    upstream: () => Promise<Any>,
+  ) => Promise<Any>
+}
+
 export type FusedWriteTarget = {
   backend: 'mongodb'
   /** The caller's `data` after `beforeValidate` an `updateGlobal` result carries (`run`'s fourth text). */
@@ -79,6 +123,8 @@ export type FusedWriteTarget = {
   contextWrites: (text: string) => [string, unknown][]
   /** Commits or aborts the Rust-owned transaction `txn`: the commit's error JSON, or empty. */
   endTransaction: (txn: number, shouldCommit: boolean) => Promise<string>
+  /** The hooked write lane's transactions and statements (hooked.ts, FUSED_WRITES.md section 16). */
+  hooked: HookedTarget
   /** The bson `ObjectId` class the adapter generates ids with (shadow replay). */
   objectIdClass: unknown
   /**

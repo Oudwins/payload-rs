@@ -40,7 +40,7 @@ import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlo
 import { isTracing, traceDriverOperation, untraced } from '../shadow-mongo/trace.js'
 import { type DriverBinding } from './binding.js'
 import { buildTransformPlan } from './plan.js'
-import { isRustTransactionEnabled, RustSession } from './rustTxn.js'
+import { RustSession } from './rustTxn.js'
 import { verifyMode, verifyResult } from './verify.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- mirrors untyped upstream code */
@@ -294,7 +294,10 @@ const serializeArgs = (lane: DriverLane, args: Record<string, unknown>) =>
  */
 const isSessionIoEnabled = process.env.PAYLOAD_MONGO_DRIVER_SESSION_IO !== 'false'
 
-/** The Rust-owned transaction of `req` (rustTxn.ts, prototype), if any. */
+/**
+ * The Rust-owned transaction of `req` (rustTxn.ts: the prototype's, or the hooked write lane's), if
+ * any.
+ */
 const rustSessionOf = (lane: DriverLane, req: Any) => {
   const transactionID = req?.transactionID
   if (!transactionID || transactionID instanceof Promise) {
@@ -1802,7 +1805,8 @@ export const createLaneMethod = ({
       fallbackTo(method, 'no driver client')
       return fallback.call(this, args)
     }
-    const rustSession = isRustTransactionEnabled ? rustSessionOf(lane, args?.req) : undefined
+    // the prototype's (rustTxn.ts) and the hooked write lane's (src/fuse-write/hooked.ts)
+    const rustSession = rustSessionOf(lane, args?.req)
     if (rustSession) {
       try {
         const result = await implementation.call(lane.view, { ...lane, txn: rustSession.txn }, args)

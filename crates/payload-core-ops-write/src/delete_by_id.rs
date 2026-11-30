@@ -13,13 +13,13 @@ use crate::common::{
 use crate::host::{self, at, call, call_fn, call_val, get, get_val, val};
 
 /// `deleteByIDOperation(incomingArgs)`: returns its promise.
-pub fn delete_by_id(incoming_args: Local) -> JsResult<Local> {
+pub fn delete_by_id(incoming_args: Local, after_before_operation: bool) -> JsResult<Local> {
   host::count_call();
   let incoming_args = val(incoming_args)?;
-  spawn(run(incoming_args))
+  spawn(run(incoming_args, after_before_operation))
 }
 
-async fn run(incoming_args: Val) -> JsResult<Val> {
+async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> {
   let mut args = incoming_args;
   let has_file_operation_scope = truthy_path(get(args.get(), "collection")?, "config", "upload")?;
   let mut managed_delete_identity = Val::Undefined;
@@ -30,7 +30,7 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
 
   call("assertNoValidationWrite", &[get(args.get(), "req")?])?;
 
-  let outcome = match body(&mut args, &mut managed_delete_identity, has_file_operation_scope).await {
+  let outcome = match body(&mut args, &mut managed_delete_identity, has_file_operation_scope, after_before_operation).await {
     Ok(v) => Ok(v),
     Err(error) => catch_kill(&args, has_file_operation_scope, error).await,
   };
@@ -42,13 +42,21 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
   outcome
 }
 
-async fn body(args: &mut Val, managed_delete_identity: &mut Val, has_file_operation_scope: bool) -> JsResult<Val> {
+async fn body(
+  args: &mut Val,
+  managed_delete_identity: &mut Val,
+  has_file_operation_scope: bool,
+  after_before_operation: bool,
+) -> JsResult<Val> {
   let should_commit = init_transaction_unless_disabled(args).await?;
 
-  // beforeOperation - Collection
-  let collection = get_val(get(args.get(), "collection")?, "config")?;
-  let override_access_arg = get_val(args.get(), "overrideAccess")?;
-  *args = await_js(build_before_operation(args.clone(), collection, "delete", override_access_arg)?).await?;
+  // beforeOperation - Collection (`after_before_operation`: the hooked write lane ran it, `args`
+  // are what its hooks returned)
+  if !after_before_operation {
+    let collection = get_val(get(args.get(), "collection")?, "config")?;
+    let override_access_arg = get_val(args.get(), "overrideAccess")?;
+    *args = await_js(build_before_operation(args.clone(), collection, "delete", override_access_arg)?).await?;
+  }
 
   let d = call("deleteByIDArgs", &[args.get()])?;
   let id = at(d, 0)?;

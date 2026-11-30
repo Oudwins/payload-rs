@@ -11,6 +11,7 @@ pub mod auth;
 pub mod bulk;
 pub mod by_id;
 pub mod duplicate;
+pub mod hooked;
 pub mod ops;
 pub mod prepare;
 pub mod state;
@@ -590,7 +591,7 @@ async fn finish(
   }
 }
 
-fn inserted_document(command: &RawDocumentBuf) -> Option<RawDocumentBuf> {
+pub(crate) fn inserted_document(command: &RawDocumentBuf) -> Option<RawDocumentBuf> {
   let documents = command.get_array("documents").ok()?;
   match documents.into_iter().next()?.ok()? {
     RawBsonRef::Document(doc) => Some(doc.to_raw_document_buf()),
@@ -598,7 +599,7 @@ fn inserted_document(command: &RawDocumentBuf) -> Option<RawDocumentBuf> {
   }
 }
 
-async fn abort(txn: u32, reason: String) -> String {
+pub(crate) async fn abort(txn: u32, reason: String) -> String {
   let _ = txn_end(txn, false).await;
   reason
 }
