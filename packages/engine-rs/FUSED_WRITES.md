@@ -2326,6 +2326,83 @@ collections). Corpus group `upload update` (12: 10 equal, 2 bails by design: ref
 filenames) and the lane suite test/__rs/fuse-writes-lane/uploads (fused metadata updates leave
 the files alone; writes touching the file stay exact) at 0 differences in both modes.
 
+**Upload creates with a file and upload deletes (WP-AS, 2026-11-30).** Without
+`upload.fileOperations`:
+
+- **Creates** (`upload:create` before) run upstream's file steps in JS around a split prepare
+  (src/fuse-write/upload.ts): the file operation scope opens, a call without `overrideAccess` gets
+  `sanitizeUploadData` / `getUploadDestination` (the compiled create access sees that data), then
+  `generateFileData` runs as upstream calls it (sharp, image sizes, the safe file name; its
+  `req.file` / `req.payloadUploadSizes` changes are restored before any exact-lane rerun). WP-I's
+  prepare then runs on the JS thread (`prepareCreate` with `isSplit`:
+  `fuseWritePrepareRegistered`, the op carries the prepared documents), and only once it can no
+  longer bail are the files staged as `runFileCreationPlan` stages them (`stageLocalUploadFiles`,
+  exclusive writes, before the insert); then the statements, the result read and the commit run
+  and the scope completes. A bail after the staging removes the staged files first, a failed
+  commit removes them and throws (upstream's rollback). Errors upstream throws from these steps (a
+  missing file, a refused file type, a staging failure) are thrown after upstream's cleanup, not
+  rerun. Guarded: a temp file (`req.file` or `req.files`: `unlinkTempFiles` would remove it), a
+  client upload reference, a draft save, a remote source (an external URL without
+  `overrideAccess`, or no file but data naming one: `generateFileData` would fetch it), a
+  provider-verified original. Duplicates of upload collections stay exact (`upload:create`:
+  `generateFileData` of a duplicate copies the source's file). Collections with image sizes stay exact: their size `url` hooks
+  (`uploadVariantURLBeforeChange`, now registered) are not ported to the prepare yet.
+- **deleteByID** (`upload:delete` before) collects the stored files in Rust inside the
+  transaction (crates/payload-fuse-write `upload`): upstream's `collectStoredFiles` of the stored
+  document (with `withLegacyUploadFileData`'s legacy original) and, with versions,
+  `collectVersionFiles` of the parent's versions (one `findVersions` page, `-updatedAt` then
+  `-createdAt`; a full page bails), before `deleteCollectionVersions`; a key
+  `normalizeStorageKey` refuses, a size key with `/` and, without versions, a document whose files
+  `deleteAssociatedFiles` removes before the delete (no original, not even a legacy one) bail
+  (`upload:delete:files`). The list is the outcome's third text; after the commit JS runs
+  `scheduleUnreferencedFileCleanup` with it inside the file operation scope (whose completion runs
+  the deferred removal of the files nothing references, as upstream's commit does), with the
+  delete marked in `req.context._payloadManagedDeletedUploads` meanwhile. A request already marking
+  managed deletes stays exact. Bulk deletes of upload collections stay exact.
+
+The write lane-shadow also compares the files a fused create staged (and removed) with those the
+exact lane wrote, and the native stored files of a delete with upstream's `collectStoredFiles` /
+`collectVersionFiles` of the stored document. Corpus group `upload file create`
+(`generateFileData` output on a collection with `filesRequiredOnCreate: false`: 9, 7 equal, 2
+bails by design: refused filenames); lane suite test/__rs/fuse-writes-lane/uploads (14: files on
+disk after creates, same-name uploads, REST multipart, a missing file, deletes of current,
+shared, legacy, unversioned and versioned uploads) and test/__rs/fuse-populate/uploads (reads,
+FUSE_CONTRACT.md section 2) at 0 differences in both modes. `PAYLOAD_RS_FUSE_UPLOADS=off` (perf
+variant `rs-uploads-off`) keeps upload finds, population, creates and deletes on the exact lane.
+
+Measured (test/__rs/perf, MongoDB 8.2 rs0, 1k posts, release addon, packed install verified
+against the builds, CPUs 16-31, in a heavy-run slot, category `uploads` (Local API and REST; it
+has no GraphQL scenarios), 4 interleaved rounds of `ts`, `rs` and `rs-uploads-off` (before);
+`ts/<engine>`, geometric mean over the scenarios per round, 95% interval over the rounds; the
+machine's load average was 200-240 throughout, and one typical round had an `rs` error, a
+transaction the server aborted under that load (`update upload metadata`, a fused update), which
+widens the typical local interval):
+
+| shape   | surface | before (`rs-uploads-off`) | after (`rs`)     |
+| ------- | ------- | ------------------------- | ---------------- |
+| typical | local   | 1.47 [1.39-1.56]          | 1.05 [0.12-8.95] |
+| typical | rest    | 1.20 [1.16-1.24]          | 1.20 [1.00-1.43] |
+| complex | local   | 1.47 [1.26-1.71]          | 2.00 [1.80-2.24] |
+| complex | rest    | 1.19 [1.12-1.27]          | 1.39 [1.30-1.49] |
+| complex | all     | 1.35 [1.21-1.51]          | 1.73 [1.64-1.83] |
+| hooks   | local   | 1.58 [1.49-1.68]          | 2.07 [1.78-2.41] |
+| hooks   | rest    | 1.41 [1.26-1.58]          | 1.59 [1.34-1.88] |
+| hooks   | all     | 1.51 [1.42-1.61]          | 1.86 [1.65-2.10] |
+
+Per scenario, before → after (`ts/<engine>`; medians of the round medians in ms, ts / rs):
+
+| scenario        | typical                   | complex                   | hooks                     |
+| --------------- | ------------------------- | ------------------------- | ------------------------- |
+| create upload   | 1.01 → 1.77 (9.7 / 5.3)   | 1.12 → 1.70 (9.4 / 5.3)   | 1.09 → 1.72 (9.1 / 5.1)   |
+| find uploads    | 1.70 → 2.79 (2.7 / 0.96)  | 1.58 → 2.50 (2.1 / 0.88)  | 1.61 → 2.71 (2.0 / 0.72)  |
+| `GET /media`    | 1.59 → 1.83 (4.3 / 2.5)   | 1.57 → 1.80 (3.7 / 2.1)   | 1.72 → 2.00 (3.4 / 1.7)   |
+| `POST /media`   | 0.91 → 0.78 (13.5 / 17.3) | 0.91 → 1.08 (13.2 / 12.1) | 1.16 → 1.26 (12.5 / 12.4) |
+| update metadata | 1.87 → error in 1 round   | 1.80 → 1.89 (8.7 / 4.4)   | 2.24 → 1.91 (8.5 / 4.2)   |
+
+`POST /media` is dominated by the multipart parsing and the REST layer (both lanes about 12-17
+ms against TS's 13); its typical result is within that load's spread. `update upload metadata`
+was already fused before (WP-AP).
+
 ## 15. Session updates of refresh and logout (WP-AR, 2026-11-29)
 
 `refreshOperation` and `logoutOperation` (auth/operations/refresh.ts, logout.ts) run their

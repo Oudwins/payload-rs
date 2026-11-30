@@ -101,21 +101,31 @@ A collection is eligible for reads when:
 - collection and field read hooks (`beforeOperation`, `beforeRead`, `afterRead`,
   `afterOperation`, rich text editor hooks lexical's marker does not cover) keep a collection off
   these lanes, compiled or not; such reads take the hooked read lane (section 11).
-- **Upload collections (WP-AP).** Sanitization gives them Payload's own functions, registered in
-  `payloadOwnFunctions`: the collection `beforeRead` hook (`withLegacyCloudUploadFileData`), the
-  `url` / `original.url` `afterRead` hooks and `thumbnailURL`'s. Without `upload.fileOperations`
-  the plan is eligible with `beforeRead: true`: find / findByID and population run collection
-  `beforeRead` hooks, so they stay on the exact lane (`hooks:beforeRead`, as before), while count
-  and a write operation's result read (`isOperationResult`, no `beforeRead` upstream) are fused.
-  The field hooks are planned as `uh` / `uu` (crates/payload-fuse/src/plan.rs): the URL hooks'
-  `generateFilePathOrURL({ relative: false })` of a filename is the text the plan probes around
-  `encodeURIComponent(filename)` (the closure's config, `NEXT_BASE_PATH` /
-  `NEXT_TRAILING_SLASH` and `req.payload.config.serverURL` are watched); a truthy value that is
-  not a local path or under `serverURL` is kept, no filename gives `null`; `thumbnailURL` without
-  `adminThumbnail` is always `null` (a string or function `adminThumbnail` is ineligible). The
-  core calls the hook where upstream does (before access, defaults and sub fields) and runs the
-  assignment and the rest of the field one tick later. A hidden, localized or field-access field
-  with such a hook bails; the SQLite fast afterRead leaves such plans to the generic path.
+- **Upload collections (WP-AP, WP-AS).** Sanitization gives them Payload's own functions, registered
+  in `payloadOwnFunctions`: the collection `beforeRead` hook (`withLegacyCloudUploadFileData`), the
+  `url` / `original.url` / `variants.<size>.url` `afterRead` hooks and `thumbnailURL`'s. Without
+  `upload.fileOperations` the plan is eligible. The `beforeRead` hook is then
+  `withLegacyUploadFileData`, ported in the core (`after_read::legacy_file_data`): the find
+  operations (find / findByID, `"beforeRead": true` in the request, and population's nested finds)
+  give a stored local file without an original its `original` (`{ ...doc, original }`, after the
+  auth `collection` key, before `afterRead`), when its `filename` / `url` / `filesize` / `mimeType`
+  have the types upstream checks, the `url` is the relative URL of the filename (`lf`: the text
+  around the encoded filename, probed with `generateFilePathOrURL` and `withLegacyUploadFileData`
+  themselves; none when `disableLocalStorage` or `adapter` make the hook a no-op) and the filename
+  is a safe storage key; a write operation's result read runs no `beforeRead`. The field hooks are
+  planned as `uh` / `uk` / `uu` (crates/payload-fuse/src/plan.rs): the URL hooks'
+  `generateFilePathOrURL({ relative: false })` of the `filename` of the object at `uk` (`[]`,
+  `['original']`, `['variants', size]`) is the text the plan probes around
+  `encodeURIComponent(filename)` (the closure's config, `NEXT_BASE_PATH` / `NEXT_TRAILING_SLASH`
+  and `req.payload.config.serverURL` are watched); a truthy value that is not a local path or under
+  `serverURL` is kept, no filename gives `null`. `thumbnailURL` without `adminThumbnail` is always
+  `null`; with a string `adminThumbnail` it is the same hook of `variants[adminThumbnail]`, whose
+  `url` it passes (`uh: 'thumbnail'`); a function `adminThumbnail` is ineligible. The core calls
+  the hook where upstream does (before access, defaults and sub fields) and runs the assignment and
+  the rest of the field one tick later. A hidden, localized or field-access field with such a hook
+  bails; the SQLite fast afterRead leaves such plans, and reads running the `beforeRead` hook, to
+  the generic path. `PAYLOAD_RS_FUSE_UPLOADS=off` (measurements) keeps the find operations of such
+  collections on the exact lane, as before WP-AS.
 
 ## 3. Guards (per call)
 
