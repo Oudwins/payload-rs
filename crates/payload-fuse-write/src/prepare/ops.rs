@@ -1162,14 +1162,14 @@ fn restore_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<P
   heap.set(result, "_status", if run.saving_draft { V::str("draft") } else { status })?;
   if run.saving_draft {
     let version = version_statements_with(run, &mut heap, result, true, true)?;
-    return Ok(PreparedWrite { doc: Document::new(), stored_after: None, draft: true, version: Some(version), unique: Vec::new() });
+    return Ok(PreparedWrite { doc: Document::new(), stored_after: None, draft: true, version: Some(version), unique: Vec::new(), registered: None });
   }
   transform_write(plan, &mut heap, &plan.fields, result, &mut || run.now())?;
   let update = cast_set_update(&heap, &plan.schema, &target)?;
   let after = apply_set(stored, &update)?;
   let updated = read_document(plan, &mut heap, &after)?;
   let version = version_statements_with(run, &mut heap, updated, false, true)?;
-  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version: Some(version), unique: Vec::new() })
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version: Some(version), unique: Vec::new(), registered: None })
 }
 
 /// utilities/update.ts `writeDocument` of a draft save: no `updateOne`, saveVersion on

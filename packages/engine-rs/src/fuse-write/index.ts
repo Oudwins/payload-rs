@@ -1323,6 +1323,11 @@ const checkRestore = (args: Any) => {
     count(stats.ineligible, 'upload:restore')
     return undefined
   }
+  if (plan.auth) {
+    // auth collections are eligible for creates and updateByID only (section 16)
+    count(stats.ineligible, 'auth:restore')
+    return undefined
+  }
   const readPlan = getCollectionPlan(collection, payload)
   if (!readPlan.eligible) {
     count(stats.ineligible, `read:${readPlan.reason}`)
