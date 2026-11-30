@@ -200,7 +200,7 @@ test.suite('fuse-auth sessions', { config: './config.ts' }, () => {
     expect(hits('logout')).toBe(logoutsBefore)
   })
 
-  test('should keep refreshes with field read access exact', async ({ payload, restClient }) => {
+  test('should fuse refreshes with compiled field read access', async ({ payload, restClient }) => {
     const { token, user } = await createUser(payload, 'readers', 'reader@payloadcms.com', {
       secret: 'kept',
     })
@@ -218,9 +218,27 @@ test.suite('fuse-auth sessions', { config: './config.ts' }, () => {
     expect(body.user.secret).toBe('kept')
     expect(loggedOut.status).toBe(200)
     expect(await storedSessions(payload, 'readers', user.id)).toStrictEqual([])
-    expect(hits('refresh')).toBe(refreshesBefore)
     if (isFused()) {
+      expect(hits('refresh') - refreshesBefore).toBe(1)
       expect(hits('logout') - logoutsBefore).toBe(1)
     }
+  })
+
+  test('should keep refreshes with uncompiled field read access exact', async ({
+    payload,
+    restClient,
+  }) => {
+    const { token } = await createUser(payload, 'opted', 'opted@payloadcms.com', {
+      secret: 'kept',
+    })
+    const refreshesBefore = hits('refresh')
+
+    const refreshed = await restClient.POST('/opted/refresh-token', {
+      headers: { Authorization: `JWT ${token}` },
+    })
+    const body = await refreshed.json()
+
+    expect(body.user.secret).toBe('kept')
+    expect(hits('refresh')).toBe(refreshesBefore)
   })
 })

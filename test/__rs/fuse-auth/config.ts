@@ -11,8 +11,10 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
  * Auth collections in the fused session updates of refresh and logout (FUSED_WRITES.md section
  * 15): `users` is the perf suite's; `members` adds a group, an array, dates, a select and a
  * relationship (auth depth 0); `hooked` has an `afterRefresh` and an `afterLogout` hook
- * (ineligible: the exact lane); `readers` has a field with read access (a user function in
- * `applyUserReadAccess`: refresh stays exact, logout is fused).
+ * (ineligible: the exact lane); `readers` has a field with a compiled read access (a user
+ * function in `applyUserReadAccess`: fused since WP-AX), `opted` the same function opted out of
+ * compilation (refresh stays exact, logout is fused). The auth collections' creates and updates
+ * (FUSED_WRITES.md section 16) use `users` and `members` (account locks: `maxLoginAttempts`).
  */
 export const collections: CollectionConfig[] = [
   {
@@ -60,6 +62,22 @@ export const collections: CollectionConfig[] = [
     slug: 'readers',
     auth: true,
     fields: [{ name: 'secret', type: 'text', access: { read: ({ req }) => Boolean(req.user) } }],
+  },
+  {
+    slug: 'opted',
+    auth: true,
+    fields: [
+      {
+        name: 'secret',
+        type: 'text',
+        access: {
+          read: ({ req, skipCompilation }) => {
+            skipCompilation()
+            return Boolean(req.user)
+          },
+        },
+      },
+    ],
   },
   {
     slug: 'notes',
