@@ -128,6 +128,20 @@ pub struct WriteCtx<'a> {
   /// dispatch's `snapshotRequest(req)`, without `context`, which the operation changes): `None`
   /// when the plan's user functions do not read it (reading it then bails).
   pub req: Option<payload_fn_ir::Value>,
+  /// An auth collection's password handling (FUSED_WRITES.md section 16), taken by JS where
+  /// upstream hashes: `None` when the operation hashes nothing.
+  pub auth: Option<AuthCtx>,
+}
+
+/// `generatePasswordSaltHash`'s result for the operation's password (JS: pbkdf2), and for an
+/// update of a collection with sessions what writeDocument keeps of them.
+#[derive(Clone, Debug)]
+pub struct AuthCtx {
+  pub hash: String,
+  pub salt: String,
+  /// update with `useSessions`: `req.user._sid` when `req.user` is the updated document (its
+  /// session is kept), else `None` (all sessions are removed).
+  pub sid: Option<String>,
 }
 
 /// The input of `prepare_update` from the operation's first statement (12.4).
@@ -185,6 +199,10 @@ pub struct PreparedWrite {
   /// The all-locales publish validation's `fieldValueExists` lookups (unique fields with a value,
   /// in upstream's order): the driver runs them before any statement, a conflict bails.
   pub unique: Vec<UniqueLookup>,
+  /// An auth create with the local strategy: the email `registerLocalStrategy` looks up
+  /// (`payload.find({ where: { email: { equals } } })` in the transaction); a registered one is
+  /// upstream's `ValidationError` (the driver bails).
+  pub registered: Option<String>,
 }
 
 #[derive(Debug)]

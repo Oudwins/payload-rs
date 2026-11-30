@@ -117,6 +117,8 @@ pub enum OwnHook {
   /// An upload collection's `url` / `original.url` hook (`generateFilePathOrURL`, relative;
   /// `original`: the `original` group's, which reads `original.filename`).
   UploadUrlBeforeChange { original: bool },
+  /// An auth collection's `email` hook: `if (value) return value.toLowerCase().trim()`.
+  AuthEmailBeforeChange,
 }
 
 impl OwnHook {
@@ -127,6 +129,7 @@ impl OwnHook {
       "slugBeforeChange:custom" => OwnHook::SlugBeforeChange { custom: true },
       "uploadURLBeforeChange" => OwnHook::UploadUrlBeforeChange { original: false },
       "uploadURLBeforeChange:original" => OwnHook::UploadUrlBeforeChange { original: true },
+      "authEmailBeforeChange" => OwnHook::AuthEmailBeforeChange,
       "authorshipBeforeValidate:createdBy" => OwnHook::AuthorshipBeforeValidate(Authorship::CreatedBy),
       "authorshipBeforeValidate:updatedBy" => OwnHook::AuthorshipBeforeValidate(Authorship::UpdatedBy),
       "authorshipBeforeChange:createdBy" => OwnHook::AuthorshipBeforeChange(Authorship::CreatedBy),
@@ -149,6 +152,9 @@ pub enum DefaultValue {
   Static(JsVal),
   /// The registry's `rowIdDefaultValue`: `new ObjectId().toHexString()`.
   RowId,
+  /// Payload's own function default the prepare does not evaluate (the auth `sessions` rows'
+  /// `createdAt`, `new Date()`): reaching it bails.
+  Unported,
 }
 
 #[derive(Clone, Debug)]
@@ -456,6 +462,18 @@ pub struct WritePlan {
   pub unique_indexes: bool,
   /// An upload collection's URL hooks (`OwnHook::UploadUrlBeforeChange`).
   pub upload_url: Option<UploadUrl>,
+  /// An auth collection (FUSED_WRITES.md section 16).
+  pub auth: Option<AuthPlan>,
+}
+
+/// What an auth collection's create / updateByID adds (`auth` of the plan JSON).
+#[derive(Clone, Copy, Debug)]
+pub struct AuthPlan {
+  /// The local strategy (`!disableLocalStrategy`): a create is `registerLocalStrategy` (the
+  /// registered-email lookup, the password hash), an update with a password hashes it.
+  pub local: bool,
+  /// `auth.useSessions`: a password update keeps only the current session.
+  pub sessions: bool,
 }
 
 /// What the upload URL hooks need (writePlan.ts `probeUploadURL`): the relative URL around the
@@ -564,6 +582,13 @@ pub fn decode(text: &str) -> Result<WritePlan, String> {
     timestamps: flag("timestamps"),
     unique_indexes: flag("uniqueIndexes"),
     upload_url: decode_upload_url(json.get("uploadURL"))?,
+    auth: match json.get("auth") {
+      None | Some(Json::Null) => None,
+      Some(a) => {
+        let flag = |key: &str| a.get(key).and_then(Json::as_bool).ok_or_else(|| bad("auth"));
+        Some(AuthPlan { local: flag("local")?, sessions: flag("sessions")? })
+      }
+    },
     validate_collections: JsVal::obj(collections),
     validate_config: JsVal::obj(config),
     versions,
@@ -571,7 +596,9 @@ pub fn decode(text: &str) -> Result<WritePlan, String> {
 }
 
 /// `req.payload.collections[slug]` as the validators read it: `config.auth` (`email`) and
-/// `customIDType` (`relationship`). Auth collections are not eligible, so `auth` is `false`.
+/// `customIDType` (`relationship`). `email` / `username` read only
+/// `config.auth.loginWithUsername`, which eligible auth collections do not set: `false` stands for
+/// every collection's `auth` (`false.loginWithUsername` is `undefined`).
 fn collection_entry(slug: &str, custom_id_type: Option<&str>) -> JsVal {
   let mut config = JsObj::new();
   config.insert("auth".to_string(), JsVal::Bool(false));
@@ -618,6 +645,8 @@ fn decode_field(json: &Json) -> Result<Field, String> {
   let flag = |key: &str| json.get(key).is_some_and(|v| v.as_u64() == Some(1) || v.as_bool() == Some(true));
   let default = if flag("rowId") {
     DefaultValue::RowId
+  } else if flag("dfn") {
+    DefaultValue::Unported
   } else {
     match json.get("d") {
       Some(value) => DefaultValue::Static(JsVal::from_json(value)),

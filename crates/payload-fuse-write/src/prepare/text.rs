@@ -15,7 +15,9 @@
 //! Result: `{ bail }` or `{ callerData, contextWrites: [[key, value]], invalid?: { collection,
 //! errors }, doc?, storedAfter?, draft?: true (a draft save: no `doc`), version?: { doc,
 //! flipFilter, flipUpdate }, unique?: [[path, locale, value]] (the all-locales publish
-//! validation's `fieldValueExists` lookups), clockLeft, idsLeft }` with BSON documents as hex.
+//! validation's `fieldValueExists` lookups), registered?: <email> (an auth create's
+//! `registerLocalStrategy` lookup), clockLeft, idsLeft }` with BSON documents as hex. An auth
+//! collection's request carries `auth: { hash, salt, sid? }` when the operation hashes a password.
 
 use serde_json::{Value as Json, json};
 
@@ -81,6 +83,8 @@ struct Request {
   req: Option<payload_fn_ir::Value>,
   /// A duplicate's `req.t('general:copy')` (setDefaultBeforeDuplicate's `localizedUnique`).
   copy: Option<String>,
+  /// `{ hash, salt, sid? }`: the password the operation hashes (FUSED_WRITES.md section 16).
+  auth: Option<super::AuthCtx>,
 }
 
 fn parse(request_json: &str) -> Result<Request, Bail> {
@@ -136,7 +140,14 @@ fn parse(request_json: &str) -> Result<Request, Bail> {
     Some(snapshot) => Some(super::user_fn::request_value(snapshot)?),
   };
   let copy = request.get("copy").and_then(Json::as_str).map(str::to_string);
-  Ok(Request { json: request, entropy, user, i18n, context, language, fallback_language, data, locale, override_access, field_access, draft, autosave, req, copy })
+  let auth = match request.get("auth") {
+    None | Some(Json::Null) => None,
+    Some(auth) => {
+      let text = |key: &str| auth.get(key).and_then(Json::as_str).map(str::to_string).ok_or_else(|| Bail::new("request:auth"));
+      Some(super::AuthCtx { hash: text("hash")?, salt: text("salt")?, sid: auth.get("sid").and_then(Json::as_str).map(str::to_string) })
+    }
+  };
+  Ok(Request { json: request, entropy, user, i18n, context, language, fallback_language, data, locale, override_access, field_access, draft, autosave, req, copy, auth })
 }
 
 /// The call context of `request`, its readings from `entropy` (`None`: the request's own).
@@ -157,6 +168,7 @@ fn ctx_of<'a>(request: &'a mut Request, entropy: Option<&'a mut dyn Entropy>) ->
     draft: request.draft,
     autosave: request.autosave,
     req: request.req.clone(),
+    auth: request.auth.clone(),
   }
 }
 
@@ -434,6 +446,9 @@ fn run(plan: &WritePlan, request_json: &str, stored: Option<&[u8]>) -> Result<St
     }
     Ok(write) => {
       out.insert("doc".to_string(), Json::String(hex(&write.doc)?));
+      if let Some(email) = &write.registered {
+        out.insert("registered".to_string(), Json::String(email.clone()));
+      }
       if let Some(after) = &write.stored_after {
         out.insert("storedAfter".to_string(), Json::String(hex(after)?));
       }

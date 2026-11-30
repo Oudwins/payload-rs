@@ -27,6 +27,14 @@ export type PayloadOwnFunction =
     }
   | {
       /**
+       * Auth collections' own functions (auth/baseFields): `authEmailBeforeChange` the `email`
+       * field's `beforeChange` (`value.toLowerCase().trim()` of a truthy value),
+       * `authSessionCreatedAtDefault` the `sessions` rows' `createdAt` default (`new Date()`).
+       */
+      kind: 'authEmailBeforeChange' | 'authSessionCreatedAtDefault'
+    }
+  | {
+      /**
        * The default `beforeDuplicate` of a unique field (`setDefaultBeforeDuplicate`): `unique`
        * appends ` - Copy` to a non-blank string, `localizedUnique` ` - ${req.t('general:copy')}`,
        * `undefined` (unique email, number, point, relationship, select, upload) returns `undefined`.

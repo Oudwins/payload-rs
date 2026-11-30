@@ -97,7 +97,7 @@ fn rows(heap: &Heap, sessions: &V) -> Result<Option<Vec<Ref>>, Bail> {
 }
 
 /// `new Date(value)`'s time value for a `Date` or the read transform's ISO string.
-fn date_value(value: &V) -> Result<f64, Bail> {
+pub(super) fn date_value(value: &V) -> Result<f64, Bail> {
   match value {
     V::Date(ms) => Ok(*ms),
     V::Str(s) => parse_iso_date(s)

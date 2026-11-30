@@ -75,6 +75,8 @@ pub struct Run<'e> {
   pub checked: RefCell<Vec<payload_fn_ir::FnId>>,
   /// The top-level `doc` of the running `beforeChange` (`originalDoc`).
   pub root_doc: RefCell<V>,
+  /// `WriteCtx::auth`.
+  pub auth: Option<super::AuthCtx>,
 }
 
 impl<'e> Run<'e> {

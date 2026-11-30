@@ -6,14 +6,16 @@
  *
  * Eligible: no collection hooks on the write paths and no root `afterError` hooks; every field
  * function on the path is Payload's own (`payloadOwnFunctions`, `defaultFieldValidators`) or a
- * compiled user `validate`; no
- * auth collection (upload collections: updates without a file only, `isUpload`), no joins, no custom ID (localization and drafts: WP-I's prepare and
- * WP-A's read plan decide; deletes guard scheduled publish).
+ * compiled user `validate`; auth collections only for creates and updateByID (`auth`, FUSED_WRITES.md
+ * section 16; upload collections: updates without a file only, `isUpload`), no joins, no custom
+ * ID (localization and drafts: WP-I's prepare and WP-A's read plan decide; deletes guard scheduled
+ * publish).
  */
 import { defaultFieldValidators } from '../../../payload/src/fields/config/defaultFieldValidators.js'
 import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
 import { getBaseUploadFields } from '../../../payload/src/uploads/getBaseFields.js'
 import { laneFunction } from '../compile/index.js'
+import { isBuiltinValidator } from './writePlan.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- sanitized configs are untyped here */
 type Any = any
@@ -24,6 +26,13 @@ export type WritePlan =
   | {
       /** `access.create` / `access.update` / `access.delete` (only reached without `overrideAccess`). */
       access: Record<'create' | 'delete' | 'update', unknown>
+      /**
+       * An auth collection (FUSED_WRITES.md section 16): only creates and updateByID are fused.
+       * `isLocal`: the local strategy (creates hash the password and check the email is not
+       * registered; updates with a password hash it); `useSessions`: a password update resets the
+       * sessions.
+       */
+      auth: { isLocal: boolean; useSessions: boolean } | null
       eligible: true
       /** `versions.drafts.schedulePublish`: deletes also delete the scheduled publish jobs. */
       hasScheduledPublish: boolean
@@ -142,6 +151,7 @@ const fieldWalk = (builder: Builder, field: Any) => {
   if (
     validate !== undefined &&
     !defaultFieldValidators.has(validate) &&
+    !isBuiltinValidator(type, validate) &&
     !isOwnOrLaneFunction(validate)
   ) {
     ineligible('field:validate')
@@ -233,9 +243,7 @@ export const buildWritePlan = (collection: Any, payload: Any): WritePlan => {
           ),
         ])
       : null
-    if (watch(builder, config, 'auth')) {
-      ineligible('auth')
-    }
+    const auth = authPlan(builder, config)
     const joins = watch(builder, config, 'joins')
     if (
       (joins && Object.keys(joins).length > 0) ||
@@ -262,6 +270,7 @@ export const buildWritePlan = (collection: Any, payload: Any): WritePlan => {
     return {
       slug: config.slug,
       access,
+      auth,
       eligible: true,
       hasScheduledPublish,
       uploadKeys,
@@ -273,6 +282,54 @@ export const buildWritePlan = (collection: Any, payload: Any): WritePlan => {
       reason: error instanceof Ineligible ? error.message : 'plan:error',
       volatile: builder.volatile,
     }
+  }
+}
+
+/**
+ * `PAYLOAD_RS_FUSE_AUTH_COLLECTIONS=off`: auth collections' creates and updates stay on the exact
+ * lane (perf variant `rs-auth-collections-off`).
+ */
+const isAuthCollectionsOff = process.env.PAYLOAD_RS_FUSE_AUTH_COLLECTIONS === 'off'
+
+/**
+ * What an auth collection's create / update does besides a plain collection's (`null`: not an
+ * auth collection). Ineligible: email verification (a token and an email), API keys (their
+ * encryption and index hooks), `loginWithUsername` (`ensureUsernameOrEmail`, the username
+ * lookup), `disableLocalStrategy.enableFields` (creates do not hash, updates do), and a top-level
+ * field the operations' own keys collide with (`password`, `collection`).
+ */
+const authPlan = (builder: Builder, config: Any) => {
+  const auth = watch(builder, config, 'auth')
+  if (!auth) {
+    return null
+  }
+  if (isAuthCollectionsOff) {
+    ineligible('auth')
+  }
+  if (watch(builder, auth, 'verify')) {
+    ineligible('auth:verify')
+  }
+  if (watch(builder, auth, 'useAPIKey')) {
+    ineligible('auth:apiKey')
+  }
+  if (watch(builder, auth, 'loginWithUsername')) {
+    ineligible('auth:loginWithUsername')
+  }
+  const disableLocalStrategy = watch(builder, auth, 'disableLocalStrategy')
+  if (typeof disableLocalStrategy === 'object' && disableLocalStrategy !== null) {
+    ineligible('auth:disableLocalStrategy')
+  }
+  // the document's own keys: unnamed containers' fields are top level
+  const fields = watch(builder, config, 'flattenedFields')
+  if (
+    Array.isArray(fields) &&
+    fields.some((field) => field?.name === 'password' || field?.name === 'collection')
+  ) {
+    ineligible('auth:fieldName')
+  }
+  return {
+    isLocal: !disableLocalStrategy,
+    useSessions: Boolean(watch(builder, auth, 'useSessions')),
   }
 }
 

@@ -14,7 +14,8 @@
 //!
 //! then the result's `afterRead` (population in the transaction) on the inserted document and the
 //! commit ([`crate::exec_shadowed`]). Before the statements, the all-locales publish validation's
-//! unique-value lookups (`u` with the templates `ut`, [`crate::unique`]; no session).
+//! unique-value lookups (`u` with the templates `ut`, [`crate::unique`]; no session), then an auth
+//! create's registered-email lookup (`ar`, [`registered`]; in the transaction).
 
 
 use payload_engine::js::encode_value_text;
@@ -52,6 +53,59 @@ pub struct CreatePrepare {
   /// A duplicate's create (`sd`): the source document as its source read returned it
   /// (crates/payload-fuse-write `duplicate`, the first call on the same transaction).
   pub duplicate: Option<RawDocumentBuf>,
+  /// An auth create's registered-email lookup template (`ar`).
+  pub registered: Option<Registered>,
+}
+
+/// `registerLocalStrategy`'s `payload.find({ where: { email: { equals } }, limit: 1, depth: 0,
+/// overrideAccess: true, pagination: false })` (auth/strategies/local/register.ts) as db-mongodb
+/// builds it and mongoose casts it for a sentinel email (`s`, replaced by the prepare's email):
+/// `{ s, f: <find spec> }` (src/fuse-write/mongo.ts `registeredTemplate`).
+pub struct Registered {
+  sentinel: String,
+  find: payload_mongo_driver::FindSpec,
+}
+
+fn decode_registered(doc: &RawDocument) -> Result<Registered, String> {
+  let doc = payload_mongo_driver::mongodb::bson::Document::try_from(doc).map_err(|e| e.to_string())?;
+  Ok(Registered {
+    sentinel: doc.get_str("s").map_err(|_| "registered:s")?.to_string(),
+    find: payload_mongo_driver::find_spec(doc.get_document("f").map_err(|_| "registered:f")?).map_err(|e| e.to_string())?,
+  })
+}
+
+/// Whether `email` is registered (in the transaction, as upstream's find in its transaction):
+/// `Err` the bail (`!auth:registered`: upstream throws its `ValidationError`).
+async fn registered(client: u32, txn: u32, database: Option<&str>, collection: &str, template: Option<&Registered>, email: &str) -> Result<(), String> {
+  let template = template.ok_or("!auth:registered:template")?;
+  let spec = &template.find;
+  let mut find = payload_mongo_driver::FindSpec {
+    filter: spec.filter.clone(),
+    sort: spec.sort.clone(),
+    projection: spec.projection.clone(),
+    skip: spec.skip,
+    limit: spec.limit,
+    collation: spec.collation.clone(),
+    hint: spec.hint.clone(),
+  };
+  let mut replaced = 0;
+  fn walk(value: &mut Bson, sentinel: &str, email: &str, replaced: &mut usize) {
+    match value {
+      Bson::String(s) if s == sentinel => {
+        *s = email.to_string();
+        *replaced += 1;
+      }
+      Bson::Document(doc) => doc.iter_mut().for_each(|(_, v)| walk(v, sentinel, email, replaced)),
+      Bson::Array(items) => items.iter_mut().for_each(|v| walk(v, sentinel, email, replaced)),
+      _ => {}
+    }
+  }
+  find.filter.iter_mut().for_each(|(_, v)| walk(v, &template.sentinel, email, &mut replaced));
+  if replaced != 1 {
+    return Err("!auth:registered:sentinel".to_string());
+  }
+  let found = payload_mongo_driver::find_raw(client, database, collection, find, Some(txn)).await.map_err(|_| "!auth:registered:find")?;
+  if found.is_empty() { Ok(()) } else { Err("!auth:registered".to_string()) }
 }
 
 /// What a create produced: the outcome (`context`: the prepare's `req.context` writes) and, when
@@ -73,8 +127,8 @@ pub async fn exec(
   state: Option<(Option<String>, Vec<StateRead>)>,
 ) -> CreateOutcome {
   let OpRequest { database, statements, unique, prepare, .. } = request;
-  let (statements, unique, context, caller_data) = match prepare {
-    None => (statements, unique.map(|(templates, lookups)| (Ok(templates), lookups)), None, None),
+  let (statements, unique, context, caller_data, lookup) = match prepare {
+    None => (statements, unique.map(|(templates, lookups)| (Ok(templates), lookups)), None, None, None),
     Some(prepare) => match prepared_create(prepare, database.as_deref(), read.as_ref()) {
       Ok(prepared) => prepared,
       Err(reason) => return bailed(crate::abort(txn, reason).await),
@@ -86,6 +140,11 @@ pub async fn exec(
       Err(reason) => Err(reason.clone()),
     };
     if let Err(reason) = checked {
+      return bailed(crate::abort(txn, reason).await);
+    }
+  }
+  if let Some((collection, template, email)) = &lookup {
+    if let Err(reason) = registered(client, txn, database.as_deref(), collection, template.as_ref(), email).await {
       return bailed(crate::abort(txn, reason).await);
     }
   }
@@ -102,14 +161,17 @@ fn bailed(text: String) -> CreateOutcome {
 
 pub(crate) type Lookups = Option<(Result<UniqueTemplates, String>, Vec<(String, String, Bson)>)>;
 
+/// An auth create's registered-email lookup: the collection, its template and the email.
+type RegisteredLookup = Option<(String, Option<Registered>, String)>;
+
 /// The prepare of a create the driver runs: its statements, unique lookups, context writes and
 /// caller data, or the bail text (`!prepare:...`, as the JS side's prepare reported them).
 pub(crate) fn prepared_create(
   prepare: CreatePrepare,
   database: Option<&str>,
   read: Option<&ResultRead>,
-) -> Result<(Vec<Statement>, Lookups, Option<String>, Option<String>), String> {
-  let CreatePrepare { plan, request, collection, versions, templates, duplicate } = prepare;
+) -> Result<(Vec<Statement>, Lookups, Option<String>, Option<String>, RegisteredLookup), String> {
+  let CreatePrepare { plan, request, collection, versions, templates, duplicate, registered } = prepare;
   let plan = write_plan(plan).ok_or("!prepare:plan")?;
   let prepared = match &duplicate {
     None => prepare_create_request(&plan, &request),
@@ -137,6 +199,7 @@ pub(crate) fn prepared_create(
     }
     _ => None,
   };
+  let lookup = write.registered.clone().map(|email| (collection.clone(), registered, email));
   let mut statements = create_statements(&collection, raw(&write.doc)?, version).map_err(|e| format!("!{e}"))?;
   for statement in &mut statements {
     statement.database = database.map(str::to_string);
@@ -151,7 +214,7 @@ pub(crate) fn prepared_create(
       .collect::<Result<Vec<_>, String>>()?;
     Some((templates, lookups))
   };
-  Ok((statements, unique, Some(context_writes), caller_data))
+  Ok((statements, unique, Some(context_writes), caller_data, lookup))
 }
 
 /// The latest flip of a version insert: its filter and update as mongoose casts them (`None`:
@@ -187,6 +250,10 @@ pub fn decode(bytes: &[u8]) -> Result<OpRequest, String> {
       templates,
       duplicate: match request.get_binary("sd") {
         Ok(stored) => Some(RawDocumentBuf::from_bytes(stored.bytes.to_vec()).map_err(|e| e.to_string())?),
+        Err(_) => None,
+      },
+      registered: match request.get_document("ar") {
+        Ok(template) => Some(decode_registered(template)?),
         Err(_) => None,
       },
     };

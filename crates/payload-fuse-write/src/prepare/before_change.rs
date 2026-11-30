@@ -104,6 +104,23 @@ fn traverse_fields<'r, 'e: 'r>(s: S<'r, 'e>, fields: &'r [Field], level: Level) 
   })
 }
 
+/// The auth `email` field's hook (auth/baseFields/email.ts): `if (value) return
+/// value.toLowerCase().trim()`. Only ASCII strings: other strings (Unicode case mapping and
+/// whitespace tables) and values without `toLowerCase` bail.
+fn auth_email(value: &V) -> Result<V, Bail> {
+  if !value.truthy() {
+    return Ok(V::Undef);
+  }
+  match value.as_str() {
+    Some(s) if s.is_ascii() => {
+      // ECMAScript `trim` on ASCII: TAB, LF, VT, FF, CR, SPACE
+      let trimmed = s.trim_matches(|c| matches!(c, '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' '));
+      Ok(V::str(&trimmed.to_ascii_lowercase()))
+    }
+    _ => Err(Bail::new("auth:email")),
+  }
+}
+
 fn join_path(parent: &str, name: &str) -> String {
   if parent.is_empty() { name.to_string() } else { format!("{parent}.{name}") }
 }
@@ -197,6 +214,10 @@ fn promise<'r, 'e: 'r>(s: S<'r, 'e>, field: &'r Field, level: Level) -> Task<'r,
             Err(bail) => return run.fail(bail),
           },
           Hook::Own(OwnHook::UploadUrlBeforeChange { original }) => match upload_url(&s, *original, name, &level) {
+            Ok(value) => value,
+            Err(bail) => return run.fail(bail),
+          },
+          Hook::Own(OwnHook::AuthEmailBeforeChange) => match auth_email(&run.get(&level.data, name)) {
             Ok(value) => value,
             Err(bail) => return run.fail(bail),
           },

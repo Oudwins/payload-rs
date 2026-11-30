@@ -68,6 +68,7 @@ fn new_run<'e>(
     req: ctx.req.clone(),
     checked: RefCell::new(Vec::new()),
     root_doc: RefCell::new(V::Undef),
+    auth: ctx.auth.clone(),
   })
 }
 
@@ -166,6 +167,7 @@ fn validate_all_locales(run: &Run<'_>, result: Ref, source: Option<(Ref, Ref)>) 
       req: None,
       checked: RefCell::new(run.checked.borrow().clone()),
       root_doc: RefCell::new(V::Undef),
+      auth: None,
     };
     let data = import_obj(&pass, &data, "data")?;
     flatten_by_locale(plan, &mut pass.heap.borrow_mut(), &plan.fields, data, locale, false)?;
@@ -402,6 +404,12 @@ pub fn prepare_create_from(plan: &WritePlan, data: &JsVal, source: Option<Duplic
   let saving_draft = ctx.draft && plan.drafts.is_some();
   let publish_all_locales = publishes_all_locales(plan, ctx.draft);
   let run = new_run(plan, ctx, Operation::Create, None, saving_draft)?;
+  if plan.auth.is_some() && source.is_some() {
+    return Err(Bail::new("auth:duplicate"));
+  }
+  if run.auth.is_some() != plan.auth.is_some_and(|a| a.local) {
+    return Err(Bail::new("auth:hash"));
+  }
   let data = import_obj(&run, data, "data")?;
   if run.heap.borrow().has(&V::Ref(data), "id") {
     return Err(Bail::new("create:id"));
@@ -448,6 +456,10 @@ pub fn prepare_create_from(plan: &WritePlan, data: &JsVal, source: Option<Duplic
 
 fn create_statements(run: &Run<'_>, data: Ref) -> Result<PreparedWrite, Bail> {
   let plan = run.plan;
+  let registered = match plan.auth {
+    Some(auth) if auth.local => Some(register_local_strategy(run, data)?),
+    _ => None,
+  };
   let mut heap = run.heap.borrow_mut();
   let target = V::Ref(data);
   // db-mongodb create.ts
@@ -467,7 +479,28 @@ fn create_statements(run: &Run<'_>, data: Ref) -> Result<PreparedWrite, Bail> {
     }
     None => None,
   };
-  Ok(PreparedWrite { doc, stored_after: None, draft: false, version, unique: Vec::new() })
+  Ok(PreparedWrite { doc, stored_after: None, draft: false, version, unique: Vec::new(), registered })
+}
+
+/// create.ts `writeDocument` of an auth collection with the local strategy
+/// (auth/strategies/local/register.ts) on beforeChange's result `doc`, in place: the email
+/// `registerLocalStrategy` looks up (returned; the driver runs the find), then `{ ...sanitizedDoc,
+/// hash, salt }` with a truthy `password` deleted, the data db-mongodb `create` writes. The hash
+/// is JS's (`WriteCtx::auth`); a create without it bails.
+fn register_local_strategy(run: &Run<'_>, doc: Ref) -> Result<String, Bail> {
+  let auth = run.auth.as_ref().ok_or_else(|| Bail::new("auth:hash"))?;
+  let mut heap = run.heap.borrow_mut();
+  // `{ email: { equals: doc.email } }`: a string after the field's validator and hook
+  let email = match heap.get(&V::Ref(doc), "email") {
+    V::Str(email) => email.to_string(),
+    _ => return Err(Bail::new("auth:email")),
+  };
+  if heap.get(&V::Ref(doc), "password").truthy() {
+    heap.delete(doc, "password");
+  }
+  heap.set(doc, "hash", V::str(&auth.hash))?;
+  heap.set(doc, "salt", V::str(&auth.salt))?;
+  Ok(email)
 }
 
 /// `saveVersion` + db-mongodb `createVersion` (a new version; `updateLatestVersion` is not
@@ -591,6 +624,12 @@ pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &Update
   let original_doc = import_obj(&run, &input.original_doc, "originalDoc")?;
   let doc_with_locales = import_obj(&run, &input.doc_with_locales, "docWithLocales")?;
   drive(&run, |s| before_validate(s, data, original_doc))?;
+  // utilities/update.ts `shouldSavePassword`: a truthy `data.password` of the local strategy,
+  // not a draft save; the dispatch hashed it exactly then
+  let saves_password = plan.auth.is_some_and(|a| a.local) && !run.saving_draft && run.heap.borrow().get(&V::Ref(data), "password").truthy();
+  if saves_password != run.auth.is_some() {
+    return Err(Bail::new("auth:hash"));
+  }
   // utilities/update.ts: `afterChange({ data })` gets `data` as beforeValidate left it
   let validated_data = Some(run.heap.borrow().export(&V::Ref(data)));
   // `beforeChange({ data: { ...data, id } })`, then its `deepCopyObjectSimple`
@@ -613,9 +652,13 @@ pub fn prepare_update(plan: &WritePlan, id: &JsVal, data: &JsVal, input: &Update
   let mut write = if run.saving_draft {
     draft_statements(&run, copy)?
   } else if is_locale_publish {
+    if run.auth.is_some() {
+      // the password update of a single-locale publish (`localizedPublishData`): not modelled
+      return Err(Bail::new("auth:localePublish"));
+    }
     locale_publish_statements(&run, copy, input)?
   } else {
-    update_statements(&run, copy, &input.stored)?
+    update_statements(&run, copy, &input.stored, &V::Ref(doc_with_locales))?
   };
   write.unique = unique;
   Ok(Prepared { caller_data: None, validated_data, context_writes, outcome: Ok(write) })
@@ -680,7 +723,7 @@ fn global_update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Re
     }
     None => None,
   };
-  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new() })
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new(), registered: None })
 }
 
 /// `saveVersion` + db-mongodb `createGlobalVersion` (a new version, no draft): the version insert
@@ -719,11 +762,14 @@ fn global_version_statements(run: &Run<'_>, heap: &mut Heap, result: Ref) -> Res
   Ok(VersionWrite { doc, flip_filter, flip_update })
 }
 
-fn update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<PreparedWrite, Bail> {
+fn update_statements(run: &Run<'_>, result: Ref, stored: &Document, doc_with_locales: &V) -> Result<PreparedWrite, Bail> {
   let plan = run.plan;
   let mut heap = run.heap.borrow_mut();
   // writeDocument: `{ ...result }`, `updatedAt = new Date().toISOString()`
   let data = heap.spread(result);
+  if let Some(auth) = &run.auth {
+    save_password(run, &mut heap, auth, data, doc_with_locales)?;
+  }
   let now = iso(run.now()?)?;
   heap.set(data, "updatedAt", V::str(&now))?;
   transform_write(plan, &mut heap, &plan.fields, data, &mut || run.now())?;
@@ -736,7 +782,42 @@ fn update_statements(run: &Run<'_>, result: Ref, stored: &Document) -> Result<Pr
     }
     None => None,
   };
-  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new() })
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new(), registered: None })
+}
+
+/// utilities/update.ts `writeDocument`'s password update (`shouldSavePassword`: the dispatch
+/// hashed `data.password`, `WriteCtx::auth`) on `dataToUpdate`: `salt`, `hash`, `delete password`,
+/// and with sessions `removeExpiredSessions(docWithLocales.sessions ?? [])` (its `new Date()`)
+/// filtered to the current session, or none.
+fn save_password(run: &Run<'_>, heap: &mut Heap, auth: &super::AuthCtx, data: Ref, doc_with_locales: &V) -> Result<(), Bail> {
+  heap.set(data, "salt", V::str(&auth.salt))?;
+  heap.set(data, "hash", V::str(&auth.hash))?;
+  heap.delete(data, "password");
+  if !run.plan.auth.is_some_and(|a| a.sessions) {
+    return Ok(());
+  }
+  let sessions = heap.get(doc_with_locales, "sessions");
+  let rows = if sessions.is_nullish() {
+    Vec::new()
+  } else {
+    let items = sessions.as_ref().and_then(|r| heap.arr(r).cloned()).ok_or_else(|| Bail::new("auth:sessions"))?;
+    if !items.iter().all(|row| heap.is_obj(row)) {
+      return Err(Bail::new("auth:sessionRow"));
+    }
+    items
+  };
+  let now = run.now()?;
+  let mut kept = Vec::new();
+  for row in rows {
+    if super::auth::date_value(&heap.get(&row, "expiresAt"))? > now
+      && auth.sid.as_deref().is_some_and(|sid| heap.get(&row, "id").as_str() == Some(sid))
+    {
+      kept.push(row);
+    }
+  }
+  let kept = heap.alloc(super::heap::Node::Arr(kept));
+  heap.set(data, "sessions", V::Ref(kept))?;
+  Ok(())
 }
 
 /// utilities/update.ts of a publish of the request's locale with `localizeStatus`:
@@ -766,7 +847,7 @@ fn locale_publish_statements(run: &Run<'_>, result: Ref, input: &UpdateInput) ->
   let updated_at = heap.get(&V::Ref(data), "updatedAt");
   heap.set(with_locales, "updatedAt", updated_at)?;
   let version = Some(version_statements(run, &mut heap, with_locales)?);
-  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new() })
+  Ok(PreparedWrite { doc: update, stored_after: Some(after), draft: false, version, unique: Vec::new(), registered: None })
 }
 
 /// `buildLocalizedPublishData({ currentDoc, fields: collection.fields, locale, result })`: the
@@ -1099,5 +1180,5 @@ fn draft_statements(run: &Run<'_>, result: Ref) -> Result<PreparedWrite, Bail> {
     Some(_) => Some(version_statements(run, &mut heap, result)?),
     None => return Err(Bail::new("drafts:versions")),
   };
-  Ok(PreparedWrite { doc: Document::new(), stored_after: None, draft: true, version, unique: Vec::new() })
+  Ok(PreparedWrite { doc: Document::new(), stored_after: None, draft: true, version, unique: Vec::new(), registered: None })
 }

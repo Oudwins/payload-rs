@@ -140,6 +140,7 @@ export type FusedWriteTarget = {
     args: Any,
     unserved?: string[],
     accessWhere?: unknown,
+    auth?: AuthHash,
   ) => Promise<PreparedByID | string>
   /**
    * Prepares a create of `args` on `data` and `context` (copies of the caller's data and
@@ -153,6 +154,7 @@ export type FusedWriteTarget = {
    * `isSplit`: the prepare runs before the promise settles and the op carries its documents (an
    * upload create stages its file between the prepare and `run`, upload.ts); else it runs inside
    * `run`.
+   * `auth`: an auth collection's hashed password (FUSED_WRITES.md section 16).
    */
   prepareCreate: (
     args: Any,
@@ -162,6 +164,7 @@ export type FusedWriteTarget = {
     requestText?: (req: unknown) => string,
     source?: DuplicateSource,
     isSplit?: boolean,
+    auth?: AuthHash,
   ) => Promise<PreparedCreate | string>
   /**
    * Prepares an `updateGlobal` of `args` (FUSED_WRITES.md section 14), like `prepareByID`'s
@@ -250,6 +253,13 @@ export type FusedWriteTarget = {
   /** The state reads of a session update's user document (`readState`'s input). */
   sessionsState: (slug: string, id: string) => Uint8Array
 }
+
+/**
+ * An auth write's password, hashed where upstream hashes it (`generatePasswordSaltHash`,
+ * FUSED_WRITES.md section 16); `sid`: an update with sessions keeps the session of `req.user`
+ * when it is the updated user.
+ */
+export type AuthHash = { hash: string; salt: string; sid?: string }
 
 export type FusedWriteTargetLookup = (adapter: object) => FusedWriteTarget | string
 

@@ -25,7 +25,7 @@ import { createRequire } from 'node:module'
 
 import type { Template } from '../fuse/idTemplate.js'
 import type { DriverLane } from '../mongo-driver/lane.js'
-import type { DuplicateSource, FusedWriteTarget, WriteResult } from './targets.js'
+import type { AuthHash, DuplicateSource, FusedWriteTarget, WriteResult } from './targets.js'
 
 import { buildQuery } from '../../../db-mongodb/src/queries/buildQuery.js'
 import { buildSortParam } from '../../../db-mongodb/src/queries/buildSortParam.js'
@@ -232,9 +232,9 @@ export const registerFusedMongoWriteTarget = ({
         writePlanID,
       }),
       objectIdClass: lane.mongoose.Types.ObjectId,
-      prepareByID: (name, args, unserved, accessWhere) =>
-        prepareByID(lane, name, args, unserved, accessWhere),
-      prepareCreate: (args, data, context, documentID, requestText, source, isSplit) =>
+      prepareByID: (name, args, unserved, accessWhere, auth) =>
+        prepareByID(lane, name, args, unserved, accessWhere, auth),
+      prepareCreate: (args, data, context, documentID, requestText, source, isSplit, auth) =>
         isTSPrepare
           ? source
             ? Promise.resolve('duplicate:tsPrepare')
@@ -249,6 +249,7 @@ export const registerFusedMongoWriteTarget = ({
                 requestText,
                 source,
                 isSplit,
+                auth,
               ),
             ),
       prepareGlobalUpdate: (args, unserved) =>
@@ -722,6 +723,7 @@ const prepareCreateRust = (
   requestText?: (req: unknown) => string,
   source?: DuplicateSource,
   isSplit = false,
+  auth?: AuthHash,
 ) => {
   const resolved = entity(lane, args.collection.config.slug)
   if (typeof resolved === 'string') {
@@ -775,6 +777,7 @@ const prepareCreateRust = (
       overrideAccess: Boolean(args.overrideAccess),
       // setDefaultBeforeDuplicate's `localizedUnique`: `req?.t('general:copy') ?? 'Copy'`
       ...(source && plan.duplicateCopy ? { copy: req.t('general:copy') ?? 'Copy' } : {}),
+      auth: auth ? { hash: auth.hash, salt: auth.salt } : undefined,
     }).slice(
       0,
       -1,
@@ -836,13 +839,76 @@ const prepareCreateRust = (
       state: () => documentState(lane, Model, VersionModel, readings.documentID),
     }
   }
-  if (resolvedUniqueTemplates.has(Model)) {
-    return prepared(resolvedUniqueTemplates.get(Model))
+  const finish = () => {
+    if (resolvedUniqueTemplates.has(Model)) {
+      return prepared(resolvedUniqueTemplates.get(Model))
+    }
+    return uniqueLookupTemplates(lane, collectionConfig, Model).then((templates) => {
+      resolvedUniqueTemplates.set(Model, templates)
+      return prepared(templates)
+    })
   }
-  return uniqueLookupTemplates(lane, collectionConfig, Model).then((templates) => {
-    resolvedUniqueTemplates.set(Model, templates)
-    return prepared(templates)
+  if (!auth) {
+    return finish()
+  }
+  // registerLocalStrategy's lookup of the email (the driver runs it before the insert)
+  return registeredTemplate(lane, collectionConfig, Model).then((template) => {
+    if (typeof template === 'string') {
+      return `mongo:${template}`
+    }
+    op.ar = template
+    return finish()
   })
+}
+
+const registeredTemplates = new WeakMap<object, Promise<Record<string, unknown> | string>>()
+
+const registeredSentinel = `\u0000registered:${randomBytes(12).toString('hex')}`
+
+/**
+ * registerLocalStrategy's `payload.find({ where: { email: { equals } }, limit: 1, depth: 0,
+ * overrideAccess: true, pagination: false })` (auth/strategies/local/register.ts) as db-mongodb
+ * builds it (the find operation's trash filter included) and mongoose casts it, for a sentinel
+ * email the driver replaces (crates/payload-fuse-write `ops::registered`), once per model. Only
+ * whether it finds a document matters (a registered email is upstream's `ValidationError`).
+ */
+const registeredTemplate = (lane: DriverLane, collectionConfig: Any, Model: Any) => {
+  let template = registeredTemplates.get(Model)
+  if (!template) {
+    template = buildRegisteredTemplate(lane, collectionConfig, Model).catch(
+      () => 'template:registered',
+    )
+    registeredTemplates.set(Model, template)
+  }
+  return template
+}
+
+const buildRegisteredTemplate = async (lane: DriverLane, collectionConfig: Any, Model: Any) => {
+  const adapter = lane.view
+  if (adapter.collation) {
+    return 'template:registered:collation'
+  }
+  const query = await buildQuery({
+    adapter,
+    collectionSlug: collectionConfig.slug,
+    fields: collectionConfig.flattenedFields,
+    where: appendNonTrashedFilter({
+      enableTrash: collectionConfig.trash,
+      trash: false,
+      where: { email: { equals: registeredSentinel } },
+    }),
+  })
+  return {
+    f: laneFindSpec(lane, collectionConfig.flattenedFields, Model, query, {
+      limit: 1,
+      sort: sanitizeSortQuery({
+        fields: collectionConfig.flattenedFields,
+        sort: collectionConfig.defaultSort,
+      }),
+      timestamps: Boolean(collectionConfig.timestamps),
+    }),
+    s: registeredSentinel,
+  }
 }
 
 /**
@@ -1013,6 +1079,10 @@ const splitPrepared = (
   }
   if (out.unique) {
     return 'prepare:split:unique'
+  }
+  if (out.registered !== undefined) {
+    // an auth upload collection's create: its email lookup is the driver-run prepare's
+    return 'prepare:split:registered'
   }
   const bytes = (hex: string) => Buffer.from(hex, 'hex')
   const version = out.version
@@ -1483,7 +1553,8 @@ const pristineModel = (lane: DriverLane, slug: string) => {
  * `_setTimestampsOnUpdate` pre hook on schemas with timestamps: the value is unused, upstream
  * passes `timestamps: false`, but the reading is taken), with versions `saveVersion`'s `now` and
  * the version's `_id`. A draft save (`isSavingDraft`) sends no `updateOne`: neither of the first
- * two. `clock` holds the readings the prepare uses.
+ * two. A password update of a collection with sessions (`isResettingSessions`) reads the clock
+ * first (`removeExpiredSessions`). `clock` holds the readings the prepare uses.
  */
 const captureUpdateReadings = (
   lane: DriverLane,
@@ -1492,8 +1563,14 @@ const captureUpdateReadings = (
   {
     hasTimestamps,
     hasVersions,
+    isResettingSessions,
     isSavingDraft,
-  }: { hasTimestamps: boolean; hasVersions: boolean; isSavingDraft: boolean },
+  }: {
+    hasTimestamps: boolean
+    hasVersions: boolean
+    isResettingSessions: boolean
+    isSavingDraft: boolean
+  },
 ) => {
   const rows = countMissingRowIds(fields, data)
   if (rows === undefined) {
@@ -1505,6 +1582,10 @@ const captureUpdateReadings = (
     ids.push(['row', new RowId().toHexString()])
   }
   const clock: number[] = []
+  if (isResettingSessions) {
+    // a password update's `removeExpiredSessions` (its `new Date()`), before `updatedAt`
+    clock.push(Date.now())
+  }
   if (!isSavingDraft) {
     clock.push(Date.now())
     if (hasTimestamps) {
@@ -1529,6 +1610,7 @@ const prepareByID = async (
   args: Any,
   unserved?: string[],
   accessWhere?: unknown,
+  auth?: AuthHash,
 ) => {
   const slug = args.collection.config.slug
   const resolved = entity(lane, slug)
@@ -1637,6 +1719,7 @@ const prepareByID = async (
     const readings = captureUpdateReadings(lane, collectionConfig.fields, args.data, {
       hasTimestamps: Boolean(timestamps),
       hasVersions: Boolean(VersionModel),
+      isResettingSessions: Boolean(auth && collectionConfig.auth?.useSessions),
       isSavingDraft,
     })
     if (!readings) {
@@ -1646,6 +1729,7 @@ const prepareByID = async (
       const user = req.user ? [req.user.collection, encodeTree(req.user.id)] : undefined
       request.p = `${JSON.stringify({
         id,
+        auth,
         clock: readings.clock,
         context: encodeTree(req.context),
         data: encodeTree(args.data),
@@ -2294,6 +2378,7 @@ const prepareGlobalUpdate = async (lane: DriverLane, args: Any, unserved?: strin
   const readings = captureUpdateReadings(lane, globalConfig.fields, args.data, {
     hasTimestamps: Boolean(timestamps),
     hasVersions: Boolean(VersionModel),
+    isResettingSessions: false,
     isSavingDraft: false,
   })
   if (!readings) {

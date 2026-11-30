@@ -1,6 +1,6 @@
 import { defaultFieldValidators } from '../../../payload/src/fields/config/defaultFieldValidators.js'
 import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
-import { slug } from '../../../payload/src/fields/validations.js'
+import { slug, validations } from '../../../payload/src/fields/validations.js'
 import { getVersionsMax } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
 import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlobalFields.js'
@@ -194,8 +194,17 @@ export const buildWritePlan = ({
     // `localization.filterAvailableLocales` (a user function) runs on the eligible write paths only
     // in the all-locales publish validation (`resolveValidationLocales`), where the prepare bails
     const localization = payload.config.localization
-    if (config.auth && !isStorageOnly) {
-      ineligible('auth')
+    // auth collections (FUSED_WRITES.md section 16): the local strategy's password handling is
+    // the prepare's (`auth`); email verification, API keys and `loginWithUsername` are not
+    const auth = isStorageOnly ? undefined : config.auth
+    if (
+      auth &&
+      (auth.verify ||
+        auth.useAPIKey ||
+        auth.loginWithUsername ||
+        typeof auth.disableLocalStrategy === 'object')
+    ) {
+      ineligible('auth:options')
     }
     // upload collections: only updates without a file reach the lane (plan.ts, index.ts)
     if (!isStorageOnly && config.upload && watch(builder, config.upload, 'fileOperations')) {
@@ -257,6 +266,9 @@ export const buildWritePlan = ({
       slug: config.slug,
       allowAdditionalKeys: Boolean(adapter.allowAdditionalKeys),
       allowIDOnCreate: Boolean(adapter.allowIDOnCreate),
+      auth: auth
+        ? { local: !auth.disableLocalStrategy, sessions: Boolean(auth.useSessions) }
+        : undefined,
       defaultIDType: adapter.defaultIDType ?? null,
       defaultMaxTextLength:
         typeof payload.config.defaultMaxTextLength === 'number'
@@ -336,6 +348,7 @@ const labelPlan = (label: unknown) => {
 
 /** The field hooks and defaults the library ports, by registry kind. */
 const portedKinds = new Set([
+  'authEmailBeforeChange',
   'authorshipBeforeChange:createdBy',
   'authorshipBeforeChange:updatedBy',
   'authorshipBeforeValidate:createdBy',
@@ -525,10 +538,14 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
     }
     const defaultValue = watch(builder, field, 'defaultValue')
     if (typeof defaultValue === 'function') {
-      if (ownKind(defaultValue) !== 'rowIdDefaultValue') {
+      if (payloadOwnFunctions.get(defaultValue)?.kind === 'authSessionCreatedAtDefault') {
+        // the auth `sessions` rows' `new Date()`: the prepare bails where it would run
+        out.dfn = 1
+      } else if (ownKind(defaultValue) !== 'rowIdDefaultValue') {
         return ineligible('field:defaultValue')
+      } else {
+        out.rowId = 1
       }
-      out.rowId = 1
     } else if (defaultValue !== undefined) {
       if (!isInertTree(defaultValue, false)) {
         return ineligible('field:defaultValue')
@@ -536,7 +553,13 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
       out.d = defaultValue
     }
     const validate = watch(builder, field, 'validate')
-    const known = typeof validate === 'function' ? defaultFieldValidators.get(validate) : undefined
+    // the field type's built-in validator set directly (the auth `email` field's `validate:
+    // email`): upstream calls it with `{ ...field, ...options }`, as the default's wrapper does
+    const known =
+      typeof validate === 'function'
+        ? (defaultFieldValidators.get(validate) ??
+          (isBuiltinValidator(type, validate) ? { field, validate: undefined } : undefined))
+        : undefined
     if (
       typeof validate === 'function' &&
       payloadOwnFunctions.get(validate)?.kind === 'uploadFilenameValidate'
@@ -606,6 +629,12 @@ const fieldPlan = (builder: Builder, field: Any, tab?: 'tab') => {
   }
   return withSubFields(builder, field, type, out, named)
 }
+
+/** Whether `validate` is field type `type`'s own built-in validator (`validations[type]`). */
+export const isBuiltinValidator = (type: string, validate: unknown) =>
+  type !== 'slug' &&
+  Object.prototype.hasOwnProperty.call(validations, type) &&
+  validations[type as keyof typeof validations] === validate
 
 /** A field of a storage plan: its type, name, localization and sub fields. */
 const storageFieldPlan = (

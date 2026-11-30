@@ -20,6 +20,7 @@
  * deterministic itself; readings are then not counted).
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
+import crypto from 'node:crypto'
 
 import { traceRead } from './trace.js'
 
@@ -29,9 +30,13 @@ type Tape = {
   clock: Channel<number>
   incs: Channel<number>
   isClockReplayed: boolean
+  /** `crypto.randomBytes` is taped (`random`): an auth write's password salt. */
+  isRandomReplayed: boolean
   isRecording: boolean
   /** Values of `bson-objectid` (payload's array / block row ids), whose counter is a closure. */
   objectIds: Channel<string>
+  /** `crypto.randomBytes` results (only with `isRandomReplayed`). */
+  random: Channel<Buffer>
   uuids: Channel<string>
 }
 
@@ -55,7 +60,7 @@ const isReadByDriver = (reader: (...args: never[]) => unknown) => {
 
 /** Reads one value through the tape of the current context (recording, replaying or neither). */
 const through = <T>(
-  channel: keyof Pick<Tape, 'clock' | 'incs' | 'objectIds' | 'uuids'>,
+  channel: keyof Pick<Tape, 'clock' | 'incs' | 'objectIds' | 'random' | 'uuids'>,
   base: () => T,
   reader?: (...args: never[]) => unknown,
 ): T => {
@@ -63,6 +68,7 @@ const through = <T>(
   if (
     !tape ||
     (channel === 'clock' && !tape.isClockReplayed) ||
+    (channel === 'random' && !tape.isRandomReplayed) ||
     (reader && isReadByDriver(reader))
   ) {
     return base()
@@ -167,6 +173,37 @@ export const installBsonObjectIdReplay = (objectIdClass: unknown) => {
   }
 }
 
+let isRandomInstalled = false
+
+/**
+ * Wraps `crypto.randomBytes` (node:crypto's module object, which payload's
+ * `generatePasswordSaltHash` calls through; idempotent): inside a tape with `isRandomReplayed`
+ * the bytes are taped (`random`), a replayed value being a copy delivered like the original
+ * (synchronously, or to the callback on a later tick). Added for the fused auth writes'
+ * lane-shadow (src/fuse-write, FUSED_WRITES.md section 16).
+ */
+export const installRandomBytesReplay = () => {
+  if (isRandomInstalled) {
+    return
+  }
+  isRandomInstalled = true
+  const baseRandomBytes = crypto.randomBytes
+  const randomBytes = (size: number, callback?: (error: Error | null, buf: Buffer) => void) => {
+    const bytes = through('random', () => baseRandomBytes(size), randomBytes)
+    const value = bytes.length === size ? Buffer.from(bytes) : baseRandomBytes(size)
+    if (typeof callback !== 'function') {
+      return value
+    }
+    process.nextTick(callback, null, value)
+    return undefined
+  }
+  Object.defineProperty(crypto, 'randomBytes', {
+    configurable: true,
+    value: randomBytes,
+    writable: true,
+  })
+}
+
 /** The values the reference half recorded, per channel. */
 export type RecordedReadings = { clock: number[]; incs: number[]; objectIds: string[] }
 
@@ -182,17 +219,21 @@ export type UnmatchedReads = {
 /** Runners for the two halves of one pair, and the accounting of their readings. */
 export const createReplayTapes = ({
   isClockReplayed = true,
-}: { isClockReplayed?: boolean } = {}) => {
+  isRandomReplayed = false,
+}: { isClockReplayed?: boolean; isRandomReplayed?: boolean } = {}) => {
   const clock: number[] = []
   const incs: number[] = []
   const objectIds: string[] = []
+  const random: Buffer[] = []
   const uuids: string[] = []
   const tape = (isRecording: boolean): Tape => ({
     clock: { cursor: 0, extra: 0, values: clock },
     incs: { cursor: 0, extra: 0, values: incs },
     isClockReplayed,
+    isRandomReplayed,
     isRecording,
     objectIds: { cursor: 0, extra: 0, values: objectIds },
+    random: { cursor: 0, extra: 0, values: random },
     uuids: { cursor: 0, extra: 0, values: uuids },
   })
   const reference = tape(true)
@@ -209,8 +250,11 @@ export const createReplayTapes = ({
     /** Channels whose readings do not line up 1:1 (empty when every reading matched). */
     unmatched: () => {
       const out: Record<string, UnmatchedReads> = {}
-      for (const channel of ['clock', 'incs', 'objectIds', 'uuids'] as const) {
-        if (channel === 'clock' && !isClockReplayed) {
+      for (const channel of ['clock', 'incs', 'objectIds', 'random', 'uuids'] as const) {
+        if (
+          (channel === 'clock' && !isClockReplayed) ||
+          (channel === 'random' && !isRandomReplayed)
+        ) {
           continue
         }
         const read = candidate[channel]

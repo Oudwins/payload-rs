@@ -460,6 +460,10 @@ fn get_default_value<'r, 'e: 'r>(s: S<'r, 'e>, field: &'r Field) -> Task<'r, V> 
         tick().await;
         V::str(&object_id_to_hex(&id))
       }
+      DefaultValue::Unported => {
+        run.fail(Bail::new("defaultValue:unported"));
+        V::Undef
+      }
       DefaultValue::Static(value) => match run.heap.borrow_mut().import(value) {
         Ok(value) => value,
         Err(bail) => {

@@ -24,6 +24,7 @@ import { applyUserReadAccess } from '../../../payload/src/auth/applyUserReadAcce
 import { sessionsFieldConfig } from '../../../payload/src/auth/baseFields/sessions.js'
 import { getFieldsToSign } from '../../../payload/src/auth/getFieldsToSign.js'
 import { jwtSign } from '../../../payload/src/auth/jwt.js'
+import { generatePasswordSaltHash } from '../../../payload/src/auth/strategies/local/generatePasswordSaltHash.js'
 import { sanitizeSortQuery } from '../../../payload/src/collections/operations/utilities/sanitizeSortQuery.js'
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { sanitizeWhereQuery } from '../../../payload/src/database/sanitizeWhereQuery.js'
@@ -31,6 +32,7 @@ import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadO
 import { appendNonTrashedFilter } from '../../../payload/src/utilities/appendNonTrashedFilter.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { getRestoredStatusesToAuthorize } from '../../../payload/src/versions/getRestoredStatusesToAuthorize.js'
+import { isCompiled } from '../compile/index.js'
 import { requestTextMemo } from '../compile/snapshot.js'
 import {
   canonicalRead,
@@ -53,6 +55,7 @@ import {
   createReplayTapes,
   installBsonObjectIdReplay,
   installObjectIdReplay,
+  installRandomBytesReplay,
   installReplay,
 } from '../shadow-mongo/replay.js'
 import { committedResult } from './committed.js'
@@ -334,6 +337,8 @@ type CheckedCreate = {
   hit: 'create' | 'duplicate'
   /** A duplicate's `data` that only the operation reads (the write lane-shadow does not compare it). */
   isDataUnread?: boolean
+  /** An auth collection with the local strategy: the create hashes `data.password` (section 16). */
+  isRegistering?: boolean
   read: FusedRead
   requestText: (req: unknown) => string
   /** A duplicate's source (its read runs in the write's transaction). */
@@ -347,7 +352,13 @@ type CheckedCreate = {
  * the guards built (`resultRead`); `isUploadDelete`: a deleteByID of an upload collection (its
  * stored files are cleaned up after the commit, upload.ts).
  */
-type CheckedByID = { accessWhere?: unknown; isUploadDelete?: boolean; read: FusedRead } & Checked
+type CheckedByID = {
+  accessWhere?: unknown
+  isUploadDelete?: boolean
+  /** An auth collection's update that hashes `data.password` (section 16; `sid`: the session kept). */
+  password?: { sid?: string; value: string }
+  read: FusedRead
+} & Checked
 
 /** `isDuplicate`: `args` are a duplicate's create arguments (`duplicateFromID` set). */
 const checkCreate = (args: Any, isDuplicate = false) => {
@@ -390,6 +401,20 @@ const checkCreate = (args: Any, isDuplicate = false) => {
   if (!plan.eligible) {
     count(stats.ineligible, plan.reason)
     return undefined
+  }
+  if (plan.auth) {
+    // an auth collection's create (section 16): registerLocalStrategy hashes `data.password`
+    if (isDuplicate || plan.uploadKeys) {
+      count(stats.ineligible, isDuplicate ? 'auth:duplicate' : 'auth:upload')
+      return undefined
+    }
+    if (isTSPrepare) {
+      return guard('auth:tsPrepare')
+    }
+    if (plan.auth.isLocal && typeof data.password !== 'string') {
+      // upstream's password validation or pbkdf2 throws
+      return guard('auth:password')
+    }
   }
   // an upload create's file steps run in JS around the Rust prepare (upload.ts); `upload.data`:
   // the data after `sanitizeUploadData`, which access and the file steps see
@@ -486,6 +511,7 @@ const checkCreate = (args: Any, isDuplicate = false) => {
   return {
     documentID,
     hit: isDuplicate ? ('duplicate' as const) : ('create' as const),
+    isRegistering: Boolean(plan.auth?.isLocal),
     payload,
     read,
     requestText,
@@ -772,7 +798,15 @@ const replayInto = (target: Any, source: Any) => {
  * create's file steps threw, after upstream's cleanup: the operation throws it.
  */
 const fusedCreate = async (
-  { documentID, read: checkedRead, requestText, source, target, upload }: CheckedCreate,
+  {
+    documentID,
+    isRegistering,
+    read: checkedRead,
+    requestText,
+    source,
+    target,
+    upload,
+  }: CheckedCreate,
   args: Any,
   copies: { context: Any; data: Any },
   isShadow: boolean,
@@ -854,6 +888,11 @@ const fusedCreate = async (
       state: prepared.state,
     }
   }
+  // registerLocalStrategy's hash of `data.password` (beforeValidate leaves it as given)
+  const auth = isRegistering ? await hashPassword(args, args.data.password) : undefined
+  if (typeof auth === 'string') {
+    return { bail: auth }
+  }
   const prepared = await target.prepareCreate(
     args,
     copies.data,
@@ -862,6 +901,8 @@ const fusedCreate = async (
     // after the copies' `structuredClone` (which runs getters) `req` is read again
     copies.context === args.req.context ? requestText : undefined,
     source,
+    false,
+    auth,
   )
   if (typeof prepared === 'string') {
     return { bail: prepared }
@@ -886,6 +927,24 @@ const fusedCreate = async (
     ? undefined
     : prepared.settle(result, asBytes && !isShadow && !isCommitted(result[0]))
   return { data, read, result, state: prepared.state }
+}
+
+/**
+ * `generatePasswordSaltHash` of the operation's password (auth/strategies/local), as upstream's
+ * registerLocalStrategy / writeDocument call it: its password validation, `randomBytes` salt and
+ * pbkdf2 hash (FUSED_WRITES.md section 16). A string: it threw (the exact lane throws upstream's
+ * error, after the operation's earlier steps).
+ */
+const hashPassword = async (args: Any, password: string) => {
+  try {
+    return await generatePasswordSaltHash({
+      collection: args.collection.config,
+      password,
+      req: args.req,
+    })
+  } catch {
+    return 'auth:password'
+  }
 }
 
 /**
@@ -1013,7 +1072,9 @@ const shadowCreate = async (checked: CheckedCreate, args: Any, exact: Exact, asB
   installReplay()
   installObjectIdReplay(checked.target.objectIdClass)
   installBsonObjectIdReplay(checked.target.rowIdClass)
-  const tapes = createReplayTapes()
+  installRandomBytesReplay()
+  // an auth create's salt (`crypto.randomBytes`) is replayed too
+  const tapes = createReplayTapes({ isRandomReplayed: Boolean(checked.isRegistering) })
   const dataBefore = structuredClone(args.data)
   const contextBefore = structuredClone(args.req.context)
   let outcome: Awaited<ReturnType<typeof fusedCreate>> | undefined
@@ -1484,6 +1545,34 @@ const checkByID = (name: ByIDName, args: Any) => {
     count(stats.ineligible, 'upload:delete')
     return undefined
   }
+  // an auth collection (section 16): updates only; one with a password hashes it
+  let password: CheckedByID['password']
+  if (plan.auth) {
+    if (!isUpdate || plan.uploadKeys) {
+      count(stats.ineligible, isUpdate ? 'auth:upload' : 'auth:delete')
+      return undefined
+    }
+    const isSavingDraft = Boolean(
+      args.draft && hasDraftsEnabled(collection.config) && data._status !== 'published',
+    )
+    // utilities/update.ts `shouldSavePassword` (beforeValidate leaves `data.password` as given)
+    if (plan.auth.isLocal && !isSavingDraft && data.password) {
+      if (typeof data.password !== 'string') {
+        return guard('auth:password')
+      }
+      const user = req.user
+      const sid =
+        plan.auth.useSessions &&
+        user?.collection === collection.config.slug &&
+        String(user.id) === String(id)
+          ? user._sid
+          : undefined
+      if (sid !== undefined && typeof sid !== 'string') {
+        return guard('auth:sid')
+      }
+      password = { sid, value: data.password }
+    }
+  }
   if (plan.uploadKeys) {
     const reason = isUpdate ? uploadUpdateGuard(args, plan.uploadKeys) : uploadDeleteGuard(args)
     if (reason !== undefined) {
@@ -1551,6 +1640,7 @@ const checkByID = (name: ByIDName, args: Any) => {
   return {
     accessWhere,
     isUploadDelete: !isUpdate && Boolean(plan.uploadKeys),
+    password,
     payload,
     read,
     target,
@@ -1559,7 +1649,7 @@ const checkByID = (name: ByIDName, args: Any) => {
 
 /** What preparing and running a fused updateByID / deleteByID produced (a string: a bail). */
 const fusedByID = async (
-  { accessWhere, read: checkedRead, target }: CheckedByID,
+  { accessWhere, password, read: checkedRead, target }: CheckedByID,
   name: ByIDName,
   args: Any,
   isShadow: boolean,
@@ -1578,7 +1668,14 @@ const fusedByID = async (
       return { bail: 'populate:unserved' }
     }
   }
-  const prepared = await target.prepareByID(name, args, unserved, accessWhere)
+  // writeDocument's hash of the new password (taken before the native call: it does not depend on
+  // the stored document)
+  const hashed = password ? await hashPassword(args, password.value) : undefined
+  if (typeof hashed === 'string') {
+    return { bail: hashed }
+  }
+  const auth = hashed && { ...hashed, sid: password?.sid }
+  const prepared = await target.prepareByID(name, args, unserved, accessWhere, auth)
   if (typeof prepared === 'string') {
     return { bail: prepared }
   }
@@ -1669,7 +1766,9 @@ const shadowByID = async (
   installReplay()
   installObjectIdReplay(checked.target.objectIdClass)
   installBsonObjectIdReplay(checked.target.rowIdClass)
-  const tapes = createReplayTapes()
+  installRandomBytesReplay()
+  // a password update's salt (`crypto.randomBytes`) is replayed too
+  const tapes = createReplayTapes({ isRandomReplayed: Boolean(checked.password) })
   const dataBefore = args.data === undefined ? undefined : structuredClone(args.data)
   let contextBefore: Any
   try {
@@ -1953,6 +2052,10 @@ const checkBulk = (name: BulkName, args: Any) => {
   }
   if (plan.uploadKeys) {
     count(stats.ineligible, isUpdate ? 'upload:updateMany' : 'upload:delete')
+    return undefined
+  }
+  if (plan.auth) {
+    count(stats.ineligible, 'auth:bulk')
     return undefined
   }
   if (!isUpdate && plan.hasScheduledPublish) {
@@ -2663,7 +2766,9 @@ const sessionsOwnFunctions = new Set<unknown>(
 /**
  * Why `applyUserReadAccess` (afterRead) could run a user function or read the database on
  * `fields`, if it could: then it could see that upstream's transaction is not there. Payload's
- * own functions (the `sessions` field's, row ids) run on both lanes alike.
+ * own functions (the `sessions` field's, row ids) run on both lanes alike, and so do compiled
+ * field read access functions (FN_COMPILE_CONTRACT.md: what compiles reads no database and calls
+ * nothing; `applyUserReadAccess` still calls the function itself).
  */
 const afterReadUserCode = (fields: Any[], isPopulating: boolean): string | undefined => {
   for (const field of fields) {
@@ -2674,7 +2779,11 @@ const afterReadUserCode = (fields: Any[], isPopulating: boolean): string | undef
       return 'auth:afterRead:hooks'
     }
     const read = field.access?.read
-    if (read !== undefined && !sessionsOwnFunctions.has(read)) {
+    if (
+      read !== undefined &&
+      !sessionsOwnFunctions.has(read) &&
+      !(typeof read === 'function' && isCompiled(read))
+    ) {
       return 'auth:afterRead:access'
     }
     const defaultValue = field.defaultValue
