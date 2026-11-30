@@ -2214,3 +2214,88 @@ exact lane throws). The result read is the fused read core's (FUSE_CONTRACT.md s
 collections). Corpus group `upload update` (12: 10 equal, 2 bails by design: refused stored
 filenames) and the lane suite test/__rs/fuse-writes-lane/uploads (fused metadata updates leave
 the files alone; writes touching the file stay exact) at 0 differences in both modes.
+
+## 15. Session updates of refresh and logout (WP-AR, 2026-11-29)
+
+`refreshOperation` and `logoutOperation` (auth/operations/refresh.ts, logout.ts) run their
+database part fused: dispatch `fuseRefresh` / `fuseLogout` (src/fuse-write/index.ts, called by the
+`refresh` / `logout` drop-ins of src/ops-global), target `prepareSessions` / `runSessions`
+(src/fuse-write/mongo.ts), driver `crates/payload-fuse-write/src/auth.rs` (`op: 'authSessions'`),
+prepare `prepare_session_update` (prepare/auth.rs). `PAYLOAD_RS_FUSE_AUTH=off` keeps both on the
+exact lane (perf variant `rs-auth-off`).
+
+Upstream sends, inside a mongoose transaction: refresh `findOne` of the user, `extendSession`'s
+`db.updateOne` of the whole user document (`{ ...user, sessions: removeExpiredSessions(sessions),
+updatedAt: null }`, `returning: false`), a second `findOne`, then JWT signing, `applyUserReadAccess`
+and the commit; logout `findOne`, `db.updateOne` of the whole document with the session (or all
+sessions) removed and `updatedAt: null`, the commit. db-mongodb sends the document as mongoose's
+cast of every key (`Model.updateOne(query, data)`: `$set` of each schema path), so mongoose casts
+the whole `sessions` array on every update, and the array grows with every login.
+
+- **Statements**, in one Rust-owned transaction: the `findOne` of `{ id: { equals } }` (db-mongodb's
+  `buildQuery`, mongoose's cast, a sentinel template per model); on its document the session
+  change and the `$set` of the whole document exactly as upstream builds it: db-mongodb's read
+  transform (`read_document`, the `findOne` result), the change in JS semantics (`find` / `filter`
+  by `id`, `new Date(Date.now() + tokenExpiration * 1000)` with `TimeClip`, `expiresAt` compared as
+  time values, `removeExpiredSessions` against its own `new Date()`), the write transform
+  (`updatedAt: null` deletes the key) and mongoose's `castUpdate` on the collection's schema
+  (`cast_set_update`). refresh sends it as `findAndModify` (`new: true`): its value is the
+  document the second `findOne` reads in the same transaction (no trash, see the guards), through
+  the collection's read transform plan; the transaction stays open while JS signs the token and
+  runs `applyUserReadAccess` (upstream's functions, upstream's order), then commits (an error
+  before the commit aborts it and is thrown, as upstream's `killTransaction`). logout sends the
+  `update` command and commits in the same native call. The stored document is byte for byte the
+  one upstream's update leaves (the same `$set`); the command differs only in refresh's
+  `findAndModify` standing for `update` + `findOne`.
+- **Plan**: a storage plan (`buildWritePlan({ isStorageOnly: true })`): the fields and the
+  mongoose schema only, without hooks, access, defaults or validators (a database-level write runs
+  none of them); richText is ineligible there.
+- **Readings** (taken by JS in upstream's order): refresh `extendSession`'s `Date.now()` and
+  `removeExpiredSessions`' `new Date()`, then mongoose's `now` of `updateOne`
+  (`_setTimestampsOnUpdate`, schemas with timestamps); logout the latter only. jwtSign's reading
+  happens in JS after the native call, as upstream's after the second `findOne`.
+- **Guards**: an auth collection with `useSessions`, no `disableLocalStrategy`, no `trash`; `req`
+  accepted, no `transactionID`, not a validation request (`assertNoValidationWrite` throws);
+  `req.user` of the collection with an ObjectId id; refresh: a `_sid`, no `beforeOperation`,
+  `refresh`, `afterRead`, `afterRefresh` or `afterOperation` hooks, and an afterRead without user
+  code or I/O (the user functions in it would otherwise run without upstream's transaction): no
+  field `afterRead` hooks, no field read access other than the `sessions` field's own, no function
+  `defaultValue` other than Payload's own (the `sessions` rows' `createdAt`, row ids), no virtual,
+  richText, join or block references, relationships only at depth 0 (REST `auth.depth`, GraphQL 0);
+  logout: no `afterLogout` hooks, a `_sid` unless `allSessions`. Bails (the transaction aborted,
+  the exact lane reruns): no stored user, no session of the `_sid` (refresh's `Forbidden`), a
+  session row that is not an object, an `expiresAt` that is not an ISO date string, any cast the
+  prepare does not model.
+- **Shadow**: the fused lane runs first with its readings on the tapes and reads the user document
+  inside its transaction, which it aborts (refresh: before the JS signing, which then runs on the
+  aborted read); then the exact lane with the readings replayed. Compared: the result (canonical,
+  the refreshed token included), the stored user document after the exact lane's commit (canonical
+  extended JSON), reading counts.
+
+Lane suite: test/__rs/fuse-auth (REST and GraphQL refresh, expired sessions dropped, one / all
+sessions logged out, a refresh of a logged out session, hooked and field-access collections on
+the exact lane), 8/8 on the TS engine, the Rust engine and with `PAYLOAD_RS_FUSE_WRITES=shadow`
+(0 differences).
+
+Measured (test/__rs/perf, MongoDB 8.2 rs0, 1k posts, release addon, packed install verified
+against the builds, CPUs 16-31, inside a heavy-run slot, category `auth`, 3 interleaved rounds of
+`ts`, `rs` and `rs-auth-off` (the code path before this work); `ts/<engine>`, geometric mean of
+the per-round ratios, 95% interval over the rounds; the machine's load average swung between 7
+and 250 during the run, so some intervals are wide):
+
+| scenario                    | shape   | before (`rs-auth-off`) | after (`rs`)     | medians ms ts / rs / before |
+| --------------------------- | ------- | ---------------------- | ---------------- | --------------------------- |
+| `POST /users/refresh-token` | typical | 0.84 [0.61-1.15]       | 1.49 [0.72-3.07] | 6.68 / 4.01 / 7.29          |
+|                             | complex | 1.20 [0.51-2.85]       | 1.78 [1.50-2.12] | 5.42 / 3.20 / 5.29          |
+|                             | hooks   | 0.89 [0.76-1.06]       | 1.62 [1.56-1.67] | 5.15 / 3.14 / 5.68          |
+| `POST /users/logout`        | typical | 1.15 [0.22-6.02]       | 1.80 [0.44-7.35] | 6.40 / 4.92 / 7.12          |
+|                             | complex | 1.14 [1.02-1.27]       | 1.35 [1.09-1.66] | 6.07 / 4.66 / 5.60          |
+|                             | hooks   | 1.04 [0.90-1.19]       | 1.36 [1.05-1.75] | 5.70 / 4.70 / 5.52          |
+
+Category geomeans (`ts/<engine>`): REST typical 1.06 → 1.36, complex 1.22 → 1.42, hooks
+1.13 → 1.38; the whole category (local, REST, GraphQL) typical 1.02 → 1.13, complex 1.15 → 1.22,
+hooks 1.12 → 1.19. The other auth scenarios are unchanged: login and resetPassword (95-210 ms)
+are bound by pbkdf2, the same JS on both engines; forgotPassword runs `payload.update` of the auth
+collection (auth collections are not eligible for the fused updates); unlock is a `findOne` and an
+empty transaction (`loginAttempts` 0); `me`, `auth (JWT)` and `meUser` are reads. GraphQL has no
+refresh or logout scenario.
