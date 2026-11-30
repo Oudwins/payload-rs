@@ -733,9 +733,7 @@ the enum rejects), plus the plan's ineligibility for `pattern`. The corpus is 44
 absent required key, a string json, a null group, an update whose stored document lacks a
 defaulted array), 0 differences.
 
-## 13. Dispatch, drivers and the write lane-shadow (WP-H, WP-J, WP-K, WP-L, WP-O, WP-P, WP-S, WP-U, WP-V, WP-W, status 2026-11-27)
-
-## 13. Dispatch, drivers and the write lane-shadow (WP-H, WP-J, WP-K, WP-L, WP-O, WP-P, WP-S, WP-U, WP-V, WP-X, status 2026-11-27)
+## 13. Dispatch, drivers and the write lane-shadow (WP-H, WP-J, WP-K, WP-L, WP-O, WP-P, WP-S, WP-U, WP-V, WP-W, WP-X, status 2026-11-27)
 
 Built and on by default since WP-K (`PAYLOAD_RS_FUSE_WRITES=off` restores the exact lane for
 every write; WP-J's default-on commit was held until update-many / delete-many were fused, see
@@ -2056,14 +2054,15 @@ write prepare and src/fuse's MongoDB target).
      restoreVersion's `afterChange` inputs for the committed path (`data` the result,
      `previousDoc` `prevDocWithLocales`).
      Guards: no `transactionID` / `disableTransaction` / `select`, not a validation request, an
-     ObjectId id, versions, no trash (`deletedAt` throws upstream), `draft` only with drafts. Bails in
+     ObjectId id, versions, no trash (`deletedAt` throws upstream), `draft` only with drafts, no
+     upload collection (ineligible `upload:restore`: `runStoredFileRestore` stays upstream's). Bails in
      the prepare: a non-draft restore of a string `_status` with `localizeStatus`
      (`restore:statusString`) or without `_status` on a drafts collection (`restore:status`).
      `PAYLOAD_RS_FUSE_RESTORE=off` keeps restores on the exact lane (a measurement switch). The Local
      API passes no `draft`: draft restores come from REST (`?draft=true`) and the operation itself.
-- **`restoreGlobalVersion` is not fused**: there are no fused global writes at all (src/fuse-write
-  serves collections only; `updateGlobal` runs crates/payload-core-ops-global), so a global
-  restore lane would first need the global write plan, prepare and drivers.
+- **`restoreGlobalVersion` is not fused**: the fused global writes (section 14, WP-AO) serve
+  `updateGlobal` without drafts only; a global restore lane would need its own version read and a
+  restore prepare for globals on top of that write plan, prepare and driver.
 - **Draft reads without `overrideAccess`** (FUSE_CONTRACT.md section 3, src/fuse/access.ts
   `draftReadPermissions`): the `draft:access` guard is now taken only when a function
   `getEntityPermissions` calls for the version paths is not compiled, bails or is sampled.
