@@ -2582,3 +2582,139 @@ are bound by pbkdf2, the same JS on both engines; forgotPassword runs `payload.u
 collection (auth collections are not eligible for the fused updates); unlock is a `findOne` and an
 empty transaction (`loginAttempts` 0); `me`, `auth (JWT)` and `meUser` are reads. GraphQL has no
 refresh or logout scenario.
+
+## 16. The hooked write lane (WP-AW, 2026-11-30)
+
+`create`, `updateByID` and `deleteByID` of a collection whose write path holds user hooks
+(`src/fuse-write/hooked.ts`, `hookedPlan.ts`, `hookedMongo.ts`; Rust `crates/payload-fuse-write`
+`hooked`). The write counterpart of the hooked read lane (FUSE_CONTRACT.md section 11): the hooks
+stay JS and run where upstream runs them, on the live objects, and only the transaction and the
+database step change.
+
+- **Taken** when the fused lanes refused the call (`ops-write/index.ts`: the fused lane, then this
+  one, then the exact lane; also for the REST byte lanes' `create` / `updateByID`) and the hooked
+  plan is eligible: the collection is not auth, upload, trash, custom-ID, join or drafts, the config
+  has no localization and no `afterError` hooks, and every user function the operation may call
+  while the transaction is open cannot reach `req` (below). Per call: the arguments the lane serves
+  (others only with upstream's defaults: `autosave: false`, `disableTransaction: false`, ...), an
+  accepted `req` without a `transactionID` or `file`, a plain `data`, a fused write target.
+  `PAYLOAD_RS_FUSE_HOOKED_WRITES=off` (and `PAYLOAD_RS_FUSE_WRITES=off`) turns it off.
+- **Owner decision D3 / D4: a transaction user code can share stays on mongoose.** User code shares
+  a transaction through `req`, so `hookedPlan.ts` requires of every user function that runs while
+  the Rust-owned transaction is open (collection hooks of the operation, field hooks, field access,
+  `validate`, function `defaultValue` / `filterOptions`, collection access, and the read path of
+  every collection the result's population reaches through relationship and upload fields,
+  transitively) that it is Payload's own, a compiled D5 function, or a function whose source parses
+  (`fnIrParameters`, no rest parameter, no `arguments` / `eval` / `this`) and whose argument
+  object is destructured with fixed keys other than `args` (the operation hooks' `args.req`), with
+  `req` only read through the members the fn-ir analysis captures (`req.user`, `req.locale`, ...;
+  it rejects `req.payload`, `req.transactionID` and `req` as a whole value). Rich text nodes may
+  reference any collection: the plan lists the collections whose read path passes
+  (`richTextReach`), and a document whose rich text references another one (or holds a block node)
+  has its transaction turned back into upstream's mongoose one before the database step (nothing
+  was written in it yet), so its population runs there. Residual: a hook that kept `req` from an
+  earlier one (a closure or a global) and passes it to Payload inside the operation runs those calls
+  in the Rust-owned transaction, through the driver lane's reads and mongoose's patched collection
+  calls (mongo-driver/rustTxn.ts).
+- **Transaction.** With `beforeOperation` hooks that cannot reach `req` (or none), the lane begins a
+  Rust-owned transaction (`RustSession`, the `payload.db.sessions` entry of a new
+  `req.transactionID`) before them, where upstream calls `initTransaction`. Otherwise
+  `beforeOperation` runs in upstream's mongoose transaction (`initTransaction` itself), and
+  afterwards, if no statement ran in it (`session.transaction.isStarting`), the lane ends it
+  client-side and begins a Rust-owned one under the same id; if one ran (a hook shared it), the
+  operation continues on the exact lane in it. Payload's own reads inside the operation (population,
+  validators, the stored document) run in the Rust-owned transaction on the driver lane, and its
+  commit / rollback are upstream's `commitTransaction` / `killTransaction` (db-mongodb's call
+  `RustSession.commitTransaction` / `abortTransaction`). The operation's own `initTransaction`
+  finds the id, so the lane commits after the operation returns (as `shouldCommit` would, after
+  `afterOperation`).
+- **Order of a call**: upstream's statements in upstream's order, copied from create.ts,
+  updateByID.ts + utilities/update.ts and deleteByID.ts for the configurations the lane serves
+  (no publication status, draft save, password, files, localization): `buildBeforeOperation`,
+  access, the stored read (`getLatestCollectionVersion` / `findOne`), `checkDocumentLockStatus`,
+  the field traversals (upstream's `beforeValidate`, `beforeChange`, `afterChange`; `afterRead`
+  through WP-AN's `hookedAfterRead`), the collection hook loops, `buildAfterOperation`, with
+  upstream's `await`s between the user functions (the lane suite's probes below check the ticks).
+- **The database step** runs as one native call in the Rust-owned transaction
+  (`fuseWriteMongoHooked`), from WP-I's prepare in a statements-only mode (`st`: the write
+  transform and mongoose's casting of beforeChange's result, with a storage plan that includes
+  the versions, writePlan.ts `isStatementsOnly`): create's `payload.db.create` and saveVersion
+  (document insert, version insert, latest flip in one `bulkWrite`; no max-versions find, the id is
+  generated), updateByID's `payload.db.updateOne` and saveVersion (`findAndModify` of the `$set`,
+  the version of the document it returned, its insert and latest flip in one `bulkWrite`,
+  `enforceMaxVersions`' find and delete). The clock readings and ObjectIds are taken in JS in
+  upstream's order; the result BSON goes through db-mongodb's own read transform. A step the
+  native call does not run (a prepare bail, a server error) aborted the transaction: the lane
+  begins a new one under the same id and runs upstream's step there (the operations wrote nothing
+  before their step). deleteByID's step is `deleteCollectionVersions`, `payload.db.deleteOne` and
+  `deleteUserPreferences` (the versions `delete`, `findAndModify` with `remove`, the preferences
+  `delete`, in that order; with a select upstream's calls run in the Rust-owned transaction).
+- **Afterwards**: arguments returned by `beforeOperation` that the lane does not serve, or a shared
+  mongoose transaction, continue on the exact lane after the hooks (the core write operations'
+  `afterBeforeOperation`, `coreOpsWriteBinding` API version 2), in the operation's transaction,
+  which the lane commits.
+- **Shadow mode** (`PAYLOAD_RS_FUSE_WRITES=shadow`): the native step runs in a transaction of its
+  own with its readings on the replay tapes, reads the document and its versions and aborts; then
+  upstream's step runs in the operation's transaction with the readings replayed. Compared: the
+  result (canonical), the stored state (read in the operation's transaction), the readings. The
+  operation continues with upstream's result. Hooks run once.
+- **Counters**: `hits['create:hooked' | 'updateByID:hooked' | 'deleteByID:hooked']`, the shadow's
+  `hits['hooked:step']`, `bails['hooked:*']` (`beforeOperation`, `args`, the native step's bails,
+  `richText:references`), `guards['hooked:*']`, `ineligible['hooked:*']`.
+
+Measurement switch: `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream` runs upstream's database steps in
+the Rust-owned transaction (mongoose casting, the driver lane's reads and mongoose's patched
+collection calls) instead of the native step; perf engine variants `rs-hooked-writes-off` and
+`rs-hooked-writes-upstream`.
+
+Lane suite: test/__rs/fuse-hooked-writes (collection hooks of every write kind, synchronous and
+async, field hooks on text, number, relationship, group, array, blocks, named and unnamed tabs and
+row fields, field read / update access, a function default value, a validator, hidden fields,
+population with the related collection's hooks, a `beforeOperation` that reads `args`, one that
+cannot, one that shares the transaction, one that returns arguments the lane does not serve, a hook
+reading `req`, an unversioned collection, validation errors, a throwing `afterChange` (rolled
+back), missing documents, concurrent creates; the stored documents and versions at the end). The
+hook calls, their order, their arguments, the results and the stored state equal a golden
+recorded on the TS engine (`PAYLOAD_ENGINE=ts RECORD_GOLDEN=1`); microtask probes started by
+hooks log where they end among the later hook calls, so an extra `await` between two hooks fails
+it (checked: an `await null` before create's `afterChange` traversal fails `create depth 0`). It
+passes on `ts`, the default, `PAYLOAD_RS_FUSE_WRITES=shadow` (0 differences),
+`PAYLOAD_RS_FUSE_HOOKED_WRITES=off` and `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream`.
+
+Measured (test/__rs/perf, MongoDB 8.2 rs0 on its own port, `hooks` shape, 1k posts, release addon,
+packed install verified against the builds, CPUs 16-31, in a heavy-run slot, categories create,
+update, partial-update and delete on local, REST and GraphQL, 3 interleaved rounds of `ts`,
+`rs-hooked-writes-off` (before this work), `rs-hooked-writes-upstream` (the lane with upstream's
+database steps in its Rust-owned transaction) and `rs`; `ts/<engine>`, the geometric mean over the
+category's scenarios per round, then over the rounds with a 95% t interval; the machine's load
+average was 150-330 during the runs, which widens some intervals):
+
+| surface | category       | before (`off`)   | upstream steps   | after (`rs`)     |
+| ------- | -------------- | ---------------- | ---------------- | ---------------- |
+| local   | create         | 1.12 [1.07-1.16] | 1.11 [1.01-1.21] | 1.58 [1.25-1.99] |
+| local   | update         | 1.03 [0.97-1.09] | 1.06 [0.99-1.14] | 1.26 [1.21-1.33] |
+| local   | partial-update | 0.97 [0.92-1.02] | 1.07 [1.01-1.14] | 1.48 [1.38-1.59] |
+| local   | delete         | 0.96 [0.91-1.01] | 0.97 [0.88-1.06] | 1.07 [1.01-1.13] |
+| rest    | create         | 1.01 [0.90-1.12] | 1.04 [0.86-1.27] | 1.28 [1.11-1.47] |
+| rest    | update         | 1.00 [0.97-1.03] | 1.05 [0.97-1.14] | 1.19 [0.89-1.60] |
+| rest    | partial-update | 0.94 [0.90-0.99] | 1.07 [1.00-1.15] | 1.40 [1.28-1.54] |
+| rest    | delete         | 1.01 [0.95-1.07] | 1.12 [1.10-1.13] | 1.16 [1.10-1.23] |
+| graphql | create         | 1.11 [0.91-1.37] | 1.13 [0.93-1.39] | 1.38 [1.11-1.73] |
+| graphql | partial-update | 1.02 [0.95-1.09] | 1.12 [0.86-1.45] | 1.56 [1.30-1.88] |
+| graphql | delete         | 1.04 [0.74-1.47] | 1.07 [0.72-1.59] | 1.28 [0.95-1.71] |
+
+Per scenario (`ts/rs`, medians ms ts / before / rs): local `create` 1.53 (9.00 / 8.12 / 5.84),
+`create (title only)` 1.98, `create depth 1` 1.87, `update scalar field` 1.55 (11.39 / 11.24 /
+6.96), `update by id (whole document)` 1.55, `update group sub-field` 1.63, `delete by id` 1.26
+(6.96 / 7.08 / 5.48); REST `POST /posts` 1.68 (11.76 / 11.02 / 7.01), `PATCH /posts/:id (one
+field)` 1.40, `DELETE /posts/:id` 1.27; GraphQL `createPost` 1.91, `updatePost` 1.56,
+`deletePost` 1.28. The categories include what the lane does not serve: `duplicate`, `update
+many` and `delete many` (bulk), which stay on the exact lane (0.89-1.09, within the spread of the
+before column).
+
+**Decided by measurement**: the Rust-owned transaction with upstream's database calls (mongoose
+casting, the Node driver's commands sent through the Rust client, the driver lane's reads) gives
+1.04-1.12 over the exact lane, as the D4 I/O-only prototype did (section 1); the native step (WP-I's
+cast and write transform, the statements merged, no mongoose or Node driver work on the JS thread)
+gives the rest. The JS work left per write is the hooks themselves and Payload's traversals, which
+run where upstream runs them.
