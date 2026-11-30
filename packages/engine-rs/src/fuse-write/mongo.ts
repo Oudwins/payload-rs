@@ -2164,7 +2164,10 @@ const newDocument = async (lane: DriverLane, Model: Any, data: Any) => {
   return { doc, obj }
 }
 
-const globalTemplates = new WeakMap<object, Promise<string | Uint8Array>>()
+const globalTemplates = new WeakMap<
+  object,
+  { key: string; template: Promise<string | Uint8Array> }
+>()
 
 /**
  * The cast filters of a global's `updateGlobal` statements, as db-mongodb builds them and mongoose
@@ -2172,14 +2175,16 @@ const globalTemplates = new WeakMap<object, Promise<string | Uint8Array>>()
  * locks of `checkDocumentLockStatus({ globalSlug })`, `mf` `enforceMaxVersions`' find (db-mongodb
  * `findGlobalVersions` with `limit: 1, page: max + 1, pagination: false, sort: '-updatedAt'`, as the
  * driver lane sends it), `md` its `deleteVersions({ globalSlug })` with the sentinel date `ms`.
+ * Rebuilt when `max` changes (a config's `versions` may be replaced at runtime, as `byIDTemplate`).
  */
 const globalTemplate = (lane: DriverLane, globalConfig: Any) => {
-  let template = globalTemplates.get(globalConfig)
-  if (!template) {
-    template = buildGlobalTemplate(lane, globalConfig).catch(() => 'template')
-    globalTemplates.set(globalConfig, template)
+  const key = globalConfig.versions ? String(getVersionsMax(globalConfig)) : ''
+  let cached = globalTemplates.get(globalConfig)
+  if (!cached || cached.key !== key) {
+    cached = { key, template: buildGlobalTemplate(lane, globalConfig).catch(() => 'template') }
+    globalTemplates.set(globalConfig, cached)
   }
-  return template
+  return cached.template
 }
 
 const buildGlobalTemplate = async (lane: DriverLane, globalConfig: Any) => {

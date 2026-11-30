@@ -1257,6 +1257,11 @@ const checkRestore = (args: Any) => {
     count(stats.ineligible, plan.reason)
     return undefined
   }
+  if (plan.uploadKeys) {
+    // restoreVersion's stored-file restore (`runStoredFileRestore`) stays upstream's
+    count(stats.ineligible, 'upload:restore')
+    return undefined
+  }
   const readPlan = getCollectionPlan(collection, payload)
   if (!readPlan.eligible) {
     count(stats.ineligible, `read:${readPlan.reason}`)
