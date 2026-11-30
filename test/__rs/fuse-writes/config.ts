@@ -34,6 +34,12 @@ export default buildConfigWithDefaults({
         fields: [{ name: 'name', type: 'text' }],
       },
       {
+        // an auth collection without the local strategy: creates hash nothing
+        slug: 'accounts',
+        auth: { disableLocalStrategy: true },
+        fields: [{ name: 'name', type: 'text' }],
+      },
+      {
         slug: 'authors',
         fields: [
           { name: 'name', type: 'text', required: true },

@@ -1522,7 +1522,134 @@ const duplicateCases = (f: Fixtures): Case[] => [
   },
 ]
 
+/**
+ * Auth collections (FUSED_WRITES.md section 16): registerLocalStrategy's data and email lookup, the
+ * email hook, the account lock and reset fields, a password update's hash and sessions.
+ */
+const authCases = (): Case[] => {
+  const future = new Date('2099-01-01T00:00:00.000Z')
+  const past = new Date('2001-01-01T00:00:00.000Z')
+  let stored = 0
+  const storedUser = (extra: Record<string, unknown> = {}) => ({
+    raw: {
+      createdAt: past,
+      email: `stored${++stored}@writes.test`,
+      hash: 'pbkdf2-sha256-v1:00',
+      loginAttempts: 0,
+      salt: 'aa',
+      updatedAt: past,
+      ...extra,
+    },
+  })
+  const sessions = [
+    { id: 'live', createdAt: past, expiresAt: future },
+    { id: 'old', createdAt: past, expiresAt: past },
+  ]
+  const users: Omit<Case, 'collection'>[] = [
+    { name: 'auth: create', data: { name: 'A', email: 'a@writes.test', password: 'secret' } },
+    {
+      name: 'auth: create trims and lowercases',
+      data: { email: '  MiXed@Writes.TEST ', password: 'secret' },
+    },
+    {
+      name: 'auth: create with hidden and lock fields',
+      data: {
+        email: 'hidden@writes.test',
+        hash: 'h',
+        lockUntil: '2099-01-01T00:00:00.000Z',
+        loginAttempts: 7,
+        password: 'secret',
+        resetPasswordExpiration: '2099-01-01T00:00:00.000Z',
+        resetPasswordToken: 't',
+        salt: 's',
+      },
+    },
+    {
+      name: 'auth: create registered (other case)',
+      data: { email: 'FUSE@writes.test', password: 'secret' },
+    },
+    { name: 'auth: create invalid email', data: { email: 'nope', password: 'secret' } },
+    { name: 'auth: create short password', data: { email: 'short@writes.test', password: 'ab' } },
+    { name: 'auth: create without password', data: { email: 'none@writes.test' } },
+    { name: 'auth: create without email', data: { password: 'secret' } },
+    {
+      name: 'auth: create with a session row',
+      data: {
+        email: 'session@writes.test',
+        password: 'secret',
+        sessions: [
+          {
+            id: 's1',
+            createdAt: '2020-01-01T00:00:00.000Z',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+          },
+        ],
+      },
+    },
+    {
+      name: 'auth: create with a session row without createdAt',
+      data: {
+        email: 'session2@writes.test',
+        password: 'secret',
+        sessions: [{ id: 's1', expiresAt: '2099-01-01T00:00:00.000Z' }],
+      },
+    },
+    {
+      name: 'auth: create non-ascii email',
+      data: { email: 'Ünï@writes.test', password: 'secret' },
+    },
+    { name: 'auth: update name', data: { name: 'B' }, seed: storedUser() },
+    { name: 'auth: update email', data: { email: ' New@Writes.TEST ' }, seed: storedUser() },
+    { name: 'auth: update password', data: { password: 'new-secret' }, seed: storedUser() },
+    {
+      name: 'auth: update password ends the sessions',
+      data: { password: 'new-secret' },
+      seed: storedUser({ sessions }),
+    },
+    {
+      name: 'auth: update password as another user',
+      data: { password: 'new-secret' },
+      seed: storedUser({ sessions }),
+      user: true,
+    },
+    { name: 'auth: update empty password', data: { name: 'C', password: '' }, seed: storedUser() },
+    { name: 'auth: update short password', data: { password: 'ab' }, seed: storedUser() },
+    {
+      name: 'auth: update lock fields',
+      data: { lockUntil: '2030-01-01T00:00:00.000Z', loginAttempts: 2 },
+      seed: storedUser({ sessions }),
+    },
+    {
+      name: 'auth: update reset fields',
+      data: { resetPasswordExpiration: '2030-01-01T00:00:00.000Z', resetPasswordToken: 'tok' },
+      seed: storedUser(),
+    },
+    { name: 'auth: update clears the email', data: { email: '' }, seed: storedUser() },
+    {
+      name: 'auth: update of a user seeded through Payload',
+      data: { name: 'D' },
+      seed: { data: { email: 'seeded@writes.test', password: 'secret' } },
+    },
+  ]
+  return [
+    ...users.map((c) => ({ ...c, collection: 'users' })),
+    { name: 'auth without local strategy: create', collection: 'accounts', data: { name: 'x' } },
+    {
+      name: 'auth without local strategy: update with a password',
+      collection: 'accounts',
+      data: { name: 'y', password: 'ignored' },
+      seed: { data: { name: 'x' } },
+    },
+  ]
+}
+
 test.suite('fused writes: write-side corpus', { config: './config.ts' }, () => {
+  test('auth collections', async ({ payload }) => {
+    const f = await fixtures(payload)
+    await runAll(payload, 'auth', authCases(), f)
+    finish('auth')
+  })
+
   test('compiled conditions: creates', async ({ payload }) => {
     const f = await fixtures(payload)
     await runAll(payload, 'conditions create', conditionCreates(), f)

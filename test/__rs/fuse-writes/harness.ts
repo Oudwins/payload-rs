@@ -156,6 +156,8 @@ const modelledClock = [
   'payload/src/collections/operations/utilities/update.ts',
   'payload/src/globals/operations/update.ts',
   'payload/src/collections/operations/restoreVersion.ts',
+  // a password update's removeExpiredSessions
+  'payload/src/auth/sessions.ts',
 ]
 
 type Recording = { clock: number[]; rows: string[] }
@@ -345,9 +347,14 @@ export const runCase = async ({
   // the all-locales publish validation's `fieldValueExists` finds (`limit: 2`, `depth: 0`,
   // `pagination: false`): what they looked up and whether another document holds the value
   const lookups: { conflict: boolean; key: string }[] = []
+  // an auth create's registerLocalStrategy lookup (`limit: 1`, `depth: 0`, `pagination: false`)
+  let registered: { conflict: boolean; email: unknown } | undefined
   const find = payload.find
   payload.find = async function (this: Payload, args: any) {
     const found = await find.call(this, args)
+    if (args.limit === 1 && args.depth === 0 && args.pagination === false && args.where?.email) {
+      registered = { conflict: found.docs.length > 0, email: args.where.email.equals }
+    }
     if (args.limit === 2 && args.depth === 0 && args.pagination === false) {
       const [[path, condition]] = Object.entries(args.where) as [string, any][]
       lookups.push({
@@ -394,7 +401,31 @@ export const runCase = async ({
   const isInvalid =
     'error' in value &&
     value.error instanceof ValidationError &&
-    lookups.some(({ conflict }) => conflict)
+    (lookups.some(({ conflict }) => conflict) || Boolean(registered?.conflict))
+  // an auth collection's password (FUSED_WRITES.md section 16): the dispatch hashes it with
+  // upstream's generatePasswordSaltHash (a failure bails there) and hands the prepare the hash
+  // upstream wrote
+  const authConfig = payload.collections[collection]!.config.auth
+  const isLocalAuth = Boolean(authConfig && !authConfig.disableLocalStrategy)
+  const isDraftSave = Boolean(
+    draft &&
+    payload.collections[collection]!.config.versions?.drafts &&
+    inputData._status !== 'published',
+  )
+  const savesPassword = isLocalAuth && (isCreate || (Boolean(inputData.password) && !isDraftSave))
+  if (
+    savesPassword &&
+    'error' in value &&
+    value.error instanceof ValidationError &&
+    (value.error.data.errors as { path: string }[]).some(({ path }) => path === 'password')
+  ) {
+    return { kind: 'bail', reason: 'auth:password' }
+  }
+  const saved = isCreate
+    ? main?.command.documents[0]
+    : (main?.command.update?.$set ?? main?.command.update)
+  const sid =
+    user && user.collection === collection && String(user.id) === String(id) ? user._sid : undefined
   const ids: [string, string][] = recorded.rows.map((row) => ['row', row])
   if (isCreate && main) {
     ids.push(['document', String(main.command.documents[0]._id)])
@@ -428,6 +459,9 @@ export const runCase = async ({
     req: encodeSnapshot(snapshotRequest(req)),
     translations: req.i18n.translations,
     user: user ? [user.collection, encode(user.id)] : undefined,
+    auth: savesPassword
+      ? { hash: saved?.hash ?? 'stand-in', salt: saved?.salt ?? 'stand-in', sid }
+      : undefined,
   }
   const addon = loadEngineAddon() as Addon
   const out = JSON.parse(addon.fuseWritePrepare(plan, JSON.stringify(request), stored))
@@ -435,6 +469,22 @@ export const runCase = async ({
     return { kind: 'bail', reason: out.bail }
   }
   const diffs: string[] = []
+  if (registered?.conflict) {
+    // the driver looks the email up and bails; upstream throws its ValidationError
+    return canon(out.registered) === canon(registered.email)
+      ? { kind: 'bail', reason: 'auth:registered' }
+      : {
+          diffs: [
+            `registered lookup: upstream ${String(registered.email)}, rust ${out.registered}`,
+          ],
+          kind: 'diff',
+        }
+  }
+  if (canon(out.registered) !== canon(registered?.email)) {
+    diffs.push(
+      `registered lookup:\n  upstream ${String(registered?.email)}\n  rust     ${out.registered}`,
+    )
+  }
   const rustLookups = (out.unique ?? []).map(([path, locale, val]: [string, string, unknown]) =>
     canon([path, locale, deserializeFromEngine(val, [])]),
   )
