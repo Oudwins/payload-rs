@@ -771,7 +771,7 @@ block references; not upload, auth, scheduled publish (`drafts.schedulePublish`)
 no `select` function; WP-A's read plan eligible. **Guards** (per call): inert args and `data` (no Dates yet),
 accepted `req` kinds, no `transactionID`, no `disableTransaction`, no `autosave` (`draft` since
 WP-L, see Drafts below) /
-`duplicateFromID` / `publishAllLocales` / `selectedLocales` / `select` / `req.file`, no `id` in
+`duplicateFromID` (since WP-AT only `duplicate`'s own, see duplicate below) / `publishAllLocales` / `selectedLocales` / `select` / `req.file`, no `id` in
 data; `overrideAccess` or `access.create` compiled and truthy; the result read must be
 buildable (checked before the prepare: field read access compiled per call, population's nested
 finds only on collections that grant read with `true`, see FUSE_CONTRACT.md section 3); target: write and read methods unchanged since
@@ -2067,6 +2067,117 @@ equals `.rs-baseline/mongodb-all.json` (3330 / 164 / 422; test/cli differs by th
 storage emulators absent) with 2810 fused creates compared and 0 lane-shadow differences; the lane
 suites test/__rs/fuse-writes-lane (minimal, typical, rows, unversioned, localized typical with
 blocks) at 0 differences.
+
+**duplicate** (WP-AT, 2026-11-29). `duplicate` (collections/operations/duplicate.ts) is the
+create of `{ ...args, data: args.data || {}, duplicateFromID: id }`; its fused lane is the create
+driver with the source read in front, two native calls on one Rust-owned transaction (dispatch
+`fuseDuplicate` in `src/fuse-write/index.ts`, TS `prepareDuplicate` in `mongo.ts`, drivers
+`crates/payload-fuse-write/src/duplicate.rs` and `ops.rs`):
+
+1. `fuseWriteMongoDuplicateSource`: getDuplicateDocumentData's `getLatestCollectionVersion` in
+   the transaction (with drafts the source's latest version through the by-id template's `lv`, or
+   `latestAccessTemplate` for a where-constraint read access; otherwise, or when there is none,
+   the `findOne` of the source's fused `findByID` request, the read access combined into it);
+   none bails (`duplicate:notFound`: the exact lane throws `NotFound` / `Forbidden`). Then a dry
+   run of the prepare on the source with a counting entropy returns the kinds of readings upstream
+   takes, in its order (`r` row, `c` clock, `d` document, `v` version): the row ids of
+   `beforeDuplicate` and whether `updatedAt` is stamped depend on the source, which JS has not
+   read. A bail or a validation failure aborts here.
+2. JS takes those readings with upstream's generators (`sequenceReadings`; outside the shadow the
+   document's ObjectId is the one the guards took for the result read) and sends the create with
+   the source document (`sd`) on the same transaction: `prepare_duplicate_request` runs
+   getDuplicateDocumentData's steps after the read (`delete createdAt`, `delete id`,
+   `beforeDuplicate`, the depth-0 `afterRead` of a copy: `after_read_original`), then
+   `prepare_create_from` with `duplicatedFromDoc` as `doc` of beforeValidate and beforeChange and
+   `{ ...duplicatedFromDocWithLocales, _status: {} }` (or the document itself when the `_status`
+   field was reached and allowed) as beforeChange's `docWithLocales`; then the create's
+   statements, the result read beside the commit (D11) and the commit, as for a create.
+
+`beforeDuplicate` (`prepare/before_duplicate.rs`) runs Payload's own hooks only, named in the write
+plan (`bd`; `payloadOwnFunctions` now also registers setDefaultBeforeDuplicate's three defaults,
+`defaultBeforeDuplicate`): row ids (`rowId`), authorship's clears (`clear`), `unique` (`` `${value}
+
+- Copy` `` for a non-blank string, ECMAScript `trim`), `localizedUnique` (`req.t('general:copy')`,
+  sent as the request's `copy`), `undefined`; `disableDuplicate` (`dd`) deletes the value. Every own
+  hook is synchronous and the traversals start their fields' promises synchronously, so upstream
+  calls them, and takes the row ids, in document order; the result is the sequential traversal's,
+  including the localized branch's quirks (`localeData`holds only the locales with a result; a
+  localized value that is not an object becomes`{}`, after the hook). Bails: a `null` / primitive
+  row or group (`duplicate:row`, `duplicate:group`), a localized value that is an array or a typed
+  value (`duplicate:localizedShape`), an unknown block of a localized blocks field (upstream throws),
+  a global block row, a hook on a container. A collection status localized (`localizeStatus`)
+  needs nothing more: a create publishes no locales together then (`resolvePublishAllLocales`without a`locale`), so the publication hook documents are `duplicatedFromDoc`.
+
+Guards and ineligibility, besides the create's: the operation's own keys (`id` a 24-hex string),
+`selectedLocales` (`args:options`), `disableDuplicate` on the collection (`duplicate:disabled`:
+upstream's `APIError`), a collection with trash (`duplicate:trash`: getDuplicateDocumentData's read
+has no trash filter), without `overrideAccess` a compiled read access (evaluated with the source
+id before the create access, as upstream; `false` guards, the exact lane throws `Forbidden`); in
+the write plan (`duplicate`, a bail of the prepare) any other `beforeDuplicate` hook
+(`duplicate:beforeDuplicate`: user hooks) and the slug field's (`duplicate:slug`: it marks
+`req.context` for generateSlug's lookup). The TS prepare does not fuse duplicates. A `data` the
+caller did not pass is the operation's own `{}`: the write lane-shadow does not compare it.
+`PAYLOAD_RS_FUSE_DUPLICATE=off` keeps duplicates on the exact lane (perf variant
+`rs-duplicate-off`).
+
+Corpus (`PAYLOAD_ENGINE=ts`; the harness runs upstream's getDuplicateDocumentData with the same
+recorded row ids, then `createOperation({ duplicateFromID })`, and `fuseWritePrepare` op
+`duplicate` with the source as read and upstream's `duplicatedFromDoc`; besides the create's
+comparisons, `duplicatedFromDocWithLocales` after `beforeDuplicate`): group `duplicate` (23: the
+typical shape with and without `data`, new rows, a blank slug, raw sources with rows without ids
+and invalid values, a `duplicates` collection with every unique kind, `disableDuplicate` at the
+top level and in a group, rows in rows and blocks, named and unnamed tabs, a row, unknown blocks,
+pages' blocks, kinds, rich text, drafts from the main document and from a latest draft, as a
+draft, a copy failing validation): 23 equal (19 written, 4 invalid); `localized duplicate` (10:
+localized rows, groups and blocks in en / de / fr, every locale filled, missing localized fields,
+test/versions' localized unique title in an unnamed group (`localizedUnique`, `localizeStatus`),
+an all-locales publish with unique lookups): 9 equal, 1 bail (`duplicate:localizedShape`).
+Lane suite: `should duplicate documents like upstream` (typical at depth 1 and 0, a copy of a
+copy, rows, a missing source, a taken unique value, a where-constraint read access with drafts
+from a latest draft, as a draft, a denied source, REST).
+
+Measured (WP-AT, test/__rs/perf, MongoDB 1k posts, release addon, CPUs 16-31, 4 interleaved rounds
+per cell, `ts`, `rs` and `rs-duplicate-off` (before: duplicates on the exact lane); per scenario
+the geometric mean over the rounds of the median ratios, [95% t interval]). With `--warmup 100`
+(steady state; the first calls of REST and GraphQL run the exact lane while guard sampling checks
+the compiled read access, population's access and the validators: 32 calls each):
+
+| shape   | surface | scenario                  | ts / before      | ts / after       | before / after   |
+| ------- | ------- | ------------------------- | ---------------- | ---------------- | ---------------- |
+| typical | local   | duplicate                 | 1.02 [0.95-1.09] | 2.43 [2.20-2.68] | 2.39 [2.31-2.47] |
+| typical | rest    | POST /posts/:id/duplicate | 0.93 [0.66-1.30] | 2.35 [2.10-2.62] | 2.52 [1.96-3.24] |
+| typical | graphql | mutation duplicatePost    | 1.07 [0.83-1.38] | 1.59 [1.09-2.33] | 1.48 [1.00-2.20] |
+| complex | local   | duplicate                 | 1.03 [0.92-1.16] | 2.18 [1.92-2.47] | 2.11 [2.06-2.17] |
+| complex | rest    | POST /posts/:id/duplicate | 1.01 [0.84-1.22] | 2.04 [1.61-2.57] | 2.01 [1.91-2.13] |
+| complex | graphql | mutation duplicatePost    | 1.02 [0.87-1.20] | 2.17 [2.07-2.28] | 2.12 [1.80-2.51] |
+| hooks   | local   | duplicate                 | 1.08 [0.95-1.22] | 1.04 [0.93-1.17] | 0.97 [0.91-1.02] |
+| hooks   | rest    | POST /posts/:id/duplicate | 1.10 [1.03-1.17] | 1.02 [0.85-1.23] | 0.93 [0.74-1.17] |
+| hooks   | graphql | mutation duplicatePost    | 1.10 [0.94-1.28] | 1.09 [1.06-1.12] | 0.99 [0.86-1.13] |
+
+Medians (ms, ts / after): typical local 10.2 / 4.2, REST 13.0 / 5.7, GraphQL 10.6 / 5.8; complex
+local 17.5 / 8.0, REST 18.3 / 9.5, GraphQL 16.3 / 7.5. The hooks shape stays on the exact lane
+(collection hooks: ineligible). With the suite's default `--warmup 3` (a pass under machine load
+200-300) the local scenarios are the same (typical 2.64 [2.44-2.85] before / after, complex 2.33
+[2.10-2.59]), GraphQL typical 1.71 [1.58-1.85]; complex REST 0.96 [0.73-1.27] and complex GraphQL
+0.84 [0.24-3.02] measure mostly the guard-sampled exact-lane calls (and WP-X's cold JIT of that
+lane in a process whose writes otherwise run fused). The scenario `mutation duplicatePost` is new
+(the mutation's `data` is the create input, `title` required).
+
+Bars (WP-AT's final tree plus 72baaeb3, mongod 8.2 rs0 on :27068, under machine load 200-300): the
+MongoDB harness with `--engine default` 130/135 files clean, with `--fuse shadow --fuse-writes
+shadow` 130/135, 0 lane-shadow differences, 0 fused-write differences (fused duplicates compared:
+5; `duplicate:beforeDuplicate` 8, `duplicate:slug` 3; updateGlobal 19 with the fix): the files
+not clean are test/cli (the worktree path), test/hmr and the emulator suites
+(plugin-import-export's S3, storage-azure, storage-gcs: ECONNREFUSED); the 8 shadow files 0
+divergences (7 clean, test/versions' scheduled-publish timeouts clean when run alone: 153 / 0 / 0);
+SQLite with `--fuse shadow` 0 lane-shadow differences and, compared by repo-relative path, every
+file equal to `.rs-baseline/sqlite-all.json` after solo reruns of the load timeouts except
+test/cli (the path) and test/create-payload-app (baseline failures that time out under load);
+PostgreSQL 129/135 clean, the rest test/cli, the emulator suites and test/create-payload-app
+(hook timeout under load; test/dashboard/documents clean alone); packaging OK; parity 503/503 (twice); glue 33/33; driver lane 4/4; HTTP lanes 18/18; fn-compile
+40/40; the corpus 45/45 (548 cases: 348 written, 126 invalid, 74 bails, 0 differences); the lane
+suites with test/__rs/fuse-globals 137/137 default and with both shadows, the write lane suites
+80/80 on the TS engine.
 
 ## 14. Global updates (WP-AO, 2026-11-29)
 
