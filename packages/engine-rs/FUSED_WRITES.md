@@ -315,7 +315,7 @@ not in `payloadOwnFunctions` / `defaultFieldValidators` (hooks, `validate`, `def
 `access`, `admin.condition`, `filterOptions`) other than the compiled ones of 12.7 (field
 `validate`, field `beforeValidate` / `beforeChange` hooks, a relationship's function
 `filterOptions`, `admin.condition`: WP-AH), custom ID fields, `localization.filterAvailableLocales`,
-`drafts.schedulePublish`, upload collections, auth collections other than section 16's, join fields, blocks (until their discriminators are modelled),
+`drafts.schedulePublish`, upload collections, auth collections other than section 17's, join fields, blocks (until their discriminators are modelled),
 point / code fields, a localized unnamed group (`group:unnamed:localized`: the hooks hand its
 fields `parentIsLocalized || field.localized`, the transforms' `traverseFields` does not), json
 fields whose `jsonSchema` the plan does not convert (`json:jsonSchema:<keyword>`, section 12.6), rich text other than lexical with
@@ -765,7 +765,7 @@ prepare is never a default: it exists to prove the drivers, the transaction and 
 `validate` in `defaultFieldValidators`, or (since WP-P) a compiled `validate` / field
 `beforeValidate` / `beforeChange` hook a lane may use (section 12.7); no `filterOptions`
 function other than a relationship's / upload's (12.7), join, point, virtual field,
-block references; not upload, auth (since WP-AX section 16's creates and updateByID), scheduled publish (`drafts.schedulePublish`), custom ID,
+block references; not upload, auth (since WP-AX section 17's creates and updateByID), scheduled publish (`drafts.schedulePublish`), custom ID,
 no `select` function; WP-A's read plan eligible. **Guards** (per call): inert args and `data` (no Dates yet),
 accepted `req` kinds, no `transactionID`, no `disableTransaction`, no `autosave` (`draft` since
 WP-L, see Drafts below) /

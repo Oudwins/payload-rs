@@ -462,7 +462,7 @@ pub struct WritePlan {
   pub unique_indexes: bool,
   /// An upload collection's URL hooks (`OwnHook::UploadUrlBeforeChange`).
   pub upload_url: Option<UploadUrl>,
-  /// An auth collection (FUSED_WRITES.md section 16).
+  /// An auth collection (FUSED_WRITES.md section 17).
   pub auth: Option<AuthPlan>,
 }
 

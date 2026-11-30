@@ -154,7 +154,7 @@ export type FusedWriteTarget = {
    * `isSplit`: the prepare runs before the promise settles and the op carries its documents (an
    * upload create stages its file between the prepare and `run`, upload.ts); else it runs inside
    * `run`.
-   * `auth`: an auth collection's hashed password (FUSED_WRITES.md section 16).
+   * `auth`: an auth collection's hashed password (FUSED_WRITES.md section 17).
    */
   prepareCreate: (
     args: Any,
@@ -256,7 +256,7 @@ export type FusedWriteTarget = {
 
 /**
  * An auth write's password, hashed where upstream hashes it (`generatePasswordSaltHash`,
- * FUSED_WRITES.md section 16); `sid`: an update with sessions keeps the session of `req.user`
+ * FUSED_WRITES.md section 17); `sid`: an update with sessions keeps the session of `req.user`
  * when it is the updated user.
  */
 export type AuthHash = { hash: string; salt: string; sid?: string }

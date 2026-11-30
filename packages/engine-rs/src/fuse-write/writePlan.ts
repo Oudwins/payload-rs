@@ -194,7 +194,7 @@ export const buildWritePlan = ({
     // `localization.filterAvailableLocales` (a user function) runs on the eligible write paths only
     // in the all-locales publish validation (`resolveValidationLocales`), where the prepare bails
     const localization = payload.config.localization
-    // auth collections (FUSED_WRITES.md section 16): the local strategy's password handling is
+    // auth collections (FUSED_WRITES.md section 17): the local strategy's password handling is
     // the prepare's (`auth`); email verification, API keys and `loginWithUsername` are not
     const auth = isStorageOnly ? undefined : config.auth
     if (

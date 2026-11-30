@@ -6,7 +6,7 @@ import { expect } from 'vitest'
 import { test } from '../../__helpers/int/vitest.js'
 
 /**
- * Auth collections' creates and updates on the fused lane (FUSED_WRITES.md section 16): the
+ * Auth collections' creates and updates on the fused lane (FUSED_WRITES.md section 17): the
  * registered-email lookup and the password hash of a create, the email's lowercase / trim hook,
  * a password update's new hash and kept session, the account lock fields. Run with
  * `PAYLOAD_RS_FUSE_WRITES=shadow` every fused write here is also run on the exact lane and

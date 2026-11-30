@@ -180,7 +180,7 @@ let isRandomInstalled = false
  * `generatePasswordSaltHash` calls through; idempotent): inside a tape with `isRandomReplayed`
  * the bytes are taped (`random`), a replayed value being a copy delivered like the original
  * (synchronously, or to the callback on a later tick). Added for the fused auth writes'
- * lane-shadow (src/fuse-write, FUSED_WRITES.md section 16).
+ * lane-shadow (src/fuse-write, FUSED_WRITES.md section 17).
  */
 export const installRandomBytesReplay = () => {
   if (isRandomInstalled) {

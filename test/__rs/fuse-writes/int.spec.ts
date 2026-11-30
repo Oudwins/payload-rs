@@ -1523,7 +1523,7 @@ const duplicateCases = (f: Fixtures): Case[] => [
 ]
 
 /**
- * Auth collections (FUSED_WRITES.md section 16): registerLocalStrategy's data and email lookup, the
+ * Auth collections (FUSED_WRITES.md section 17): registerLocalStrategy's data and email lookup, the
  * email hook, the account lock and reset fields, a password update's hash and sessions.
  */
 const authCases = (): Case[] => {

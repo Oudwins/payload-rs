@@ -337,7 +337,7 @@ type CheckedCreate = {
   hit: 'create' | 'duplicate'
   /** A duplicate's `data` that only the operation reads (the write lane-shadow does not compare it). */
   isDataUnread?: boolean
-  /** An auth collection with the local strategy: the create hashes `data.password` (section 16). */
+  /** An auth collection with the local strategy: the create hashes `data.password` (section 17). */
   isRegistering?: boolean
   read: FusedRead
   requestText: (req: unknown) => string
@@ -355,7 +355,7 @@ type CheckedCreate = {
 type CheckedByID = {
   accessWhere?: unknown
   isUploadDelete?: boolean
-  /** An auth collection's update that hashes `data.password` (section 16; `sid`: the session kept). */
+  /** An auth collection's update that hashes `data.password` (section 17; `sid`: the session kept). */
   password?: { sid?: string; value: string }
   read: FusedRead
 } & Checked
@@ -403,7 +403,7 @@ const checkCreate = (args: Any, isDuplicate = false) => {
     return undefined
   }
   if (plan.auth) {
-    // an auth collection's create (section 16): registerLocalStrategy hashes `data.password`
+    // an auth collection's create (section 17): registerLocalStrategy hashes `data.password`
     if (isDuplicate || plan.uploadKeys) {
       count(stats.ineligible, isDuplicate ? 'auth:duplicate' : 'auth:upload')
       return undefined
@@ -932,7 +932,7 @@ const fusedCreate = async (
 /**
  * `generatePasswordSaltHash` of the operation's password (auth/strategies/local), as upstream's
  * registerLocalStrategy / writeDocument call it: its password validation, `randomBytes` salt and
- * pbkdf2 hash (FUSED_WRITES.md section 16). A string: it threw (the exact lane throws upstream's
+ * pbkdf2 hash (FUSED_WRITES.md section 17). A string: it threw (the exact lane throws upstream's
  * error, after the operation's earlier steps).
  */
 const hashPassword = async (args: Any, password: string) => {
@@ -1324,7 +1324,7 @@ const checkRestore = (args: Any) => {
     return undefined
   }
   if (plan.auth) {
-    // auth collections are eligible for creates and updateByID only (section 16)
+    // auth collections are eligible for creates and updateByID only (section 17)
     count(stats.ineligible, 'auth:restore')
     return undefined
   }
@@ -1550,7 +1550,7 @@ const checkByID = (name: ByIDName, args: Any) => {
     count(stats.ineligible, 'upload:delete')
     return undefined
   }
-  // an auth collection (section 16): updates only; one with a password hashes it
+  // an auth collection (section 17): updates only; one with a password hashes it
   let password: CheckedByID['password']
   if (plan.auth) {
     if (!isUpdate || plan.uploadKeys) {
@@ -1700,7 +1700,7 @@ const fusedByID = async (
 type FusedByIDOutcome = Awaited<ReturnType<typeof fusedByID>>
 
 const runByID = async (
-  checked: Pick<CheckedByID, 'isUploadDelete' | 'password'> & Checked,
+  checked: Checked & Pick<CheckedByID, 'isUploadDelete' | 'password'>,
   name: 'restoreVersion' | ByIDName,
   args: Any,
   exact: Exact,
@@ -1760,7 +1760,7 @@ const runByID = async (
 }
 
 const shadowByID = async (
-  checked: Pick<CheckedByID, 'isUploadDelete' | 'password'> & Checked,
+  checked: Checked & Pick<CheckedByID, 'isUploadDelete' | 'password'>,
   name: 'restoreVersion' | ByIDName,
   args: Any,
   exact: Exact,

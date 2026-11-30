@@ -402,7 +402,7 @@ export const runCase = async ({
     'error' in value &&
     value.error instanceof ValidationError &&
     (lookups.some(({ conflict }) => conflict) || Boolean(registered?.conflict))
-  // an auth collection's password (FUSED_WRITES.md section 16): the dispatch hashes it with
+  // an auth collection's password (FUSED_WRITES.md section 17): the dispatch hashes it with
   // upstream's generatePasswordSaltHash (a failure bails there) and hands the prepare the hash
   // upstream wrote
   const authConfig = payload.collections[collection]!.config.auth

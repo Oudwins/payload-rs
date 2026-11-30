@@ -83,7 +83,7 @@ struct Request {
   req: Option<payload_fn_ir::Value>,
   /// A duplicate's `req.t('general:copy')` (setDefaultBeforeDuplicate's `localizedUnique`).
   copy: Option<String>,
-  /// `{ hash, salt, sid? }`: the password the operation hashes (FUSED_WRITES.md section 16).
+  /// `{ hash, salt, sid? }`: the password the operation hashes (FUSED_WRITES.md section 17).
   auth: Option<super::AuthCtx>,
 }
 

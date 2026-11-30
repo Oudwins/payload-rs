@@ -7,7 +7,7 @@
  * Eligible: no collection hooks on the write paths and no root `afterError` hooks; every field
  * function on the path is Payload's own (`payloadOwnFunctions`, `defaultFieldValidators`) or a
  * compiled user `validate`; auth collections only for creates and updateByID (`auth`, FUSED_WRITES.md
- * section 16; upload collections: updates without a file only, `isUpload`), no joins, no custom
+ * section 17; upload collections: updates without a file only, `isUpload`), no joins, no custom
  * ID (localization and drafts: WP-I's prepare and WP-A's read plan decide; deletes guard scheduled
  * publish).
  */
@@ -27,7 +27,7 @@ export type WritePlan =
       /** `access.create` / `access.update` / `access.delete` (only reached without `overrideAccess`). */
       access: Record<'create' | 'delete' | 'update', unknown>
       /**
-       * An auth collection (FUSED_WRITES.md section 16): only creates and updateByID are fused.
+       * An auth collection (FUSED_WRITES.md section 17): only creates and updateByID are fused.
        * `isLocal`: the local strategy (creates hash the password and check the email is not
        * registered; updates with a password hash it); `useSessions`: a password update resets the
        * sessions.

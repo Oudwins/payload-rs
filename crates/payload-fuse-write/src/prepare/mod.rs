@@ -128,7 +128,7 @@ pub struct WriteCtx<'a> {
   /// dispatch's `snapshotRequest(req)`, without `context`, which the operation changes): `None`
   /// when the plan's user functions do not read it (reading it then bails).
   pub req: Option<payload_fn_ir::Value>,
-  /// An auth collection's password handling (FUSED_WRITES.md section 16), taken by JS where
+  /// An auth collection's password handling (FUSED_WRITES.md section 17), taken by JS where
   /// upstream hashes: `None` when the operation hashes nothing.
   pub auth: Option<AuthCtx>,
 }

@@ -14,7 +14,7 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
  * (ineligible: the exact lane); `readers` has a field with a compiled read access (a user
  * function in `applyUserReadAccess`: fused since WP-AX), `opted` the same function opted out of
  * compilation (refresh stays exact, logout is fused). The auth collections' creates and updates
- * (FUSED_WRITES.md section 16) use `users` and `members` (account locks: `maxLoginAttempts`).
+ * (FUSED_WRITES.md section 17) use `users` and `members` (account locks: `maxLoginAttempts`).
  */
 export const collections: CollectionConfig[] = [
   {
