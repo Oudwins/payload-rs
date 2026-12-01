@@ -225,11 +225,10 @@ describe('withRustMongoEngine (live engine)', () => {
     await exercise(payload)
     const after = getLiveEngineCalls()
     const driverAfter = getDriverLaneStats().served
+    const servedByLane = (method: string) =>
+      (driverAfter[method] ?? 0) - (driverBefore[method] ?? 0)
     const served = (method: string) =>
-      (after[method] ?? 0) -
-      (before[method] ?? 0) +
-      (driverAfter[method] ?? 0) -
-      (driverBefore[method] ?? 0)
+      (after[method] ?? 0) - (before[method] ?? 0) + servedByLane(method)
     for (const method of [
       'find',
       'findOne',
@@ -241,12 +240,16 @@ describe('withRustMongoEngine (live engine)', () => {
       expect(served(method), method).toBeGreaterThan(0)
     }
     // every method of `upstreamMethods` is upstream's, never the live write binding's; the driver
-    // lane serves `findDistinct` (upstream's statements, its aggregates on the Rust driver)
+    // lane serves `findDistinct` (upstream's statements, its aggregates on the Rust driver) and the
+    // document locks' `deleteMany` (upstream's statement, sent by the Rust client)
     const writes = getMongoLiveWrite()!
     for (const method of upstreamMethods) {
       expect(payload.db[method], method).not.toBe(writes[method])
-      expect(served(method), method).toBe(method === 'findDistinct' ? 1 : 0)
+      expect(served(method), method).toBe(
+        method === 'findDistinct' ? 1 : method === 'deleteMany' ? servedByLane('deleteMany') : 0,
+      )
     }
+    expect(servedByLane('deleteMany')).toBeGreaterThan(0)
     expect(payload.db.create.name).toBe('create')
   })
 
