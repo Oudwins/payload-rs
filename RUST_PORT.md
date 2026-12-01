@@ -938,6 +938,94 @@ against 42-54 base, REST POST x64 164-175 against 178-185, REST PATCH x64 243-25
     by the worktree path, the three absent emulators, create-payload-app timed out in its hook and
     was clean alone (11/11). Packaging: OK.
 
+WP-BD (2026-12-01), GraphQL reads parse only what the query selects (MongoDB, 1k posts, cores
+16-31; perf runs in a `/tmp/rs-heavy.sh` slot, load average 10-12):
+
+- **Landed** (packages/graphql/src/utilities/readProjection.ts and the find / findByID / global
+  findOne resolvers, src/fuse/index.ts `withProjection`, crates/payload-fuse `project`;
+  FUSE_CONTRACT.md section 12; `PAYLOAD_RS_GRAPHQL_PROJECT=off`, perf variant
+  `rs-graphql-project-off`):
+  - The read resolvers register, for their operation's argument object, the top-level document
+    keys graphql-js reads (each selected field's GraphQL and config name, through aliases and
+    fragments, plus `id` / `_id`). Registered only when the resolver runs as the root field it is
+    installed on (a custom query calling it gets whole documents), and never when a selected field
+    is rich text (lexical's GraphQL population receives the whole document).
+  - The fused lanes write only those keys of each result document, after `afterRead` and before
+    the result JSON. Access calls, reads, `req` state and the dataloader are those of the
+    unprojected operation. Never projected: hooked reads, populated results (dataloader entries),
+    the text / byte lanes, the fused writes' result reads, and the relationship resolvers'
+    dataloader loads. Shadow mode compares both lanes restricted to the projection.
+  - **Alternatives measured** (bounded microbenchmark, the JS-thread materialization of a 10-post
+    page read as `{ id title views }`): whole `JSON.parse` 42 µs typical / 90 µs complex;
+    (a) the projected text 3.4 / 3.6 µs; (b) a lazy parse (getters over the whole text, offsets
+    from the producer) 72 / 84 µs, since `defineProperty` per key costs more than the parse it
+    saves. (a) landed.
+  - Hits and bails: `projected[op]` (subset of `hits`). There are no new bails: the core's projection cannot fail. Full
+    harness under `--fuse shadow`: 156 projected reads (find 153, findByID 3), 0 lane
+    differences. The upstream GraphQL suites project rarely: their few requests are mostly
+    guard-mode verified access calls. test/__rs/graphql-lane: find 595, findByID 91, findGlobal 76.
+- **Proof**: test/__rs/graphql-lane, 11 tests (2 new). 17 selection shapes run through the
+  projected path and upstream's, 8 rounds after warm-up, with equal bodies and equal
+  observations by user code:
+  - shapes: aliases, a `formatName`d field, `__typename`, named and inline fragments (on the
+    paginated type too), groups, named / unnamed tabs, collapsible / row, arrays, blocks, rich
+    text, a join, relationships at depths, unselected relationships, `select: true`, one response
+    key from two fields, `@skip` / `@include`, `Post(id)`, a global;
+  - observations: the related collection's access calls, the read hooks' document keys, and a
+    custom query reading the built-in resolver's whole result;
+  - per-shape expectation of whether it projected, plus a direct check of the core's written keys.
+
+  Passes on the default engine, `PAYLOAD_RS_FUSE=shadow`, `off`, `PAYLOAD_RS_GRAPHQL_PROJECT=off`
+  and `PAYLOAD_ENGINE=ts`. Mutants fail it: without `id`, the join comes back empty; without the
+  resolver identity check, the custom query sees two keys; with the core dropping a selected key,
+  10 tests fail, and in shadow mode there are 475 lane differences. Upstream test/graphql (both
+  files), collections-graphql, fields and select graphql-select pass unchanged.
+
+- **Profile** (inspector at 100 µs, GraphQL `Posts` limit 10 x64, µs of JS thread per request,
+  `rs-graphql-project-off` -> this tree):
+  - typical: 487 -> 462; the fused settle (its `JSON.parse`) 66 -> 12.5. The projection's own
+    work is 4 µs (`registerReadProjection` 3.1, `withProjection` 1.1).
+  - complex: 666 -> 555; settle 137 -> 14.
+  - Left: compiled access `evaluateOnLane` 17-24, the mongo target's `run` 20-24 and its
+    `encodingKey` 14-21, graphql-http `makeResponse` 13, undici / web streams (the bench client).
+- **Measured** (3 interleaved rounds of ts / rs / rs-graphql-project-off, `.rs-runs/perf/wpbd`;
+  ratio with the 95% interval over rounds):
+
+| shape   | GraphQL single rs / off | throughput rs / off | GraphQL rs / ts (off / ts) | throughput rs / ts (off / ts) |
+| ------- | ----------------------- | ------------------- | -------------------------- | ----------------------------- |
+| typical | 1.04 [0.95-1.13]        | 1.07 [1.00-1.15]    | 1.84 (1.77)                | 4.42 (4.11)                   |
+| complex | 1.08 [1.04-1.12]        | 1.16 [1.13-1.20]    | 1.95 (1.81)                | 4.66 (4.02)                   |
+| hooks   | 1.00 [0.96-1.05]        | 0.99 [0.96-1.02]    | 1.62 (1.62)                | 2.79 (2.82)                   |
+
+`Posts` limit 10 throughput, rs / off:
+
+| shape   | x8               | x64              |
+| ------- | ---------------- | ---------------- |
+| typical | 1.14 [1.11-1.17] | 1.12 [0.97-1.30] |
+| complex | 1.30 [1.17-1.43] | 1.27 [1.21-1.33] |
+
+Against ts, the same scenarios are 5.11 and 5.48 for typical (4.49 and 4.89 before), and 6.67 and 6.89
+for complex (5.14 and 5.41 before). `Posts limit 100` single requests: 1.32 [1.11-1.55] typical, 1.34
+[1.25-1.45] complex. `Post` by id throughput: 1.02-1.06, whose documents are small. The hooks shape takes
+the hooked lane, which is never projected, and is unchanged. Its `query Setting` at 0.89 [0.85-0.94]
+in the main run was 1.00 [0.83-1.20] in a focused 5-round A/B (`meUser` 1.05, `Post by id`
+0.99).
+
+- **Verification** (final tree, cores 16-31):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch / corpus: 33/33, 4/4, 19/19, 41/41, 9/9,
+    49/49. Parity 503/503 in 2 of 2 runs. Lane suites (fuse-writes-lane, fuse-access,
+    fuse-populate, fuse-globals, fuse-auth, fuse-hooks, fuse-hooked-writes, graphql-lane) 191/191
+    with and without `--fuse shadow --fuse-writes shadow`. Default-path check: OK. tsc: no new
+    errors.
+  - MongoDB `--engine default`: 130/135 clean. The five are test/cli (the worktree path), hmr and
+    the absent emulators (import-export, azure, gcs). 10,138 fused read hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 130/135, the same five. There are 0 lane
+    differences and 0 fused-write differences, with 156 projected reads compared.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path. The two are test/cli (the
+    path) and create-payload-app (failed -> passed, load-sensitive). 0 lane differences.
+  - PostgreSQL: 131/135 clean. The four are test/cli (the path) and the absent emulators.
+  - Shadow: 8/8 files, 22,519 calls, 0 divergences. Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
