@@ -22,7 +22,11 @@ import { isRustCoreEngine } from 'payload/internal'
  */
 export type ReadProjection = readonly string[]
 
-const isProjectionEngine = isRustCoreEngine()
+/**
+ * Read once: `PAYLOAD_RS_GRAPHQL_PROJECT=off` is a process setting (perf variant
+ * `rs-graphql-project-off`); `PAYLOAD_RS_GRAPHQL` is read per call, like the GraphQL route does.
+ */
+const isProjectionOn = isRustCoreEngine() && process.env.PAYLOAD_RS_GRAPHQL_PROJECT !== 'off'
 
 /** `null`: the selection reads the whole document. */
 type CachedProjection = { projection: null | ReadProjection; schema: GraphQLSchema }
@@ -56,9 +60,8 @@ export const registerReadProjection = ({
   resolver: unknown
 }) => {
   if (
-    !isProjectionEngine ||
+    !isProjectionOn ||
     process.env.PAYLOAD_RS_GRAPHQL === 'off' ||
-    process.env.PAYLOAD_RS_GRAPHQL_PROJECT === 'off' ||
     info.path.prev !== undefined ||
     info.parentType.getFields()[info.fieldName]?.resolve !== resolver
   ) {
