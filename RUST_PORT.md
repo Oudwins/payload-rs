@@ -1235,6 +1235,143 @@ picture: `Posts` limit 10 x8 / x64 1.16 / 1.14 typical, 1.13 / 1.13 complex.
   missing documents as `null`, no `maxDepth`, no `defaultPopulate`), needing a population
   request with the operation's own `depth: 0` read; not built.
 
+WP-BF (2026-12-01), the hooks shape's throughput: where its JS time goes, the Amdahl bound, and the
+exact cuts (MongoDB, 1k posts, cores 16-31, `--warmup 40`, runs in a `/tmp/rs-heavy.sh` slot):
+
+- **Amdahl bound.** At x64 both engines run their JS thread at 100% (event loop utilization 1.0),
+  so req/s is the inverse of JS time per request. Profiles (inspector at 200 µs over each
+  throughput scenario's timed window, both engines) split the rs JS time into:
+  - (a) the user hook bodies (configs.mjs), from the profile;
+  - (a)+(b), the floor: a bounded microbenchmark of upstream's hook-calling skeleton with the perf
+    suite's own hooks on documents shaped like the seeded posts. It keeps the per-field `async`
+    promise with one `await` per hook, upstream's argument objects, `callUserFunction`,
+    `Promise.all` per round, the population promises, the collection hook loops and
+    `beforeOperation` / `afterOperation`, and nothing else;
+  - (c), the rest.
+
+  µs of JS thread per request, this tree:
+
+| x64 scenario       | ts   | rs   | (a) | (a)+(b) | (c)  | ts/rs now | bound, (c) = 0 | bound, (c) = materialize + serialize |
+| ------------------ | ---- | ---- | --- | ------- | ---- | --------- | -------------- | ------------------------------------ |
+| find limit 10      | 1425 | 427  | 4   | 108     | 319  | 3.3       | 13.2           | 8.9 (+ `JSON.parse` 53)              |
+| findByID           | 468  | 86   | 0.5 | 10      | 76   | 5.5       | 47             | 26 (+ 8)                             |
+| REST GET limit 10  | 2189 | 774  | 4   | 108     | 666  | 2.8       | 20             | 10.8 (+ 57, response JSON 37)        |
+| GraphQL Posts      | 2297 | 816  | 3   | 108     | 708  | 2.8       | 21             | 9.6 (+ 62, graphql-js 69)            |
+| GraphQL Post by id | 1763 | 452  | 0.4 | 10      | 442  | 3.9       | 176            | 23 (+ 11, graphql-js 54)             |
+| create             | 3889 | 1428 | 10  | 31      | 1397 | 2.7       | 125            | > 90                                 |
+| update scalar      | 4779 | 1613 | 3   | 36      | 1577 | 3.0       | 133            | > 90                                 |
+| REST POST          | 5334 | 2001 | 10  | 31      | 1970 | 2.7       | 172            | > 90                                 |
+| REST PATCH         | 6435 | 2322 | 5   | 36      | 2286 | 2.8       | 179            | > 90                                 |
+
+The REST / GraphQL rows include about 50 µs of the bench client's own `Request` /
+`response.json()` on both engines. The user hook bodies are 0.4-10 µs. Upstream's hook
+structure, (b), is 10 µs per document. 10x is reachable on this shape only if (c) goes almost
+entirely. On the 10-post pages, the JS that stays while hooks are JS functions on live
+documents already caps the ratio near 10x: the documents' `JSON.parse` onto the heap, plus the
+response JSON (REST) or graphql-js (GraphQL). That leaves 8.9x local, 10.8x REST and 9.6x
+GraphQL. Going past that means running the hooks in Rust (D5 compilation; these hooks write a
+shared counter, so they do not compile). Writes and by-id reads have 25-180x of headroom.
+
+- **Where (c) is** (rs, x64, this tree, µs per request):
+  - `find limit 10`, 319: hookedAfterRead's own work besides the floor (`before`, levels, paths,
+    the async machinery) is about 110. The native read's `JSON.parse` is 53, building the request
+    and checking plans and guards on the hooked and fused attempts about 50, V8 runtime 49, the D5
+    compile guard's `guardCall` 12, and GC 17.
+  - `update scalar`, 1577:
+    - the core runtime's write traversals, 530: the Rust executor's crossings for every field hook
+      plus the merge elision's `isInertValue`, which is re-walked after each hook;
+    - reads inside the Rust-owned transaction on the driver lane, 308: the stored document (mongoose
+      query building, js-bson) and the depth-2 population of the result through the dataloader and
+      the exact lane, which the fused read lane refuses because of the `transactionID`;
+    - the hooked operation's own JS, 272: its async bodies, plus `isCurrent` of the write plans,
+      called three times per write (35);
+    - the compile guard, 105; busy polling, 66; V8, 92.
+- **Landed** (`PAYLOAD_RS_FUSE_HOOKED_TRIM=off` and `PAYLOAD_MONGO_DRIVER_LOCKS=off` measure the
+  before; perf variant `rs-hooked-trim-off`). Each cut is exact:
+  - Hooked reads with `beforeOperation` hooks build the native read's request once, from what the
+    hooks returned (FUSE_CONTRACT.md section 11). They used to build it from the caller's
+    arguments first as well, as a guard. A call the guards refuse continues on the exact lane
+    after the hooks, as it already did for refused post-hook arguments. Eligible calls run the same
+    statements and `await`s.
+  - hookedAfterRead builds a named field's hook `path` / `schemaPath` segments as fresh copies of
+    its level's split prefix plus the name, instead of three `split`s per field. The arrays are
+    equal and new per call; names holding a `.` still split.
+  - The document locks' `deleteMany` (`checkDocumentLockStatus`, before every update or delete,
+    outside any transaction) runs on the driver lane's write method, like the jobs' and
+    preferences', instead of mongoose plus the Node driver (MONGO_DRIVER_CONTRACT.md "Write
+    methods"). mongoose still builds and casts the statement. This also applies on the exact lane.
+  - The hooked write step's result document goes through the driver lane's Rust read transform and
+    one `JSON.parse` (FUSED_WRITES.md section 16) instead of js-bson and db-mongodb's JS
+    transform, which remain the fallback.
+- **Measured and not landed:**
+  - The hooked write lane on upstream's TS write traversals instead of the core runtime's was
+    slower: update x64 JS 2.45 vs 2.22 ms per request, because of the `deepmerge` per validated
+    field.
+  - Upstream's `beforeChange` index on the generated JS traversal (with the merge elision), and
+    upstream's TS `beforeValidate` / `afterChange`, each or all together, were within ±5% of the
+    core runtime's (1 round).
+- **Profiles** (rs, x64, before -> after, µs of JS per request):
+  - find limit 10: 455 -> 427; the segments 39 -> 19.
+  - findByID: 98 -> 86.
+  - update scalar: 2141 -> 1613; the Node driver's lock `deleteMany` (mongodb/lib, sessions,
+    socket writes) and the step result's js-bson (about 35) are gone.
+  - REST PATCH: 2949 -> 2322.
+- **Measured.** Interleaved rounds of ts / rs-hooked-trim-off / rs, 95% interval over rounds, are
+  in `/tmp/bf-perf/final-hooks` (3 rounds, every surface) and `/tmp/bf-perf/final-hooks-tp` (5
+  rounds, throughput). In the 3-round run, one rs round of `findByID` / `REST GET` x64 fell to a
+  fifth (a load spike), which is why the throughput rerun used 5 rounds.
+
+| hooks, ts/engine        | before (`off`)   | after (`rs`)     | rs / off         |
+| ----------------------- | ---------------- | ---------------- | ---------------- |
+| local (66 scenarios)    | 1.46 [1.44-1.48] | 1.51 [1.49-1.53] | 1.03 [1.03-1.03] |
+| REST (32)               | 1.55 [1.47-1.64] | 1.59 [1.43-1.77] | 1.02 [0.96-1.09] |
+| GraphQL (13)            | 1.58 [1.50-1.66] | 1.66 [1.60-1.73] | 1.05 [1.01-1.10] |
+| throughput (18, 5 rnds) | 2.73 [2.65-2.80] | 3.00 [2.90-3.11] | 1.10 [1.09-1.11] |
+
+Throughput x64, ts/rs (before): find limit 10 3.44 (3.16), findByID 4.76 (4.29), REST GET 2.85
+(2.62), GraphQL Posts 2.73 (2.57), GraphQL Post by id 3.36 (3.07), create 2.81 (2.75), update
+scalar 2.73 (2.16), REST POST 2.44 (2.29), REST PATCH 2.64 (2.15). The largest rs / off gains are
+update scalar x64 1.26 [1.23-1.30], REST PATCH x64 1.23 [1.17-1.28] and x8 1.20 [1.10-1.31].
+Among single requests, local partial-update gains 1.11 [1.02-1.19] and GraphQL partial-update
+1.15 [1.14-1.15].
+
+Typical and complex (3 rounds, `/tmp/bf-perf/final-tc`), rs / off by surface:
+
+- typical: local 1.01 [0.98-1.04], REST 1.01 [0.96-1.06], GraphQL 1.02 [0.95-1.10], throughput
+  1.01 [0.97-1.05];
+- complex: local 1.00 [0.99-1.01], REST 0.98 [0.92-1.04], GraphQL 0.99 [0.99-1.00], throughput
+  1.01 [0.97-1.04].
+
+The few scenarios whose interval lies below 1 (0.89-0.99: `POST /users/logout`, `find page 2`,
+`find in de`, the count endpoint, hooks `find uploads` 0.98) take no path these changes touch.
+
+- **Next levers** (outside the hooked files, so left to their owners, with this tree's shares of
+  update scalar x64):
+  - fused reads inside a Rust-owned transaction, so the stored read and the population run as one
+    native call each (src/fuse/index.ts guards and the native read entry), about 300 µs of 1613;
+  - a cheaper executor crossing for field hooks in the core runtime's write traversals, about 530;
+  - one plan check per write instead of three (hookedPlan `isCurrent`), 35;
+  - the compile guard's per-call lookups on uncompiled functions, 10-105.
+- **Verification** (final tree, my mongod with a 256M cache, `--jobs 2`):
+  - Glue / driver lane (+ driver writes) / HTTP lanes / fn-compile / switch / corpus: 33/33,
+    6/6, 19/19, 41/41, 9/9, 49/49. The glue's live engine spec now accepts the locks'
+    `deleteMany` on the driver lane: the live write binding still serves none. Parity 503/503 in
+    3 of 3 runs.
+  - Lane suites (fuse-writes-lane, fuse-access, fuse-populate, fuse-globals, fuse-hooks,
+    fuse-auth, fuse-hooked-writes, graphql-lane): 193/193, both with and without
+    `--fuse shadow --fuse-writes shadow`. Default-path check: OK. tsc: no new errors.
+  - MongoDB `--engine default`: 130/135 clean. The five are test/cli (the worktree path), hmr and
+    the absent emulators (import-export, azure, gcs). The S3 and blob emulators are absent too, but
+    those files equal the baseline.
+  - The same with `--fuse shadow --fuse-writes shadow`: 130/135, the same five. There are 0 read
+    and 0 write lane differences; the hooked lanes ran find 232, findByID 211, count 17, create
+    12, updateByID 35 and deleteByID 3 times, with 11 hooked steps compared.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path. The two are test/cli (the
+    path) and create-payload-app (load-sensitive). 0 lane differences.
+  - PostgreSQL: 130/135. The five are test/cli (the path), the three absent emulators, and
+    create-payload-app (a hook timeout under load, clean when rerun alone).
+  - Shadow: 8/8 files, 22,515 calls, 0 divergences. Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
