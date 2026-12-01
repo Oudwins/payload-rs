@@ -828,12 +828,14 @@ const seedRelations = async (payload: Payload) => {
     overrideAccess: true,
   })
   const firstOf = async (collection: 'authors' | 'drafted' | 'plain' | 'secrets') =>
-    (await payload.find({ collection, limit: 1, overrideAccess: true })).docs[0]!.id
+    (await payload.find({ collection, limit: 1, overrideAccess: true, sort: 'createdAt' })).docs[0]!
+      .id
   const review = (data: Record<string, unknown>) =>
     payload.create({ collection: 'reviews', data, overrideAccess: true })
   const first = await review({
     title: 'first',
     author: await firstOf('authors'),
+    // the document with a newer draft
     draftedDoc: await firstOf('drafted'),
     image: image.id,
     label: hiddenLabel.id,
@@ -965,6 +967,17 @@ const relationCases = ({
     body: { query: `{ Reviews { docs { person(locale: en) { bio } } } }` },
     isServed: true,
   },
+  // the loads' nested finds sanitize the request's `fallbackLocale` (none: the default locale)
+  {
+    body: { query: `{ Reviews(locale: de) { docs { people { name bio } } } }` },
+    isServed: true,
+  },
+  {
+    body: {
+      query: `{ Reviews(locale: de, fallbackLocale: en) { docs { people(fallbackLocale: none) { name bio friend { bio } } } } }`,
+    },
+    isServed: true,
+  },
   {
     body: { query: `{ Reviews { docs { person(locale: de) { bio } } } }` },
     isServed: false,
@@ -1005,6 +1018,12 @@ const relationCases = ({
   {
     body: { query: `{ Reviews(draft: false) { docs { person { name } } } }` },
     isServed: true,
+  },
+  // the root's `draft: true` sets `req.query.draft` to `'false'`, which the loads read as
+  // `draft: true`
+  {
+    body: { query: `{ Reviews(draft: true) { docs { draftedDoc { title } } } }` },
+    isServed: false,
   },
 ]
 

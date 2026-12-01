@@ -468,9 +468,9 @@ export const materializePopulated = (text: string, context: PopulationContext) =
  * The `req` mutations of the nested finds that ran with `depth`s (in start order): `batchAndLoadDocs`
  * sets `req.transactionID` from the key (`null` for none, through JSON).
  */
-export const replayNestedFinds = (
+const replayNestedFinds = (
   depths: number[],
-  { payload, req, transactionID }: Pick<PopulationContext, 'payload' | 'req' | 'transactionID'>,
+  { payload, req, transactionID }: PopulationContext,
 ) => {
   for (const depth of depths) {
     req.transactionID = transactionID ?? null

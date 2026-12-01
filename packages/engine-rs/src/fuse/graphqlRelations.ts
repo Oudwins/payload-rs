@@ -1,37 +1,34 @@
 /**
  * The GraphQL byte lane's relationship fields (FUSE_CONTRACT.md section 14), the TS side: the
  * request parts the core needs to load them as Payload's relationship / upload resolvers do
- * (packages/graphql `schema/fieldToSchemaMap.ts`), and the `req` mutations those loads' nested
+ * (packages/graphql `schema/fieldToSchemaMap.ts`), and the request mutations those loads' nested
  * finds leave, replayed from the core's result.
  *
- * Each resolver loads its ids through `req.payloadDataLoader` with `createDataloaderCacheKey({
- * depth: 0, currentDepth: 0, overrideAccess: false, showHiddenFields: false, select: undefined,
- * draft: Boolean(args.draft ?? req.query?.draft), locale: args.locale || req.locale,
- * fallbackLocale: args.fallbackLocale || req.fallbackLocale, transactionID })`; `batchAndLoadDocs`
- * runs one `payload.find` per group of a batch, whose `createPayloadRequest` sets `req.locale`,
- * `req.fallbackLocale` (sanitized), `req.transactionID` (`null`) and `req.query.depth` (`0`).
+ * Each resolver loads its ids through `context.req.payloadDataLoader` with
+ * `createDataloaderCacheKey({ depth: 0, currentDepth: 0, overrideAccess: false,
+ * showHiddenFields: false, select: undefined, draft: Boolean(args.draft ?? req.query?.draft),
+ * locale: args.locale || req.locale, fallbackLocale: args.fallbackLocale || req.fallbackLocale,
+ * transactionID: req.transactionID })`, where `context.req` is the root resolver's
+ * `isolateObjectProperty` proxy (its own `locale`, `fallbackLocale`, `transactionID`).
+ * `batchAndLoadDocs` runs one `payload.find` per group of a batch with the request the dataloader
+ * was made for (the proxy's target), whose `createPayloadRequest` sets that request's `locale`,
+ * `fallbackLocale` (sanitized), `transactionID` (`null`, from the key) and `query.depth` (`0`): the
+ * keys, read through the proxy, never see those changes.
  *
  * Served only where the core reproduces that exactly: a payload dataloader unused so far, no
- * transaction, every load at the request's locale (so `req.locale` never changes), and related
- * collections the population lane serves without `overrideAccess` (compiled or default read
- * access, compiled field access, no hooks, no `defaultSort`, no join fields). The core models how
- * the nested finds change `req.fallbackLocale` (`grel.t`: `sanitizeFallbackLocale` of each value a
- * key can hold).
+ * transaction, every load at the request's locale, and related collections the population lane
+ * serves without `overrideAccess` (compiled or default read access, compiled field access, no
+ * hooks, no `defaultSort`, no join fields).
  */
 import type { FusedTarget } from './targets.js'
 
+import { createPayloadRequest } from '../../../payload/src/utilities/createPayloadRequest.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
 import { sanitizeFallbackLocale } from '../../../payload/src/utilities/sanitizeFallbackLocale.js'
 import { laneRequestSpec, requestSnapshotText } from '../compile/index.js'
 import { laneFieldAccess, laneFunctionID } from './access.js'
 import { hasJoins } from './joins.js'
-import {
-  canonicalResult,
-  isFreshDataLoader,
-  keepsAccessRequest,
-  relatedEntry,
-  replayNestedFinds,
-} from './populate.js'
+import { isFreshDataLoader, keepsAccessRequest, relatedEntry } from './populate.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- operation args keep upstream's generics */
 type Any = any
@@ -44,8 +41,35 @@ export type GraphQLRelations = {
   slugs: string[]
 }
 
-/** What replaying the nested finds' `req` mutations needs. */
-type RelationsContext = { payload: Any; req: Any }
+/** What replaying the nested finds' request mutations needs. */
+type RelationsContext = {
+  /** the keys' `locale` */
+  locale: Any
+  payload: Any
+  /** the request the dataloader was made for */
+  req: Any
+}
+
+/** The proxies `isolateObjectProperty` created, with their targets (payload, shared). */
+const isolatedObjects = ((globalThis as Record<symbol, unknown>)[
+  Symbol.for('payload.isolateObjectProperty')
+] ??= new WeakMap()) as WeakMap<object, { keys: PropertyKey[]; target: object }>
+
+/**
+ * The request under the root resolver's `isolateObjectProperty` proxy, which keeps its own
+ * `locale` and `fallbackLocale` (`undefined`: `req` is not one).
+ */
+const isolatedTarget = (req: Any) => {
+  const isolated = isolatedObjects.get(req)
+  if (!isolated || !isolated.keys.includes('locale') || !isolated.keys.includes('fallbackLocale')) {
+    return undefined
+  }
+  let target: Any = isolated.target
+  for (let entry = isolatedObjects.get(target); entry; entry = isolatedObjects.get(target)) {
+    target = entry.target
+  }
+  return target
+}
 
 /** `JSON.stringify` of `value` as an element of a JSON array (`undefined` as `null`). */
 const jsonText = (value: unknown) => JSON.stringify([value]).slice(1, -1)
@@ -63,15 +87,17 @@ export const graphQLRelationsRequest = ({
   relations: GraphQLRelations
   target: FusedTarget
 }): { context: RelationsContext; text: string } | string => {
+  // the resolvers' `context.req`, and the request the nested finds run with
   const { req } = operationArgs
+  const loaderReq = isolatedTarget(req)
   const payload = req.payload
-  if (!req.i18n || req.transactionID != null) {
+  if (!loaderReq || !loaderReq.i18n || req.transactionID != null) {
     return 'graphql:rel:req'
   }
-  if (!isFreshDataLoader(req.payloadDataLoader)) {
+  if (!isFreshDataLoader(loaderReq.payloadDataLoader)) {
     return 'graphql:rel:dataloader'
   }
-  if (!keepsAccessRequest(req)) {
+  if (!keepsAccessRequest(loaderReq)) {
     return 'graphql:rel:access:req'
   }
   const localization = payload.config.localization
@@ -81,38 +107,29 @@ export const graphQLRelationsRequest = ({
   }
   const draft = req.query?.draft
   const fallback = jsonText(req.fallbackLocale)
-  const fallbacks = [fallback]
+  const fallbacks = new Set([fallback])
   const sites: [boolean, null | string][] = []
   for (const args of relations.sites) {
-    // a load at another locale: its nested find changes `req.locale` for the loads after it
+    // a load at another locale: its nested find reads at that locale
     if (args.locale && args.locale !== locale) {
       return 'graphql:rel:locale'
     }
     const siteFallback = args.fallbackLocale ? jsonText(args.fallbackLocale) : null
     if (siteFallback !== null) {
-      fallbacks.push(siteFallback)
+      fallbacks.add(siteFallback)
     }
     sites.push([Boolean(args.draft ?? draft), siteFallback])
   }
-  // `sanitizeFallbackLocale` of every `fallbackLocale` a key can hold: the arguments, the
-  // request's, and what the nested finds set `req.fallbackLocale` to
-  let sanitized: [string, string][] | null = null
-  if (localization) {
-    sanitized = []
-    const seen = new Set<string>()
-    for (let index = 0; index < fallbacks.length; index++) {
-      const text = fallbacks[index]!
-      if (seen.has(text)) {
-        continue
-      }
-      seen.add(text)
-      const result = jsonText(
-        sanitizeFallbackLocale({ fallbackLocale: JSON.parse(text), locale, localization }),
-      )
-      sanitized.push([text, result])
-      fallbacks.push(result)
-    }
-  }
+  // what each `fallbackLocale` a key can hold sanitizes to in the nested find (`req.locale` is
+  // the key's `locale`)
+  const sanitized = localization
+    ? [...fallbacks].map((text) => [
+        text,
+        jsonText(
+          sanitizeFallbackLocale({ fallbackLocale: JSON.parse(text), locale, localization }),
+        ),
+      ])
+    : null
   const related: Record<string, unknown> = {}
   const functionIDs = new Map<unknown, number>()
   for (const slug of relations.slugs) {
@@ -161,33 +178,49 @@ export const graphQLRelationsRequest = ({
     related,
     req: { fallbackLocale: req.fallbackLocale, locale, payloadAPI: req.payloadAPI },
   })
+  // the access functions' `req` (the core sets what the nested finds change: `query.depth`,
+  // `fallbackLocale`, `transactionID`)
   const accessReq = requestSnapshotText(req, laneRequestSpec(functionIDs.keys()))
   const loads = JSON.stringify({ f: fallback, s: sites, t: sanitized })
   return {
-    context: { payload, req },
+    context: { locale, payload, req: loaderReq },
     text: `,"gpop":${population.slice(0, -1)},"accessReq":${accessReq}},"grel":${loads}`,
   }
 }
 
+const decoder = new TextDecoder()
+
 /**
- * The response body of a byte lane result with relationship loads, after replaying the `req`
- * mutations of the nested finds that ran (`#{"n":[0,...],"r":body}`, crates/payload-fuse
- * `graphql::write_response`).
+ * The response body of a byte lane result with relationship loads (`#[fallback,...]\n` + body
+ * when nested finds ran, crates/payload-fuse `graphql::write_response`), after replaying what each
+ * nested find did to the dataloader's request: `batchAndLoadDocs`' `req.transactionID = null` and
+ * `payload.find`'s `createPayloadRequest({ depth: 0, fallbackLocale, locale, req })`.
  */
-export const settleGraphQLRelations = <T extends string | Uint8Array<ArrayBuffer>>(
-  result: T,
+export const settleGraphQLRelations = (
+  result: string | Uint8Array<ArrayBuffer>,
   context: RelationsContext,
 ) => {
-  if (typeof result !== 'string') {
-    const { depths, result: body } = canonicalResult(result)
-    replayNestedFinds(depths, context)
-    return body
+  if (typeof result === 'string') {
+    if (result.charCodeAt(0) !== 35 /* # */) {
+      return result
+    }
+    const end = result.indexOf('\n')
+    replayNestedFinds(result.slice(1, end), context)
+    return result.slice(end + 1)
   }
-  if (result.charCodeAt(0) !== 35 /* # */) {
+  if (result[0] !== 35 /* # */) {
     return result
   }
-  const close = result.indexOf(']', 7)
-  const depths: number[] = JSON.parse(result.slice(6, close + 1))
-  replayNestedFinds(depths, context)
-  return result.slice(close + 6, -1)
+  const end = result.indexOf(10 /* \n */)
+  replayNestedFinds(decoder.decode(result.subarray(1, end)), context)
+  return result.subarray(end + 1)
+}
+
+/** The nested finds' request mutations, from their keys' `fallbackLocale`s (`head`, JSON). */
+const replayNestedFinds = (head: string, { locale, payload, req }: RelationsContext) => {
+  const fallbacks: Any[] = JSON.parse(head)
+  for (const fallbackLocale of fallbacks) {
+    req.transactionID = null
+    void createPayloadRequest({ depth: 0, fallbackLocale, locale, payload, req }).catch(() => {})
+  }
 }

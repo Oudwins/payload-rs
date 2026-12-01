@@ -184,13 +184,17 @@ fn decode_entry(value: &JsVal, depth: usize) -> FuseResult<Entry> {
 }
 
 /// The request's `"grel"`: what each relationship field's loads key on besides the id (its
-/// arguments and the request's state, `createDataloaderCacheKey` in the resolver) and how the
-/// nested finds change `req.fallbackLocale`.
+/// arguments and the resolver's `context.req`, `createDataloaderCacheKey` in the resolver) and
+/// what the nested finds read with.
+///
+/// The resolvers read the root resolver's isolated `req` (its own `locale`, `fallbackLocale`,
+/// `transactionID`); the dataloader's nested finds run with the request the dataloader was made
+/// for and change that one, so the keys never depend on the nested finds that ran before.
 pub struct Loads {
   /// per relationship field node (`site`): `draft` (`Boolean(args.draft ?? req.query?.draft)`)
   /// and its `fallbackLocale` argument (JSON text; `None`: `req.fallbackLocale`)
   sites: Vec<(bool, Option<String>)>,
-  /// `req.fallbackLocale` before the first nested find (JSON text)
+  /// the resolvers' `req.fallbackLocale` (JSON text)
   fallback: String,
   /// With localization: `sanitizeFallbackLocale` (at the request's locale) of each
   /// `fallbackLocale` a key can hold, by JSON text: what a nested find's `createPayloadRequest`
@@ -253,9 +257,9 @@ pub struct Relations<'a> {
 
 /// The response body: the plan's prefix, the root field's value completed like graphql-js, the
 /// suffix. Canonical number and string formatting (`JSON.stringify`). When relationship loads
-/// ran nested finds, the text is `#{"n":[0,...],"r":` + body + `}` (one `0`, the nested find's
-/// `depth`, per nested find: JS replays their `req` mutations, src/fuse/populate.ts
-/// `canonicalResult`).
+/// ran nested finds, the text is `#[fallback,...]\n` + body: the `fallbackLocale` of each nested
+/// find's key (JSON), in the order they ran, whose `createPayloadRequest` JS replays on the
+/// dataloader's request (src/fuse/graphqlRelations.ts; the body has no line break).
 pub fn write_response(plan: &Plan, value: &JsVal, relations: Option<Relations<'_>>) -> FuseResult<String> {
   let mut walk = Walk { loader: relations.map(Loader::new), sites: Vec::new(), next_site: 0 };
   let mut root = Out { buf: String::with_capacity(256 + plan.prefix.len() + plan.suffix.len()), holes: Vec::new() };
@@ -283,19 +287,17 @@ pub fn write_response(plan: &Plan, value: &JsVal, relations: Option<Relations<'_
     level += 1;
   }
   filled.resize_with(walk.next_site, || None);
-  let nested = walk.loader.as_ref().map_or(0, |loader| loader.nested);
-  let mut body = String::with_capacity(root.buf.len() * 2 + 16 + nested * 2);
-  if nested > 0 {
-    body.push_str("#{\"n\":[");
-    for index in 0..nested {
-      body.push_str(if index == 0 { "0" } else { ",0" });
-    }
-    body.push_str("],\"r\":");
+  let loader = walk.loader.as_ref().ok_or_else(|| Bail::new("graphql:rel"))?;
+  if loader.is_order_unknown {
+    return Err(Bail::new("graphql:rel:fallback-order"));
+  }
+  let mut body = String::with_capacity(root.buf.len() * 2 + 16);
+  if !loader.nested.is_empty() {
+    body.push_str("#[");
+    body.push_str(&loader.nested.join(","));
+    body.push_str("]\n");
   }
   assemble(&root, &mut filled, &mut body)?;
-  if nested > 0 {
-    body.push('}');
-  }
   Ok(body)
 }
 
@@ -374,18 +376,19 @@ struct KeyEntry {
 }
 
 /// The request's dataloader as the relationship loads use it (`req.payloadDataLoader`, unused
-/// before the operation) and the request state the nested finds change.
+/// before the operation) and the nested finds it ran.
 struct Loader<'r> {
   inputs: Relations<'r>,
   index: HashMap<Key, usize>,
   entries: Vec<KeyEntry>,
   /// the batch new loads go to (the level of the relationships being written, from 0)
   batch: usize,
-  /// `req.fallbackLocale` (JSON text) the loads read; `None`: it depends on the order of a
-  /// batch's nested finds, which is not modelled past the first level (a load reading it bails)
-  fallback: Option<String>,
-  /// the nested finds that ran
-  nested: usize,
+  /// the `fallbackLocale` of each nested find's key (JSON text), in the order they ran
+  nested: Vec<String>,
+  /// The last batch's nested finds left the dataloader's request with a `fallbackLocale` that
+  /// depends on their order: past the first level, a batch's keys are in the order its parents'
+  /// resolvers settled, which is not modelled.
+  is_order_unknown: bool,
 }
 
 fn number_key(n: f64) -> u64 {
@@ -395,8 +398,7 @@ fn number_key(n: f64) -> u64 {
 
 impl<'r> Loader<'r> {
   fn new(inputs: Relations<'r>) -> Self {
-    let fallback = Some(inputs.loads.fallback.clone());
-    Self { inputs, index: HashMap::new(), entries: Vec::new(), batch: 0, fallback, nested: 0 }
+    Self { inputs, index: HashMap::new(), entries: Vec::new(), batch: 0, nested: Vec::new(), is_order_unknown: false }
   }
 
   /// `payloadDataLoader.load(createDataloaderCacheKey(...))` of `id` in `slug` by the resolver of
@@ -412,10 +414,7 @@ impl<'r> Loader<'r> {
       _ => return Err(Bail::new("graphql:rel:id")),
     };
     let (draft, fallback) = self.inputs.loads.sites.get(rel.site).ok_or_else(|| Bail::new("request:grel"))?;
-    let fallback = match fallback {
-      Some(text) => text.clone(),
-      None => self.fallback.clone().ok_or_else(|| Bail::new("graphql:rel:fallback"))?,
-    };
+    let fallback = fallback.as_ref().unwrap_or(&self.inputs.loads.fallback).clone();
     let key = Key { slug: slug.to_string(), id: id_key, fallback, draft: *draft };
     if let Some(&index) = self.index.get(&key) {
       let entry = &mut self.entries[index];
@@ -474,11 +473,10 @@ impl<'r> Loader<'r> {
         entry.value = Loaded::Missing;
       }
     }
-    // the nested finds' `createPayloadRequest` leaves `req.fallbackLocale` at the last one's: the
-    // first level's groups are in the order the walk loaded them; later levels load in the order
-    // their parents' resolvers settle, so only a state all their groups agree on is known
+    // the nested finds' `createPayloadRequest` leaves the request's `fallbackLocale` at the last
+    // one's: the first level's groups are in the order the walk loaded them
     if let Some(last) = states.last() {
-      self.fallback = if level == 0 || states.iter().all(|state| state == last) { Some(last.clone()) } else { None };
+      self.is_order_unknown = level > 0 && states.iter().any(|state| state != last);
     }
     Ok(())
   }
@@ -530,7 +528,7 @@ impl<'r> Loader<'r> {
         }
       }
     }
-    self.nested += 1;
+    self.nested.push(first.fallback.clone());
     // `find` with read access `false` and `disableErrors`: no documents, no database call
     let mut docs = if can_read { session.populate_find(&db_args, related, &ids)? } else { Vec::new() };
     let field_access = match (&related.field_access, req) {
