@@ -20,10 +20,12 @@
  * `...field` of the same field). Otherwise everything is upstream's.
  *
  * `isInert` results are cached only while a `traverseFields` call runs its fields synchronously
- * (`withInertCache`), and dropped at every (nested) `traverseFields` entry and whenever code that
- * could change the graphs runs (`foreignCodeRan`): user code (conditions, hooks, editor hooks,
- * custom validators, label functions), real merges, and upstream reads of values the check does not
- * cover (array elements, `docWithLocales`), which all happen before a nested traversal starts.
+ * (`withInertCache`) or for the four checks of one `mergeFreeValidator` call (`siblingDoc` is often
+ * `doc`), and dropped at every (nested) `traverseFields` entry, after a walk that found a graph not
+ * inert, and whenever code that could change the graphs runs (`foreignCodeRan`): user code
+ * (conditions, hooks, editor hooks, custom validators, label functions), real merges, and upstream
+ * reads of values the check does not cover (array elements, `docWithLocales`), which all happen
+ * before a nested traversal starts.
  * The request's `t` / `i18n` and the sanitized config are treated as payload's (the config is
  * immutable after sanitization, RUST_CORE_DESIGN.md section 7).
  */
@@ -55,6 +57,10 @@ const MAX_DEPTH = 64
 const builtinByValidator = new WeakMap<Validate, { builtin: null | Validate; field: object }>()
 
 let inertCache: null | Set<object> = null
+/** `mergeFreeValidator`'s cache for its four checks outside `withInertCache` (always left empty). */
+const callCache = new Set<object>()
+/** `PAYLOAD_RS_INERT_CALL_CACHE=off`: outside `withInertCache` every check walks its graph (measurement). */
+const isCallCacheOff = process.env.PAYLOAD_RS_INERT_CALL_CACHE === 'off'
 
 /**
  * The validator to call without the merges (and `undefined` validation data), or `undefined` when
@@ -78,16 +84,25 @@ export const mergeFreeValidator = (
     builtinByValidator.set(validateFn, plan)
   }
   const { builtin } = plan
-  if (
-    builtin === null ||
-    !isInert(doc) ||
-    !isInert(data) ||
-    !isInert(siblingDoc) ||
-    !isInert(siblingData)
-  ) {
+  if (builtin === null) {
     return undefined
   }
-  return builtin
+  if (inertCache !== null || isCallCacheOff) {
+    return isInert(doc) && isInert(data) && isInert(siblingDoc) && isInert(siblingData)
+      ? builtin
+      : undefined
+  }
+  // Outside a `traverseFields` run (a field's continuation after its hooks): the four checks share
+  // one cache, so a graph reached twice (`siblingDoc` is `doc` or inside it) is walked once.
+  inertCache = callCache
+  try {
+    return isInert(doc) && isInert(data) && isInert(siblingDoc) && isInert(siblingData)
+      ? builtin
+      : undefined
+  } finally {
+    callCache.clear()
+    inertCache = null
+  }
 }
 
 /** Marks that code which could change the graphs (getters, hooks, user validators) ran. */
@@ -176,8 +191,13 @@ function isInert(root: unknown): boolean {
     return true
   }
   const isRootInert = isInertValue(root, 0)
-  if (isRootInert && inertCache !== null) {
-    inertCache.add(root)
+  if (inertCache !== null) {
+    if (isRootInert) {
+      inertCache.add(root)
+    } else {
+      // the walk stops at the first object it cannot vouch for, which may be a proxy's trap
+      inertCache.clear()
+    }
   }
   return isRootInert
 }
