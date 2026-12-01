@@ -233,7 +233,7 @@ pub fn fuse_write_mongo_hooked<'env>(
 ) -> Result<Object<'env>> {
   let op = op.to_vec();
   let state = state.map(|state| payload_fuse_write::state::decode_state_reads(&state));
-  let (deferred, promise) = env.create_deferred::<Vec<String>, ListResolver>()?;
+  let (deferred, promise) = crate::settle::create::<Vec<String>>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let state = match state {
       None => None,
