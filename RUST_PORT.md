@@ -846,6 +846,11 @@ throughput scenarios: GraphQL `Posts` limit 10 and `Post` by id, x8 / x64.
     client. Fused writes: 4,568 creates, 576 updateByID, 316 deleteByID, 216 deleteMany.
   - SQLite `--fuse shadow`: 133/135 identical by repo-relative path (test/cli by the path,
     create-payload-app failed -> passed as before), 0 lane differences.
+  - PostgreSQL: 122/135 at load average 200-300; the seven files with timeouts or flaky failures
+    outside the emulators (plugin-cloud-storage versioning, plugin-form-builder, four queues files,
+    storage-s3 client-uploads) are equal to the baseline rerun alone, leaving test/cli (the path)
+    and the emulator suites (azure x3, gcs, import-export).
+  - Shadow 8/8 files, 22,519 calls, 0 divergences. Packaging: OK.
 
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
