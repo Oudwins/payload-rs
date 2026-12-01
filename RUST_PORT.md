@@ -1486,6 +1486,97 @@ Hooks write throughput, 5 rounds, ts/rs (ts/off), rs / off:
     in the 8-file run and were clean rerun alone (153, 74 and 112 tests).
   - Packaging: OK.
 
+WP-BI (2026-12-01), the write traversals' cost per hook (MongoDB, hooks shape, 1k posts, cores
+16-31, `--warmup 40`, `/tmp/rs-heavy.sh` slots, against `b0c2dfb9`):
+
+- **Where WP-BF's 530 µs went** (update scalar x64, µs of JS per request, inspector at 200 µs;
+  `perf` with call graphs for the native part). About 106 of them are not the traversals: the
+  native frames under `awaitValue` are the Rust tasks of the reads in the Rust-owned transaction
+  (population, `findAfterReadAll`, guarded access calls). Of the rest, the Rust executor's own
+  work is small (the hooks crates are under 1% of the JS thread in `perf`): in the default build
+  beforeChange and afterChange already traverse in JS, and beforeValidate only ports its
+  container fields. What cost was JS: the merge elision's `isInertValue` (122), upstream's
+  `promise()` bodies, `getFieldPaths` and validators (187), the three Rust entries' synchronous
+  parts (56: destructuring, `Ctx::new`, references), payload's `deepCopyObjectSimple` (41) and
+  `awaitValue` (26).
+- **Landed** (each exact; `rs-hooked-traversals-off` turns all three off):
+  - The merge elision's four checks of one validation share one cache
+    (`PAYLOAD_RS_INERT_CALL_CACHE=off`). After its hooks a field validates in its own microtask,
+    outside `withInertCache`, and walked `doc`, `data`, `siblingDoc` and `siblingData` each,
+    though the sibling graphs are the root ones at the top level: 88 walks per update became 56.
+    A walk that finds a graph not inert clears the cache. Walks cannot be shared across fields:
+    between two fields' continuations other microtasks may run, and no JS API can tell (measured
+    and dropped: caching every inert object a walk visits, +8% per walk for 4 hits per update).
+  - The hooked write lane runs its field traversals in JS (`PAYLOAD_RS_FUSE_HOOKED_TRAVERSALS=core`
+    measures the before): upstream's own `beforeValidate` and `afterChange`, and upstream's
+    `beforeChange` (`runtime/beforeChange/generated/index.ts`, cut from payload's index.ts by
+    `generateBeforeChange.mjs`) on the generated traversal with the elision. The same code as the
+    TS engine's, so the same calls, arguments and ticks. Bounded microbenchmark of the three
+    traversals of an update (64 concurrent): 486-490 µs on the core runtime's, 462-466 with
+    upstream's beforeValidate / afterChange, 440-445 with the generated beforeChange entry too.
+    On the typical and complex shapes the JS traversals were equal or faster as well; the exact
+    lane keeps the core runtime's.
+  - `runtime/deepCopy.ts`: payload's `deepCopyObjectSimple` step for step without its
+    `setClonedValue({ key, target, value })` call per property (an inherited key or `__proto__`
+    gets the same `defineProperty`; any other key the assignment that `Reflect.set` makes there),
+    2.6x faster (10.5 -> 4.0 µs per stored post). The hooked lane's stored-document copy, the
+    generated beforeChange's data copy and the core runtime host use it
+    (`PAYLOAD_RS_DEEP_COPY=upstream` measures the before).
+- **Measured and not landed**: the validate options `{ ...field, ... }` spread (26 µs per update)
+  as a per-field prototype is 2x faster in a microbenchmark but needs every built-in validator to
+  read its options only through `[[Get]]`; skipping `isInertValue` when a hook returns its value
+  or a primitive is not exact (the hook got `data`, `siblingData` and `originalDoc` and may have
+  added a getter: the new golden does exactly that).
+- **Profiles** (update scalar x64, µs of JS per request, before -> after): total 1700 -> 1567;
+  traversals without the read tasks 432 -> 312 (merge elision 122 -> 95, entries 56 -> 1, deep
+  copies 41 -> 13, `awaitValue` 26 -> 21, upstream's bodies 187 -> 182). Create x64, the first
+  two cuts on and off back to back: 1635 -> 1462 (traversals 536 -> 421).
+- **Measured.** ts / rs-hooked-traversals-off / rs, 95% interval over rounds
+  (`/tmp/bi-perf/final-hooks`, 3 rounds, every surface; `final-hooks-tp`, 5 rounds, throughput;
+  `final-tc`, 3 rounds, typical and complex):
+
+| hooks                   | ts/off           | ts/rs            | rs / off         |
+| ----------------------- | ---------------- | ---------------- | ---------------- |
+| local (66 scenarios)    | 1.58 [1.53-1.64] | 1.58 [1.51-1.65] | 1.00 [0.99-1.01] |
+| REST (32)               | 1.63 [1.55-1.72] | 1.62 [1.48-1.78] | 1.00 [0.96-1.04] |
+| GraphQL (13)            | 1.76 [1.59-1.94] | 1.80 [1.68-1.93] | 1.02 [1.00-1.06] |
+| throughput (18, 3 rnds) | 3.08 [2.90-3.27] | 3.17 [2.96-3.40] | 1.03 [1.02-1.05] |
+| throughput (18, 5 rnds) | 3.08 [2.98-3.17] | 3.13 [3.02-3.24] | 1.02 [1.00-1.03] |
+
+Writes at x64, rs / off (3 rounds; 5 rounds): create 1.15 [0.92-1.44]; 1.02 [0.99-1.06], update
+scalar 1.08 [1.00-1.17]; 1.03 [0.93-1.15], REST POST 1.09 [1.03-1.16]; 1.03 [0.99-1.08], REST
+PATCH 1.08 [0.92-1.27]; 1.08 [1.04-1.13]; at x8 update scalar 1.06 [1.04-1.08]. JS thread per
+request, off -> rs (5 rounds): update x64 1747 -> 1682 µs, x8 2038 -> 1918; create x8 1680 ->
+1574; REST PATCH x64 2430 -> 2184. Single requests wait on MongoDB and do not move. Typical and
+complex, rs / off: typical 1.01 [0.99-1.02] (throughput 1.02 [1.00-1.04]), complex 1.00
+[0.97-1.02]. Of the three scenarios whose interval lay below 1 (typical `findByID depth 2`, `find
+limit 100`, complex `update in fr`), a 5-round rerun (`/tmp/bi-perf/recheck`) left complex `find
+limit 100` at 0.97 [0.94-1.00], a read these changes do not reach.
+
+- **Next levers** (update scalar x64):
+  - The compile guard's sampled verification of Payload's authorship hooks (`setCreatedBy`): its
+    arguments include the sanitized `collection`, so each verification snapshots and converts the
+    whole collection config (7.8 ms per `fnIrEvaluate`), about 30 µs per write at 1 in 256 plus
+    the snapshot copy. The fn-ir analysis already has per-parameter read tries (it uses them only
+    for `req`): partial snapshots of the other destructured keys would make it about free.
+  - The merge elision's remaining walks (95 µs): two whole-document walks per validated field.
+  - Upstream's `promise()` bodies (182 µs), within which the validate options spread (26).
+- **Verification** (final tree, my mongod with a 256M cache, `--jobs 2`):
+  - fuse-hooked-writes (both goldens): default, `PAYLOAD_RS_FUSE_WRITES=shadow`,
+    `PAYLOAD_RS_FUSE_HOOKED_WRITES=off`, `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream`, the three
+    switches off, and `PAYLOAD_ENGINE=ts`: 2/2 each. core-hooks-before-change (all eight specs,
+    the elision ones included): 8/8.
+  - Glue / driver lane (+ writes) / HTTP lanes / fn-compile / switch / corpus: 33/33, 6/6, 19/19,
+    47/47, 9/9, 49/49. Parity 503/503 in 3 of 3 runs. Lane suites: 202/202, with and without
+    `--fuse shadow --fuse-writes shadow`. Default-path check: OK. tsc: no new errors.
+  - MongoDB `--engine default`: 130/135 clean, the same five as WP-BF (test/cli by path, hmr,
+    import-export, azure, gcs). With `--fuse shadow --fuse-writes shadow`: 130/135, the same
+    five, 0 read and 0 write lane differences; the hooked lanes ran create 12, updateByID 35,
+    deleteByID 3 times with 11 hooked steps compared.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path (test/cli, create-payload-app),
+    0 lane differences. PostgreSQL: 131/135 (test/cli by path, the three absent emulators).
+  - Shadow: 8/8 files, 22,516 calls, 0 divergences. Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).

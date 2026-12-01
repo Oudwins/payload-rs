@@ -2639,6 +2639,13 @@ database step change.
   the field traversals (upstream's `beforeValidate`, `beforeChange`, `afterChange`; `afterRead`
   through WP-AN's `hookedAfterRead`), the collection hook loops, `buildAfterOperation`, with
   upstream's `await`s between the user functions (the lane suite's probes below check the ticks).
+- **The field traversals run in JS** (WP-BI): upstream's own `beforeValidate` and `afterChange`,
+  and upstream's `beforeChange` (`runtime/beforeChange/generated/index.ts`, cut from payload's
+  index.ts by `generateBeforeChange.mjs`) on the generated traversal with the validation merge
+  elision, not the core runtime's entries: the hooks are JS functions, and the Rust entries and
+  their crossings cost more than V8 running the same steps (measured). The same code as the TS
+  engine's, so the same calls, arguments and ticks. `PAYLOAD_RS_FUSE_HOOKED_TRAVERSALS=core` runs
+  the core runtime's (measurement).
 - **The database step** runs as one native call in the Rust-owned transaction
   (`fuseWriteMongoHooked`), from WP-I's prepare in a statements-only mode (`st`: the write
   transform and mongoose's casting of beforeChange's result, with a storage plan that includes
@@ -2685,7 +2692,12 @@ recorded on the TS engine (`PAYLOAD_ENGINE=ts RECORD_GOLDEN=1`); microtask probe
 hooks log where they end among the later hook calls, so an extra `await` between two hooks fails
 it (checked: an `await null` before create's `afterChange` traversal fails `create depth 0`). It
 passes on `ts`, the default, `PAYLOAD_RS_FUSE_WRITES=shadow` (0 differences),
-`PAYLOAD_RS_FUSE_HOOKED_WRITES=off` and `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream`.
+`PAYLOAD_RS_FUSE_HOOKED_WRITES=off` and `PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP=upstream`. A second
+golden (`golden-returns.json`, WP-BI) has `beforeChange` field hooks returning a primitive, the
+value object itself, a new object, a promise, a thenable, `undefined` or throwing, in groups, array
+rows and blocks, and hooks that add logged getters to the data, the original document and an
+object inside it, so the validation merges run and call them (the write shadow reads a getter on
+the stored data once more in its second database step; the spec drops that read there).
 
 Measured (test/__rs/perf, MongoDB 8.2 rs0 on its own port, `hooks` shape, 1k posts, release addon,
 packed install verified against the builds, CPUs 16-31, in a heavy-run slot, categories create,
