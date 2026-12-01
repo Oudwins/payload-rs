@@ -127,6 +127,10 @@ export const registerFusedMongoTarget = ({
     if (lane.paginate.options !== undefined) {
       return 'mongo:paginate-options'
     }
+    const reused = targets.get(current)
+    if (reused?.lane === lane) {
+      return reused.target
+    }
     const target: FusedTarget = {
       backend: 'mongodb',
       encode: (method, args, isWriteRead) =>
@@ -146,8 +150,11 @@ export const registerFusedMongoTarget = ({
       shadowExact: (payload, exact, report) =>
         shadowExact(lane, (payload as MongoPayload).reads, exact, report),
     }
+    targets.set(current, { lane, target })
     return target
   }
+  /** The target of each adapter for its current lane: a function of the two, built once. */
+  const targets = new WeakMap<object, { lane: DriverLane; target: FusedTarget }>()
   registerFusedTarget(adapter, lookup)
 }
 
@@ -264,18 +271,21 @@ const rememberEncoding = (
  */
 const adapterSettingsKey = (lane: DriverLane) => {
   const adapter = lane.view
-  return JSON.stringify([
-    adapter.collation ?? null,
-    Boolean(adapter.useJoinAggregations),
-    Boolean(adapter.allowAdditionalKeys),
-  ])
+  const collation = adapter.collation ?? null
+  const useJoinAggregations = Boolean(adapter.useJoinAggregations)
+  const allowAdditionalKeys = Boolean(adapter.allowAdditionalKeys)
+  return collation === null
+    ? `[null,${useJoinAggregations},${allowAdditionalKeys}]`
+    : JSON.stringify([collation, useJoinAggregations, allowAdditionalKeys])
 }
 
 /**
  * A key that tells apart every two argument trees `encodeReads` could encode differently: the
  * type and value of every scalar (`-0` and non-finite numbers: no key), the key order of objects,
  * absent and `undefined` properties apart. `undefined` for anything else (dates, class
- * instances, accessors, proxies, deeper than `depth`).
+ * instances, accessors, symbol or non-enumerable keys, sparse arrays, proxies, deeper than
+ * `depth`). Properties are read through their descriptors (no getter runs), one key at a time
+ * (`Object.getOwnPropertyNames` lists them in `Reflect.ownKeys` order).
  */
 const encodingKey = (value: unknown, depth: number): string | undefined => {
   switch (typeof value) {
@@ -303,31 +313,41 @@ const encodingKey = (value: unknown, depth: number): string | undefined => {
   if (isArray ? prototype !== Array.prototype : prototype !== Object.prototype) {
     return undefined
   }
-  const descriptors = Object.getOwnPropertyDescriptors(value)
-  const keys = Reflect.ownKeys(descriptors)
-  if (Array.isArray(value) && keys.length !== value.length + 1) {
+  const names = Object.getOwnPropertyNames(value)
+  if (Object.getOwnPropertySymbols(value).length !== 0) {
     return undefined
   }
-  let out = isArray ? '[' : '{'
-  for (const key of keys) {
-    if (typeof key === 'symbol') {
+  if (Array.isArray(value)) {
+    // `length` and one property per index: a missing index means another name, i.e. no key
+    if (names.length !== value.length + 1) {
       return undefined
     }
-    if (isArray && key === 'length') {
-      continue
+    let out = '['
+    for (let index = 0; index < value.length; index++) {
+      const item = descriptorKey(Object.getOwnPropertyDescriptor(value, index), depth)
+      if (item === undefined) {
+        return undefined
+      }
+      out += `${item},`
     }
-    const descriptor = descriptors[key]
-    if (!descriptor?.enumerable || !('value' in descriptor)) {
-      return undefined
-    }
-    const item = encodingKey(descriptor.value, depth - 1)
+    return `${out}]`
+  }
+  let out = '{'
+  for (const key of names) {
+    const item = descriptorKey(Object.getOwnPropertyDescriptor(value, key), depth)
     if (item === undefined) {
       return undefined
     }
-    out += isArray ? `${item},` : `${JSON.stringify(key)}:${item},`
+    out += `${JSON.stringify(key)}:${item},`
   }
-  return `${out}${isArray ? ']' : '}'}`
+  return `${out}}`
 }
+
+/** `encodingKey` of an enumerable data property's value, else `undefined`. */
+const descriptorKey = (descriptor: PropertyDescriptor | undefined, depth: number) =>
+  descriptor?.enumerable && 'value' in descriptor
+    ? encodingKey(descriptor.value, depth - 1)
+    : undefined
 
 /** The `where` of a by-id read (`combineQueries({ id: { equals } }, true)`, or the bare clause). */
 const idEquals = (where: Any) => {

@@ -282,7 +282,8 @@ const prepare = (
   if (requestKind === undefined) {
     return guard('req:object')
   }
-  if (requestKind !== 'isolated' && !hasDataProperties(req, reqKeys)) {
+  // a web request's `reqKeys` are among the data properties `isPayloadWebRequest` checked
+  if (requestKind === 'plain' && !hasDataProperties(req, reqKeys)) {
     return guard('req')
   }
   if (req.transactionID) {

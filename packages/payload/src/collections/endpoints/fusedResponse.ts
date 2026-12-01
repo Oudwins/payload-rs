@@ -4,7 +4,9 @@ import type { PayloadRequest, Where } from '../../types/index.js'
 import type { Collection } from '../config/types.js'
 
 import { defaultAccess } from '../../auth/defaultAccess.js'
+import { getBaseAccessWrapper } from '../../auth/withBaseAccess.js'
 import { isRustCoreEngine } from '../../utilities/engineSelection.js'
+import { headersWithCors } from '../../utilities/headersWithCors.js'
 import { httpStatus } from '../../utilities/httpStatus.js'
 import { skipCompilation } from '../../utilities/skipCompilation.js'
 
@@ -134,13 +136,106 @@ export const fusedResponse = async ({
     return exact()
   }
 
-  const responseHeaders = headers()
+  return new Response(typeof text === 'string' ? text : bytesBody(text), {
+    headers: jsonHeaders(headers),
+    status: httpStatus.OK,
+  })
+}
 
-  if (!responseHeaders.has('content-type')) {
-    responseHeaders.append('content-type', 'application/json')
+/**
+ * The body stream undici builds for a `Uint8Array` body (`extractBody`: a byte stream holding the
+ * bytes as one chunk, closed a microtask later; no content type), without its two copies of the
+ * bytes: the chunk is `bytes` itself, whose buffer the stream takes over (`bytes` must be the only
+ * view of a buffer nothing else holds; a view of part of a buffer is copied first). Only the
+ * inner `Response` of a handler gets it: `handleEndpoints` wraps the body stream into the
+ * response it returns, as for every handler response.
+ */
+const bytesBody = (bytes: Uint8Array<ArrayBuffer>) => {
+  const chunk =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice()
+
+  return new ReadableStream({
+    type: 'bytes',
+    start(controller) {
+      if (chunk.byteLength > 0) {
+        controller.enqueue(chunk)
+      }
+      queueMicrotask(() => {
+        try {
+          controller.close()
+        } catch {
+          // cancelled or errored meanwhile (undici's `readableStreamClose`)
+        }
+      })
+    },
+  })
+}
+
+/** The requests of the `headers` functions `corsHeaders` made. */
+const corsHeadersRequests = new WeakMap<() => Headers, PayloadRequest>()
+
+/**
+ * The handler's response headers function `() => headersWithCors({ headers: new Headers(), req })`,
+ * which `fusedResponse` / `fusedWriteResponse` may answer from a cache (`jsonHeaders`).
+ */
+export const corsHeaders = (req: PayloadRequest) => {
+  const headers = () => headersWithCors({ headers: new Headers(), req })
+
+  corsHeadersRequests.set(headers, req)
+
+  return headers
+}
+
+/** `jsonHeaders` of a `corsHeaders` function per `corsKey`. */
+const cachedJSONHeaders = new Map<unknown, Headers>()
+
+const emptyCORSList = Symbol('empty cors list')
+
+/**
+ * What `headersWithCors` depends on for `config.cors` when that is not the request's `Origin`: a
+ * primitive (unset, `'*'`) itself, or the default empty list (no origin is in it); `undefined`
+ * for any other setting (an origin list, an object).
+ */
+const corsKey = (cors: unknown) => {
+  if (typeof cors !== 'object' || cors === null) {
+    return { key: cors }
+  }
+  if (Array.isArray(cors) && cors.length === 0 && !('headers' in cors) && !('origins' in cors)) {
+    return { key: emptyCORSList }
+  }
+  return undefined
+}
+
+/**
+ * `Response.json`'s headers for `headers()`: its headers, then `content-type: application/json`
+ * when absent. For a `corsHeaders` function whose `headersWithCors` result does not depend on the
+ * request (`corsKey`), the headers are built once per setting and given to the `Response`, which
+ * copies them (`init.headers`).
+ */
+const jsonHeaders = (headers: () => Headers) => {
+  const req = corsHeadersRequests.get(headers)
+  const cors = req && corsKey(req.payload?.config.cors)
+
+  if (cors) {
+    let cached = cachedJSONHeaders.get(cors.key)
+
+    if (!cached) {
+      cached = withJSONContentType(headers())
+      cachedJSONHeaders.set(cors.key, cached)
+    }
+
+    return cached
   }
 
-  return new Response(text, { headers: responseHeaders, status: httpStatus.OK })
+  return withJSONContentType(headers())
+}
+
+const withJSONContentType = (headers: Headers) => {
+  if (!headers.has('content-type')) {
+    headers.append('content-type', 'application/json')
+  }
+
+  return headers
 }
 
 /**
@@ -150,7 +245,8 @@ export const fusedResponse = async ({
  * engine is not loaded; otherwise the engine's `fusedWriteResult` runs the same operation and
  * gives its result either as the bytes of `JSON.stringify(doc)` or as the document. `message`
  * and `headers` are called once each, after the operation, in that order (as the handler's
- * `Response.json` arguments evaluate).
+ * `Response.json` arguments evaluate); a `corsHeaders` function's headers may come from a cache
+ * instead (`jsonHeaders`: `headersWithCors` reads, it has no effects).
  *
  * A served write leaves the request dataloader without the result's populated documents and a
  * create leaves `req.data` without `beforeValidate`'s in-place changes (the materialized lane
@@ -206,19 +302,15 @@ export const bytesWriteResponse = ({
   status: number
 }): Response => {
   const text = message()
-  const responseHeaders = headers()
 
   if (typeof text !== 'string') {
     return Response.json(
       { doc: JSON.parse(new TextDecoder().decode(bytes)), message: text },
-      { headers: responseHeaders, status },
+      { headers: headers(), status },
     )
   }
 
-  if (!responseHeaders.has('content-type')) {
-    responseHeaders.append('content-type', 'application/json')
-  }
-
+  const responseHeaders = jsonHeaders(headers)
   const suffix = encoder.encode(`,"message":${JSON.stringify(text)}}`)
   const body = new Uint8Array(docPrefix.length + bytes.length + suffix.length)
 
@@ -226,7 +318,7 @@ export const bytesWriteResponse = ({
   body.set(bytes, docPrefix.length)
   body.set(suffix, docPrefix.length + bytes.length)
 
-  return new Response(body, { headers: responseHeaders, status })
+  return new Response(bytesBody(body), { headers: responseHeaders, status })
 }
 
 /**
@@ -300,7 +392,7 @@ const isAccessGranted = ({
   const access = accessConfig?.read
   const id = operation === 'findByID' ? operationArgs.id : undefined
 
-  if (access === defaultAccess) {
+  if (access === defaultAccess || isBaseAccessOfDefault({ access, req })) {
     return defaultAccess({ req }) === true
   }
   if (!access || !compiler) {
@@ -310,6 +402,20 @@ const isAccessGranted = ({
     { id, slug, data: undefined, isReadingStaticFile: false, req, skipCompilation },
   ])
   return evaluated.ok && evaluated.value === true
+}
+
+/**
+ * A `withBaseAccess` wrapper (sanitization's, auth/withBaseAccess.ts) around Payload's own
+ * `defaultAccess` while the config has no `baseAccess`: the wrapper then returns
+ * `defaultAccess({ ...args, slug })`, which reads only `req` (its `user` and
+ * `payload.config.admin.user`), so its result is `defaultAccess({ req })`.
+ */
+const isBaseAccessOfDefault = ({ access, req }: { access?: Access; req: PayloadRequest }) => {
+  if (!access) {
+    return false
+  }
+  const wrapper = getBaseAccessWrapper(access)
+  return wrapper?.documentAccess === defaultAccess && req.payload.config.baseAccess === undefined
 }
 
 const noFieldAccessByConfig = new WeakMap<object, boolean>()

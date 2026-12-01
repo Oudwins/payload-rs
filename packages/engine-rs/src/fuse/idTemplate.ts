@@ -32,9 +32,8 @@ export const toTemplate = (bytes: Buffer): Template => ({
 /** `template` with the id `hex` (24 lowercase hex characters) in the sentinel's places. */
 export const withID = ({ bytes, hex: hexAt, raw }: Template, hex: string) => {
   const out = Buffer.from(bytes)
-  const idBytes = Buffer.from(hex, 'hex')
   for (const at of raw) {
-    idBytes.copy(out, at)
+    out.write(hex, at, 12, 'hex')
   }
   for (const at of hexAt) {
     out.write(hex, at, 'latin1')

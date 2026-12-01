@@ -99,6 +99,13 @@ export default buildConfigWithDefaults({
         fields: [{ name: 'name', type: 'text' }],
       },
       {
+        // Payload's default read access (`withBaseAccess` around `defaultAccess`): the REST byte
+        // lanes decide it without the compiler (./rest.int.spec.ts)
+        slug: 'memos',
+        authorship: false,
+        fields: [{ name: 'title', type: 'text' }],
+      },
+      {
         // field write access without overrideAccess (the fused writes' `fieldAccess`)
         slug: 'entries',
         access: { create: () => true, read: () => true, update: () => true },

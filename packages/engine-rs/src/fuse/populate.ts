@@ -465,6 +465,8 @@ const replayNestedFinds = (depths: number[], { payload, req }: PopulationContext
   }
 }
 
+const depthsDecoder = new TextDecoder()
+
 /**
  * A canonical fused result (crates/payload-fuse `write_result`, the byte lanes) as UTF-8 bytes:
  * the text itself, or for a populated call (`#{"n":[depth...],"r":result}`) the result's bytes and
@@ -476,8 +478,44 @@ export const canonicalResult = (bytes: Uint8Array<ArrayBuffer>) => {
   }
   // `#{"n":[`: the depths are numbers, so the first `]` closes them; `,"r":` follows
   const close = bytes.indexOf(93 /* ] */, 7)
-  const depths: number[] = JSON.parse(new TextDecoder().decode(bytes.subarray(6, close + 1)))
-  return { depths, result: bytes.subarray(close + 6, bytes.length - 1) }
+  return {
+    depths: integerList(bytes, 7, close) ?? parseDepths(bytes.subarray(6, close + 1)),
+    result: bytes.subarray(close + 6, bytes.length - 1),
+  }
+}
+
+const parseDepths = (bytes: Uint8Array) => {
+  const depths: number[] = JSON.parse(depthsDecoder.decode(bytes))
+  return depths
+}
+
+/**
+ * The comma-separated decimal integers (digits only, at most 9 each) between `start` and `end`,
+ * as `JSON.parse` reads them; `undefined` for any other text.
+ */
+const integerList = (bytes: Uint8Array, start: number, end: number) => {
+  const list: number[] = []
+  let value = 0
+  let digits = 0
+  for (let index = start; index < end; index++) {
+    const byte = bytes[index]!
+    if (byte >= 48 && byte <= 57 && digits < 9 && !(digits === 1 && value === 0)) {
+      value = value * 10 + byte - 48
+      digits++
+    } else if (byte === 44 /* , */ && digits > 0) {
+      list.push(value)
+      value = 0
+      digits = 0
+    } else {
+      return undefined
+    }
+  }
+  if (digits > 0) {
+    list.push(value)
+  } else if (start !== end) {
+    return undefined
+  }
+  return list
 }
 
 /**

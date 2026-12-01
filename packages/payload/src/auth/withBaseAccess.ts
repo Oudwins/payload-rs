@@ -33,6 +33,9 @@ const baseAccessWrappers = ((globalThis as Record<symbol, unknown>)[
   Symbol.for('payload.withBaseAccess')
 ] ??= new WeakMap()) as WeakMap<Access, { documentAccess: Access; slug: string }>
 
+/** The access function a `withBaseAccess` wrapper calls and the slug it adds, if `fn` is one. */
+export const getBaseAccessWrapper = (fn: Access) => baseAccessWrappers.get(fn)
+
 const registerBaseAccess = (wrapper: Access, documentAccess: Access, slug: string) => {
   baseAccessWrappers.set(wrapper, { slug, documentAccess })
   return wrapper

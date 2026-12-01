@@ -1,11 +1,10 @@
 import type { PayloadHandler } from '../../config/types.js'
 
 import { getRequestCollection } from '../../utilities/getRequestEntity.js'
-import { headersWithCors } from '../../utilities/headersWithCors.js'
 import { httpStatus } from '../../utilities/httpStatus.js'
 import { parseParams } from '../../utilities/parseParams/index.js'
 import { findOperation } from '../operations/find.js'
-import { fusedResponse } from './fusedResponse.js'
+import { corsHeaders, fusedResponse } from './fusedResponse.js'
 
 export const findHandler: PayloadHandler = async (req) => {
   const collection = getRequestCollection(req)
@@ -28,11 +27,7 @@ export const findHandler: PayloadHandler = async (req) => {
     trash,
     where,
   }
-  const headers = () =>
-    headersWithCors({
-      headers: new Headers(),
-      req,
-    })
+  const headers = corsHeaders(req)
 
   return fusedResponse({
     exact: async () => {

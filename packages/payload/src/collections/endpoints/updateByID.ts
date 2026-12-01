@@ -1,11 +1,10 @@
 import type { PayloadHandler } from '../../config/types.js'
 
 import { getRequestCollectionWithID } from '../../utilities/getRequestEntity.js'
-import { headersWithCors } from '../../utilities/headersWithCors.js'
 import { httpStatus } from '../../utilities/httpStatus.js'
 import { parseParams } from '../../utilities/parseParams/index.js'
 import { updateByIDOperation } from '../operations/updateByID.js'
-import { fusedWriteResponse } from './fusedResponse.js'
+import { corsHeaders, fusedWriteResponse } from './fusedResponse.js'
 
 export const updateByIDHandler: PayloadHandler = async (req) => {
   const { id, collection } = getRequestCollectionWithID(req)
@@ -40,11 +39,7 @@ export const updateByIDHandler: PayloadHandler = async (req) => {
 
   return fusedWriteResponse({
     exact: () => updateByIDOperation(operationArgs),
-    headers: () =>
-      headersWithCors({
-        headers: new Headers(),
-        req,
-      }),
+    headers: corsHeaders(req),
     message: () => {
       let message = req.t('general:updatedSuccessfully')
 

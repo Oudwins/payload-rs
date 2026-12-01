@@ -3,11 +3,10 @@ import { getTranslation } from '@payloadcms/translations'
 import type { PayloadHandler } from '../../config/types.js'
 
 import { getRequestCollection } from '../../utilities/getRequestEntity.js'
-import { headersWithCors } from '../../utilities/headersWithCors.js'
 import { httpStatus } from '../../utilities/httpStatus.js'
 import { parseParams } from '../../utilities/parseParams/index.js'
 import { createOperation } from '../operations/create.js'
-import { fusedWriteResponse } from './fusedResponse.js'
+import { corsHeaders, fusedWriteResponse } from './fusedResponse.js'
 
 export const createHandler: PayloadHandler = async (req) => {
   const collection = getRequestCollection(req)
@@ -28,11 +27,7 @@ export const createHandler: PayloadHandler = async (req) => {
 
   return fusedWriteResponse({
     exact: () => createOperation(operationArgs),
-    headers: () =>
-      headersWithCors({
-        headers: new Headers(),
-        req,
-      }),
+    headers: corsHeaders(req),
     message: () =>
       req.t('general:successfullyCreated', {
         label: getTranslation(collection.config.labels.singular, req.i18n),
