@@ -1030,6 +1030,28 @@ Remaining: making the engine faster than upstream (above); Postgres SQL engine; 
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
 
+Measured state (2026-12-01, `34b5a4ea`): the full perf matrix on MongoDB, shapes typical / complex /
+hooks at 1k posts, 3 processes, `--warmup 40` (steady state: past guard sampling's first 32 calls
+per compiled function, on both engines), cores 16-31 (`/tmp/rs-perf-r37`). Values are ts/rs
+(geometric means).
+
+| measure                       | typical | complex | hooks |
+| ----------------------------- | ------- | ------- | ----- |
+| throughput, Local API         | 12.3    | 11.1    | 3.1   |
+| throughput, REST              | 8.0     | 6.9     | 2.5   |
+| throughput, GraphQL           | 4.3     | 4.5     | 2.9   |
+
+- Single requests, all 419 scenarios: 2.07 (Local API 1.76, REST 1.82, GraphQL 1.82). They wait on
+  MongoDB round trips; the slowest are pbkdf2-bound auth (login, resetPassword ~1.0) and the
+  operations still on the exact lane (unlock, forgotPassword, restoreGlobalVersion, jobs runByID,
+  bulk updates and deletes of the hooks shape: 0.85-1.0).
+- Throughput, all 54 scenarios: 5.71; the Local API of the typical and complex shapes is past 10x
+  (up to 18.8x for scalar updates at x64).
+- The hooks shape runs user JS hooks with side effects on every field, which both engines run in
+  upstream's order (tick-exact): its throughput is bounded by that JS (WP-BF measures the bound).
+- Open levers: the GraphQL execution path (WP-BG, a GraphQL byte lane), the per-read JS around the
+  fused call (WP-BE), the hooks shape's non-hook JS (WP-BF).
+
 ## Layout
 
 ```
