@@ -133,11 +133,11 @@ export const registerFusedMongoTarget = ({
     }
     const target: FusedTarget = {
       backend: 'mongodb',
-      encode: (method, args, isWriteRead) =>
+      encode: (method, args, isWriteRead, isFindLiteral) =>
         // a replaced `findGlobal` (e.g. a spy) is called by the exact lane only
         method === 'findGlobal' && current.findGlobal !== methods.findGlobal
           ? 'mongo:adapter-methods:findGlobal'
-          : encode(lane, method, args, isWriteRead),
+          : encode(lane, method, args, isWriteRead, isFindLiteral),
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
       run: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload
@@ -169,11 +169,14 @@ const encode = (
   method: ReadMethod,
   args: Any,
   isWriteRead: boolean,
+  isFindLiteral = false,
 ): { db: string; payload: MongoPayload } | string => {
+  const argsKey = () =>
+    isFindLiteral && method === 'find' ? findArgsKey(args) : encodingKey(args, 16)
   const reused =
     (method === 'findOne' || method === 'findOneDrafts'
       ? encodeByID(lane, method, args, isWriteRead)
-      : undefined) ?? encodeRepeated(lane, method, args, isWriteRead)
+      : undefined) ?? encodeRepeated(lane, method, args, isWriteRead, argsKey)
   if (reused && !isShadow) {
     return reused.encoded
   }
@@ -187,7 +190,15 @@ const encode = (
       recordDiff({ collection: args.collection, op: `${method}:${reused.kind}` })
     }
   } else if (typeof encoded !== 'string') {
-    rememberEncoding(lane, method, args, isWriteRead, encoded.payload.bytes)
+    rememberEncoding(lane, method, args, isWriteRead, encoded.payload.bytes, argsKey)
+  }
+  if (
+    isShadow &&
+    isFindLiteral &&
+    method === 'find' &&
+    findArgsKey(args) !== encodingKey(args, 16)
+  ) {
+    recordDiff({ collection: args.collection, op: 'find:argsKey' })
   }
   return encoded
 }
@@ -206,8 +217,14 @@ const isShadow = process.env.PAYLOAD_RS_FUSE === 'shadow'
 const repeatedEncodings = new WeakMap<object, Map<string, Uint8Array>>()
 const maxRepeatedEncodings = 128
 
-const repeatedKey = (lane: DriverLane, method: string, args: Any, isWriteRead: boolean) => {
-  const argsKey = encodingKey(args, 16)
+const repeatedKey = (
+  lane: DriverLane,
+  method: string,
+  args: Any,
+  isWriteRead: boolean,
+  argsKeyOf: () => string | undefined,
+) => {
+  const argsKey = argsKeyOf()
   if (argsKey === undefined) {
     return undefined
   }
@@ -224,8 +241,14 @@ const repeatedKey = (lane: DriverLane, method: string, args: Any, isWriteRead: b
   }
 }
 
-const encodeRepeated = (lane: DriverLane, method: string, args: Any, isWriteRead: boolean) => {
-  const found = repeatedKey(lane, method, args, isWriteRead)
+const encodeRepeated = (
+  lane: DriverLane,
+  method: string,
+  args: Any,
+  isWriteRead: boolean,
+  argsKeyOf: () => string | undefined,
+) => {
+  const found = repeatedKey(lane, method, args, isWriteRead, argsKeyOf)
   const bytes = found && repeatedEncodings.get(found.Model)?.get(found.key)
   if (!found || !bytes) {
     return undefined
@@ -245,6 +268,7 @@ const rememberEncoding = (
   args: Any,
   isWriteRead: boolean,
   bytes: Uint8Array,
+  argsKeyOf: () => string | undefined,
 ) => {
   if (
     (method === 'findOne' && idEquals(args.where)) ||
@@ -253,7 +277,7 @@ const rememberEncoding = (
     // by-id reads have their template
     return
   }
-  const found = repeatedKey(lane, method, args, isWriteRead)
+  const found = repeatedKey(lane, method, args, isWriteRead, argsKeyOf)
   if (!found) {
     return
   }
@@ -341,6 +365,49 @@ const encodingKey = (value: unknown, depth: number): string | undefined => {
     out += `${JSON.stringify(key)}:${item},`
   }
   return `${out}}`
+}
+
+/**
+ * `encodingKey(args, 16)` of a `find` argument object the lane built itself
+ * (`buildFindRequest`'s `findArgs`: plain data properties `collection`, `draftsEnabled`, `joins`,
+ * `limit`, `locale`, `page`, `pagination`, `req` (`fallbackLocale`, `locale`, `payloadAPI`),
+ * `select`, `sort`, `where`, in that order), written from its values without reading its
+ * descriptors. Shadow mode checks it against `encodingKey`.
+ */
+const findArgsKey = (args: Any) => {
+  const { req } = args
+  // every key is a non-empty string (`undefined`: no key)
+  const collection = encodingKey(args.collection, 15)
+  const draftsEnabled = encodingKey(args.draftsEnabled, 15)
+  const joins = encodingKey(args.joins, 15)
+  const limit = encodingKey(args.limit, 15)
+  const locale = encodingKey(args.locale, 15)
+  const page = encodingKey(args.page, 15)
+  const pagination = encodingKey(args.pagination, 15)
+  const fallbackLocale = encodingKey(req.fallbackLocale, 14)
+  const reqLocale = encodingKey(req.locale, 14)
+  const payloadAPI = encodingKey(req.payloadAPI, 14)
+  const select = encodingKey(args.select, 15)
+  const sort = encodingKey(args.sort, 15)
+  const where = encodingKey(args.where, 15)
+  if (
+    !collection ||
+    !draftsEnabled ||
+    !joins ||
+    !limit ||
+    !locale ||
+    !page ||
+    !pagination ||
+    !fallbackLocale ||
+    !reqLocale ||
+    !payloadAPI ||
+    !select ||
+    !sort ||
+    !where
+  ) {
+    return undefined
+  }
+  return `{"collection":${collection},"draftsEnabled":${draftsEnabled},"joins":${joins},"limit":${limit},"locale":${locale},"page":${page},"pagination":${pagination},"req":{"fallbackLocale":${fallbackLocale},"locale":${reqLocale},"payloadAPI":${payloadAPI},},"select":${select},"sort":${sort},"where":${where},}`
 }
 
 /** `encodingKey` of an enumerable data property's value, else `undefined`. */

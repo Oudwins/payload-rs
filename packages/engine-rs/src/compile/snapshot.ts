@@ -292,7 +292,7 @@ const isolatedObjects = ((globalThis as Record<symbol, unknown>)[
  * `isolateObjectProperty` proxies (GraphQL resolvers' `req`): their handler reads isolated keys
  * from a plain delegate and every other key from the target.
  */
-const readRequestProperty = (
+export const readRequestProperty = (
   object: object,
   key: string,
   depth = 0,

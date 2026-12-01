@@ -1,3 +1,5 @@
+import { types } from 'node:util'
+
 import type { CompiledFunction } from './compileFunction.js'
 import type { FunctionKind } from './configFunctions.js'
 /**
@@ -27,6 +29,7 @@ import {
   emptyCaptureSpec,
   internCaptureSpec,
   readDataProperty,
+  readRequestProperty,
   snapshotArgs,
   unionCaptureSpecs,
 } from './snapshot.js'
@@ -90,7 +93,8 @@ export const evaluateCompiled = (
  * A fused lane's call of `fn` (FN_COMPILE_CONTRACT.md "Lanes"): the compiled function evaluated on
  * `args` only with call-site guards installed, for an active function whose call the guard does
  * not need to see now (`lane_should_verify`, which counts this call as a lane call).
- * `{ ok: false, reason }`: the call runs on the exact lane.
+ * `{ ok: false, reason }`: the call runs on the exact lane. A function whose evaluation reads
+ * nothing (`isConstantCall`) takes the value its first lane evaluation gave (`constantResults`).
  */
 export const evaluateOnLane = (
   fn: AnyFunction,
@@ -106,7 +110,25 @@ export const evaluateOnLane = (
   }
   const fnIr = getFnIr()
   const unwrapped = unwrapBaseAccess(fn, entry.id, args)
-  const target = unwrapped ?? { args, entry, reqReads: requestReads(fn, entry) }
+  const target = unwrapped ?? { args, entry, evaluated: fn, reqReads: requestReads(fn, entry) }
+  const isConstant = !isConstantOff && isConstantCall(target.entry, target.args)
+  if (isConstant) {
+    const known = constantResults.get(target.evaluated)
+    if (known) {
+      // the checks of the crossing below, without the evaluation (whose value is known)
+      switch (fnIr.fnIrLaneCheck(entry.id, target.entry.id)) {
+        case 0:
+          constantStats.hits++
+          return { ok: true, value: copyConstant(known.value) }
+        case 1:
+          return { ok: false, reason: 'verify' }
+        case 2:
+          return { ok: false, reason: 'deoptimized' }
+        default:
+          return { ok: false, reason: 'bail:not compiled' }
+      }
+    }
+  }
   // one crossing: the activity and guard checks of `fn`, then the evaluation on the snapshot as
   // one JSON text (far fewer Node-API calls than its objects); `req` holds what the function
   // reads of it (the compiler's report: reading anything else of the partial snapshot bails)
@@ -133,7 +155,116 @@ export const evaluateOnLane = (
       ? { ok: false, reason: `bail:${result}` }
       : { ok: true, value: fnIr.fnIrResultToJs(result) }
   }
-  return { ok: true, value: outcome[0] }
+  const value = outcome[0]
+  if (isConstant && isPlainConstant(value, 0)) {
+    constantResults.set(target.evaluated, { value: copyConstant(value) })
+  }
+  return { ok: true, value }
+}
+
+/**
+ * `PAYLOAD_RS_FN_CONSTANT=off`: `evaluateOnLane` evaluates argument-free functions on every call
+ * (measurements; perf variant `rs-fn-constant-off`).
+ */
+const isConstantOff = process.env.PAYLOAD_RS_FN_CONSTANT === 'off'
+
+/**
+ * The lane results of compiled functions whose evaluation cannot depend on anything
+ * (`isConstantCall`), by function: the IR evaluates on the values its free variables had when it
+ * was compiled and on what it reads of its arguments, so a function reading none of its arguments
+ * and calling no compiled helper (whose activity its evaluation would also depend on) evaluates to
+ * the same value every time. Such a call still makes the evaluation's other checks per call (the
+ * function's activity and the guard's sampling, `fnIrLaneCheck`) and returns a copy of the value,
+ * as a new evaluation would. A function of another config (HMR) is another object.
+ */
+const constantResults = new WeakMap<AnyFunction, { value: unknown }>()
+
+/** Calls served from `constantResults` (tests). */
+const constantStats = { hits: 0 }
+
+export const laneConstantStats = () => ({ ...constantStats })
+
+/**
+ * Whether evaluating `entry` on `args` reads nothing of them: every parameter is an object
+ * pattern without keys (or there are none) whose argument is an object (destructuring it reads
+ * nothing; `null` / `undefined` would throw), and the IR calls no compiled helper.
+ */
+export const isConstantCall = (
+  entry: { argKeys: (null | string[])[]; callsHelpers: boolean },
+  args: unknown[],
+) => {
+  if (entry.callsHelpers) {
+    return false
+  }
+  const { argKeys } = entry
+  for (let i = 0; i < argKeys.length; i++) {
+    const arg = args[i]
+    if (argKeys[i]?.length !== 0 || typeof arg !== 'object' || arg === null) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * A value `copyConstant` copies exactly: primitives, dense arrays and plain objects of own
+ * enumerable data properties (what `fnIrResultToJs` builds for JSON-like results).
+ */
+const isPlainConstant = (value: unknown, depth: number): boolean => {
+  if (typeof value !== 'object' || value === null) {
+    return typeof value !== 'function' && typeof value !== 'symbol'
+  }
+  if (depth > 32 || types.isProxy(value)) {
+    return false
+  }
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) {
+      return false
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(value)
+    if (Reflect.ownKeys(descriptors).length !== value.length + 1) {
+      return false
+    }
+    for (let i = 0; i < value.length; i++) {
+      const d = descriptors[i]
+      if (!d || !('value' in d) || !isPlainConstant(d.value, depth + 1)) {
+        return false
+      }
+    }
+    return true
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) {
+    return false
+  }
+  const descriptors = Object.getOwnPropertyDescriptors(value)
+  for (const key of Reflect.ownKeys(descriptors)) {
+    const d = descriptors[key as string]!
+    if (
+      typeof key !== 'string' ||
+      key === '__proto__' ||
+      !d.enumerable ||
+      !('value' in d) ||
+      !isPlainConstant(d.value, depth + 1)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/** A fresh copy of a `isPlainConstant` value (a new evaluation's result is a new object). */
+const copyConstant = (value: unknown): unknown => {
+  if (typeof value !== 'object' || value === null) {
+    return value
+  }
+  if (Array.isArray(value)) {
+    return value.map(copyConstant)
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(value)) {
+    out[key] = copyConstant((value as Record<string, unknown>)[key])
+  }
+  return out
 }
 
 /** payload's `withBaseAccess` wrappers (auth/withBaseAccess.ts): the access function each calls. */
@@ -169,18 +300,25 @@ const unwrapBaseAccess = (fn: AnyFunction, id: number, args: unknown[]) => {
     verifiedWrappers.add(fn)
   }
   const entry = getCompiledFunction(wrapped.documentAccess)
-  if (
-    !entry?.ok ||
-    !fnIr.fnIrIsActive(entry.id) ||
-    Object.getPrototypeOf(arg) !== Object.prototype
-  ) {
+  if (!entry?.ok || Object.getPrototypeOf(arg) !== Object.prototype) {
     return undefined
   }
   const req = readDataProperty(arg, 'req')
-  const payload = isObjectRead(req) ? readDataProperty(req.value, 'payload') : undefined
+  // the wrapper reads `args.req.payload`, also through Payload's own `isolateObjectProperty`
+  // proxy of the request (GraphQL resolvers)
+  const payload = isObjectRead(req)
+    ? (isIsolatedUnwrapOff ? readDataProperty : readRequestProperty)(req.value, 'payload')
+    : undefined
   const config = isObjectRead(payload) ? readDataProperty(payload.value, 'config') : undefined
   const baseAccess = isObjectRead(config) ? readDataProperty(config.value, 'baseAccess') : undefined
   if (!baseAccess || baseAccess.value !== undefined) {
+    return undefined
+  }
+  // a known constant result needs no copy of the arguments, and its lane check
+  // (`fnIrLaneCheck`) checks the wrapped function's activity
+  const isKnownConstant =
+    !isConstantOff && isConstantCall(entry, args) && constantResults.has(wrapped.documentAccess)
+  if (!isKnownConstant && !fnIr.fnIrIsActive(entry.id)) {
     return undefined
   }
   const accessArgs: Record<string, unknown> = {}
@@ -189,11 +327,19 @@ const unwrapBaseAccess = (fn: AnyFunction, id: number, args: unknown[]) => {
     if (!read?.found) {
       return undefined
     }
-    accessArgs[key] = read.value
+    if (!isKnownConstant) {
+      accessArgs[key] = read.value
+    }
   }
   accessArgs.slug = wrapped.slug
-  return { args: [accessArgs], entry, reqReads: entry.reqReads }
+  return { args: [accessArgs], entry, evaluated: wrapped.documentAccess, reqReads: entry.reqReads }
 }
+
+/**
+ * `PAYLOAD_RS_FN_ISOLATED_UNWRAP=off`: a wrapper called with Payload's `isolateObjectProperty`
+ * proxy of the request is evaluated itself (measurements; part of perf variant `rs-wpbe-off`).
+ */
+const isIsolatedUnwrapOff = process.env.PAYLOAD_RS_FN_ISOLATED_UNWRAP === 'off'
 
 /** What a `withBaseAccess` wrapper reads of `req` itself. */
 const baseAccessReads = internCaptureSpec({ payload: { config: { baseAccess: true } } })

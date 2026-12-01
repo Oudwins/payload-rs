@@ -12,6 +12,11 @@ export type CompiledFunction =
   | {
       /** Top-level keys of each argument the function reads (`null`: any). */
       argKeys: (null | string[])[]
+      /**
+       * Whether its IR calls a compiled helper (a captured function, also inside a captured
+       * object): its evaluation then depends on the helpers' activity, not only its own.
+       */
+      callsHelpers: boolean
       id: number
       isAsync: boolean
       ok: true
@@ -192,7 +197,14 @@ const compileInner = (fn: AnyFunction, label: string, depth: number): CompiledFu
   if (existing) {
     if ('pending' in existing) {
       // A cycle (recursive helper): the id is reserved, its IR is installed when it finishes.
-      return { id: existing.pending, argKeys: [], isAsync: false, ok: true, reqReads: [] }
+      return {
+        id: existing.pending,
+        argKeys: [],
+        callsHelpers: true,
+        isAsync: false,
+        ok: true,
+        reqReads: [],
+      }
     }
     return existing
   }
@@ -234,6 +246,7 @@ const compileUncached = (fn: AnyFunction, label: string, depth: number): Compile
   }
   const id = fnIr.fnIrReserve()
   compiled.set(fn, { pending: id })
+  const helpersBefore = helperReferences
   const resolutions: Record<string, Resolution> = {}
   for (const [name, trie] of Object.entries(analysis.free)) {
     const variable = scopes.lookup(name)
@@ -259,6 +272,7 @@ const compileUncached = (fn: AnyFunction, label: string, depth: number): Compile
   return {
     id,
     argKeys: analysis.argKeys,
+    callsHelpers: helperReferences !== helpersBefore,
     isAsync: analysis.isAsync,
     ok: true,
     reqReads: analysis.reqReads.map(internCaptureSpec),
@@ -302,11 +316,18 @@ const isModuleNamespace = (value: object): boolean => {
   return Boolean(esModule && 'value' in esModule && esModule.value === true)
 }
 
+/** Compiled helpers referenced so far (`callsHelpers`: whether a compile added one). */
+let helperReferences = 0
+
 const helperRef =
   (depth: number, path: string) =>
   (fn: AnyFunction): FnRef | undefined => {
     const result = compileInner(fn, `${path} (captured)`, depth + 1)
-    return result.ok ? new FnRef(result.id) : undefined
+    if (!result.ok) {
+      return undefined
+    }
+    helperReferences++
+    return new FnRef(result.id)
   }
 
 const resolveValue = (value: unknown, trie: PathTrie, path: string, depth: number): Resolution => {
@@ -316,9 +337,11 @@ const resolveValue = (value: unknown, trie: PathTrie, path: string, depth: numbe
       return { kind: 'unresolved', reason: `${path}: property of a function` }
     }
     const result = compileInner(value as AnyFunction, path, depth + 1)
-    return result.ok
-      ? { id: result.id, kind: 'function' }
-      : { kind: 'unresolved', reason: `helper ${path}: ${result.reason}` }
+    if (!result.ok) {
+      return { kind: 'unresolved', reason: `helper ${path}: ${result.reason}` }
+    }
+    helperReferences++
+    return { id: result.id, kind: 'function' }
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value) || trie.value) {
     return { kind: 'value', value: snapshot(value, { functionRef: helperRef(depth, path) }) }

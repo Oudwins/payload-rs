@@ -15,11 +15,14 @@ export type FusedTarget = {
    * `queryDrafts`: `payload.db.queryDrafts(args)`; `findOneDrafts`: findByID's reads with `draft`
    * on a collection with drafts (`{ collection, drafts, exists, findOne }`: the args of its two
    * `queryDrafts` and its `findOne`). Only targets with `encode` serve these two.
+   * `isFindLiteral`: `args` of a `find` are the object `buildFindRequest` built (its keys, their
+   * order and plain data properties known), which a target may read without its descriptors.
    */
   encode?: (
     method: 'count' | 'find' | 'findGlobal' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
     args: Record<string, unknown>,
     isWriteRead: boolean,
+    isFindLiteral?: boolean,
   ) => { db: string; payload: unknown } | string
   /**
    * Population: what the backend's nested finds of collection `slug` need besides their args

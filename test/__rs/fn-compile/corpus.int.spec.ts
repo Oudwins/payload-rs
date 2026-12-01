@@ -11,6 +11,7 @@ import {
   compileFunction,
   evaluateCompiled,
   installCompileGuards,
+  isConstantCall,
 } from '../../../packages/engine-rs/src/compile/index.js'
 import { getFnIr } from '../../../packages/engine-rs/src/compile/native.js'
 import {
@@ -94,8 +95,29 @@ const factory =
   ({ req: { user } }: any) =>
     user ? { [field]: { equals: user.id } } : false
 
+/** Captured once, never mutated: an argument-free function reading it is a constant. */
+const constantOptions = { isOpen: true, stages: ['draft', 'published'] }
+
 const cases: Case[] = [
   { name: 'anyone', fn: () => true, args: [[]] },
+  { name: 'anyone (access arguments)', fn: () => true, args: accessArgs },
+  {
+    name: 'constant where',
+    fn: () => ({ stage: { not_equals: 'archived' } }),
+    args: accessArgs,
+  },
+  // eslint-disable-next-line no-empty-pattern -- the pattern reads nothing of its argument
+  { name: 'empty object pattern', fn: ({}: any) => 1, args: accessArgs },
+  {
+    name: 'constant from captured options',
+    fn: () => (constantOptions.isOpen ? { stage: { in: constantOptions.stages } } : false),
+    args: accessArgs,
+  },
+  {
+    name: 'argument-free with a helper',
+    fn: () => slugify('Hello World') === 'hello-world',
+    args: accessArgs,
+  },
   { name: 'authenticated', fn: ({ req: { user } }: any) => Boolean(user), args: accessArgs },
   {
     name: 'authenticatedOrPublished',
@@ -482,6 +504,56 @@ test.suite('fn-compile corpus', {}, () => {
       }
     })
   }
+
+  test('should evaluate argument-free functions to one value (evaluateOnLane constants)', () => {
+    const fnIr = getFnIr()
+    const constants: string[] = []
+    for (const c of cases) {
+      const compiled = compileFunction(c.fn, c.name)
+      if (!compiled.ok) {
+        continue
+      }
+      const constantArgs = c.args.filter((args) => isConstantCall(compiled, args))
+      if (constantArgs.length === 0) {
+        continue
+      }
+      constants.push(c.name)
+      // what a lane evaluates (`argsSnapshotText`'s JSON) gives one value or one bail for every
+      // argument set
+      const outcomes = constantArgs.map((args) => {
+        const result = fnIr.fnIrEvaluateText(
+          compiled.id,
+          argsSnapshotText(args, compiled.argKeys, undefined, compiled.reqReads),
+        )
+        return typeof result === 'string' || result === null ? result : fnIr.fnIrResultToJs(result)
+      })
+      for (const outcome of outcomes) {
+        expect(strictEqual(outcome, outcomes[0]), c.name).toBe(true)
+      }
+    }
+    expect(constants).toEqual(
+      expect.arrayContaining([
+        'anyone',
+        'anyone (access arguments)',
+        'constant where',
+        'empty object pattern',
+        'constant from captured options',
+      ]),
+    )
+    // its evaluation also depends on the helper's activity
+    expect(constants).not.toContain('argument-free with a helper')
+    const withHelper = compileFunction(
+      cases.find((c) => c.name === 'argument-free with a helper')!.fn,
+    )
+    expect(withHelper).toMatchObject({ callsHelpers: true, ok: true })
+    // a parameter read, or an argument that destructuring would throw on, is not constant
+    const reads = compileFunction(({ req }: any) => Boolean(req))
+    expect(reads.ok && isConstantCall(reads, accessArgs[0]!)).toBe(false)
+    // eslint-disable-next-line no-empty-pattern -- the pattern reads nothing of its argument
+    const pattern = compileFunction(({}: any) => 1)
+    expect(pattern.ok && isConstantCall(pattern, [undefined])).toBe(false)
+    expect(pattern.ok && isConstantCall(pattern, [{}])).toBe(true)
+  })
 
   test('should not bail on the template shapes', () => {
     for (const name of [

@@ -69,15 +69,38 @@ pub fn fuse_run_mongo<'env>(
   // decoded on the runtime: the JS thread only copies the bytes
   let reads = reads.to_vec();
   let (deferred, promise) = crate::settle::create::<Either<String, Buffer>>(env)?;
-  payload_mongo_driver::runtime().spawn(async move {
-    let text = match MongoReads::decode(&reads) {
-      Ok(reads) => payload_fuse_mongo::run(client, transform_plan, reads, request_json).await,
-      Err(_) => "!mongo:args".to_string(),
-    };
-    let result = text_or_bytes(text, as_bytes.unwrap_or(false));
-    deferred.resolve(Box::new(move |_| Ok(result)));
-  });
+  let as_bytes = as_bytes.unwrap_or(false);
+  let runtime = payload_mongo_driver::runtime();
+  // spawning moves the task's future into its cell on this (JS) thread, and the fused core's
+  // future is large: the worker that first polls the task boxes it instead
+  if is_spawn_boxed() {
+    runtime.spawn(async move {
+      let text = Box::pin(fused_mongo_text(client, transform_plan, reads, request_json)).await;
+      let result = text_or_bytes(text, as_bytes);
+      deferred.resolve(Box::new(move |_| Ok(result)));
+    });
+  } else {
+    runtime.spawn(async move {
+      let text = fused_mongo_text(client, transform_plan, reads, request_json).await;
+      let result = text_or_bytes(text, as_bytes);
+      deferred.resolve(Box::new(move |_| Ok(result)));
+    });
+  }
   Ok(promise)
+}
+
+async fn fused_mongo_text(client: u32, transform_plan: u32, reads: Vec<u8>, request_json: String) -> String {
+  match MongoReads::decode(&reads) {
+    Ok(reads) => payload_fuse_mongo::run(client, transform_plan, reads, request_json).await,
+    Err(_) => "!mongo:args".to_string(),
+  }
+}
+
+/// `PAYLOAD_RS_FUSE_SPAWN_BOXED=off` spawns the fused read's whole future from the JS thread
+/// (measurements; the perf suite's `rs-spawn-boxed-off`).
+fn is_spawn_boxed() -> bool {
+  static IS_BOXED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+  *IS_BOXED.get_or_init(|| std::env::var("PAYLOAD_RS_FUSE_SPAWN_BOXED").ok().is_none_or(|value| value != "off"))
 }
 
 /// A fused result as JS receives it: `text` itself, or with `as_bytes` its UTF-8 bytes unless it

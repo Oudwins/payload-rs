@@ -476,9 +476,10 @@ const encodeDb = (
   method: 'count' | 'find' | 'findGlobal' | 'findOne' | 'findOneDrafts' | 'queryDrafts',
   args: Record<string, unknown>,
   isWriteRead = false,
+  isFindLiteral = false,
 ): { db: string; payload: unknown } | string => {
   if (target.encode) {
-    return target.encode(method, args, isWriteRead)
+    return target.encode(method, args, isWriteRead, isFindLiteral && !isLiteralKeyOff)
   }
   if (method === 'findOneDrafts' || method === 'queryDrafts') {
     return 'draft'
@@ -489,6 +490,12 @@ const encodeDb = (
   const db = serializeDbArgs(args)
   return db === undefined ? 'db:functions' : { db, payload: undefined }
 }
+
+/**
+ * `PAYLOAD_RS_FUSE_LITERAL_KEY=off`: the targets key `buildFindRequest`'s `find` arguments like
+ * any arguments (measurements; perf variant `rs-literal-key-off`).
+ */
+const isLiteralKeyOff = process.env.PAYLOAD_RS_FUSE_LITERAL_KEY === 'off'
 
 const isRequestValue = (value: unknown) =>
   value === undefined ||
@@ -615,6 +622,8 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     locale: req.locale,
     payloadAPI: req.payloadAPI,
   }
+  // its keys and their order are what the targets' `isFindLiteral` key reads (mongo.ts
+  // `findArgsKey`, checked in shadow mode)
   const findArgs = {
     collection: config.slug,
     draftsEnabled: draft,
@@ -641,7 +650,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
         sort: getQueryDraftsSort({ collectionConfig: config, sort }),
         where: appendVersionToQueryKey(fullWhere),
       })
-    : encodeDb(target, 'find', findArgs)
+    : encodeDb(target, 'find', findArgs, false, true)
   if (typeof db === 'string') {
     return guard(db)
   }

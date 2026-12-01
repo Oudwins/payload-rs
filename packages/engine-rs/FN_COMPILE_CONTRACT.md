@@ -107,6 +107,23 @@ if registry::is_active(id) && !guard::lane_should_verify(id) {
   write's guards and its prepare share the `req` text (`requestTextMemo`) within the synchronous
   run between them. `evaluateOnLane` makes one crossing (`fnIrLaneEvaluateText`: activity, the
   lane guard, the evaluation and the result's conversion).
+- **Constant results** (WP-BE). The IR evaluates on the values its free variables had when it
+  compiled and on what it reads of its arguments. A call that reads none of them
+  (`isConstantCall`: every parameter an object pattern without keys, or none, its argument an
+  object; the IR calls no compiled helper, `callsHelpers`, whose activity its evaluation also
+  depends on) evaluates to the same value or bail every time. `evaluateOnLane` keeps the value
+  of its first lane evaluation per evaluated function (`constantResults`, a `WeakMap`: a function
+  of another config is another key; only primitives, dense arrays and plain objects) and serves
+  later calls with a fresh copy of it after `fnIrLaneCheck(laneID, evalID)`, the crossing's checks
+  without the evaluation in its order: the lane function not active (`deoptimized`), the lane
+  guard (`lane_should_verify`, counting the lane call: `verify`), the evaluated function not
+  active (`bail:not compiled`). Guard sampling, verification and de-optimisation are those of an
+  evaluated call. `() => true` and `() => ({ stage: { not_equals: 'archived' } })` (and Payload's
+  `withBaseAccess` wrappers of them) cost 0.3-1.2 µs per lane call instead of 1.9-5.0 µs.
+  `PAYLOAD_RS_FN_CONSTANT=off` (perf variant `rs-fn-constant-off`) evaluates every call. The
+  `withBaseAccess` unwrap reads `req.payload` also through Payload's own `isolateObjectProperty`
+  proxy (the GraphQL resolvers' `req`), so GraphQL reads evaluate the wrapped function too
+  (`PAYLOAD_RS_FN_ISOLATED_UNWRAP=off` evaluates the wrapper, on the whole captured `req`).
 - `evaluate_unawaited(id, args)`: the call expression's own value (an async function's promise
   stays a promise), for call sites that do not await (`Boolean(field.admin.condition(...))`).
 - Ticks: `evaluate_ticks(id, args)` also says whether `await fn(...args)` in JS resumes after

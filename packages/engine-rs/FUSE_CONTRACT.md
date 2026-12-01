@@ -354,10 +354,14 @@ the adapter settings users may change at runtime (`collation`, `useJoinAggregati
 - any other call whose argument tree was seen before takes that encoding. The key
   (`encodingKey`) tells apart scalar types and values, key order, absent and `undefined`
   properties; trees with anything else (dates, ObjectIds, regexps, class instances, accessors,
-  `-0`, non-finite numbers) are encoded per call. At most 128 per model.
+  `-0`, non-finite numbers) are encoded per call. At most 128 per model. The `find` arguments
+  the read lane builds itself (`buildFindRequest`'s `findArgs`, `encode(..., isFindLiteral)`)
+  are keyed from their values (`findArgsKey`: the same key, without reading the literal's
+  descriptors; WP-BE, `PAYLOAD_RS_FUSE_LITERAL_KEY=off`).
 
 `entity`'s checks (pristine model, the transform plan) still run per call. Shadow mode encodes
-every call and records a lane difference when a reused encoding is not the same bytes.
+every call and records a lane difference when a reused encoding is not the same bytes, or when
+`findArgsKey` differs from `encodingKey` (`find:argsKey`).
 
 The reads (js-bson, the driver lane's `ReadArgs` plus `op` and `meta`) and the request go to
 `fuseRunMongo(client, transformPlan, requestJson, reads) -> Promise<string>`: on the driver
@@ -369,6 +373,9 @@ the cursor still yields, like the driver lane's transform. Guided by the collect
 converted: it becomes a raw leaf (`payload_fuse::RawLeaves`, an empty object identified by its
 address in the job's table, written as the driver lane's JSON text of the subtree). The traversal
 never reaches into one, because only plan leaves become raw. Canonical text converts everything.
+The spawned task boxes the core's future when a worker first polls it (WP-BE): spawning moves a
+task's future into its cell on the calling (JS) thread, and the core's future is large
+(`PAYLOAD_RS_FUSE_SPAWN_BOXED=off` spawns it whole).
 Shadow mode also runs the exact lane traced and compares its driver
 operations (filter, sort, projection, skip, limit, hint, collation as js-bson serializes them)
 with the fused reads. The exact lane's sub-queries run on mongoose, so shadow mode also traces

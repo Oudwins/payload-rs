@@ -183,6 +183,16 @@ const engineVariants = {
   'rs-wpal-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off', PAYLOAD_RS_FUSE_RESTORE: 'off' },
   'rs-graphql-off': { PAYLOAD_RS_GRAPHQL: 'off' },
   'rs-graphql-project-off': { PAYLOAD_RS_GRAPHQL_PROJECT: 'off' },
+  'rs-fn-constant-off': { PAYLOAD_RS_FN_CONSTANT: 'off' },
+  'rs-literal-key-off': { PAYLOAD_RS_FUSE_LITERAL_KEY: 'off' },
+  'rs-spawn-boxed-off': { PAYLOAD_RS_FUSE_SPAWN_BOXED: 'off' },
+  'rs-isolated-unwrap-off': { PAYLOAD_RS_FN_ISOLATED_UNWRAP: 'off' },
+  'rs-wpbe-off': {
+    PAYLOAD_RS_FN_CONSTANT: 'off',
+    PAYLOAD_RS_FN_ISOLATED_UNWRAP: 'off',
+    PAYLOAD_RS_FUSE_LITERAL_KEY: 'off',
+    PAYLOAD_RS_FUSE_SPAWN_BOXED: 'off',
+  },
   rs: {},
   ts: { PAYLOAD_ENGINE: 'ts' },
 }

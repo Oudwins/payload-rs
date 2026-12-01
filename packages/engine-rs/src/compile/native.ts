@@ -65,6 +65,12 @@ export type FnIrBinding = {
   fnIrInit: (deps: Record<string, unknown>) => void
   fnIrIsActive: (id: number) => boolean
   /**
+   * `fnIrLaneEvaluateText`'s checks for a call whose result is known without evaluating:
+   * 2 `laneID` not active, 1 left to the exact lane (counts a lane call), 3 `evalID` not active,
+   * 0 the call takes the known result.
+   */
+  fnIrLaneCheck: (laneID: number, evalID: number) => 0 | 1 | 2 | 3
+  /**
    * A lane call of `laneID` in one crossing: `null` when it is not active, `false` when the guard
    * leaves the call to the exact lane (counts a lane call), else `evalID` evaluated on the
    * `encodeSnapshot` JSON `text`: `[fnIrResultToJs(result)]`, the bail reason, or `true` when the

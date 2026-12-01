@@ -443,6 +443,25 @@ pub fn fn_ir_lane_evaluate_text(env: &Env, lane_id: u32, eval_id: u32, text: Str
   Ok(unsafe { Unknown::from_raw_unchecked(e, out) })
 }
 
+/// `fnIrLaneEvaluateText`'s checks for a lane call of `lane_id` whose result is already known
+/// (`evaluateOnLane`'s constant results: `eval_id` reads none of its arguments and calls no
+/// compiled helper, so its evaluation always gives the same value), in its order: 2 when
+/// `lane_id` is not active, 1 when the guard leaves this call to the exact lane
+/// (`guard::lane_should_verify`, which counts a lane call), 3 when `eval_id` is not active (its
+/// evaluation would bail `not compiled`), else 0 (the call takes the known result).
+#[napi]
+pub fn fn_ir_lane_check(lane_id: u32, eval_id: u32) -> u32 {
+  if !registry::is_active(lane_id) {
+    2
+  } else if guard::lane_should_verify(lane_id) {
+    1
+  } else if !registry::is_active(eval_id) {
+    3
+  } else {
+    0
+  }
+}
+
 /// 0: equal, 1: different, 2: not comparable (the compiled result holds opaque values).
 #[napi]
 pub fn fn_ir_compare(env: Env, result: &External<Value>, js_result: Unknown) -> Result<u32> {
