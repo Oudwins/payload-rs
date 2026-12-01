@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * Generates packages/engine-rs/src/runtime/beforeChange/generated/{promise,traverseFields}.ts from
- * upstream's packages/payload/src/fields/hooks/beforeChange/{promise,traverseFields}.ts: the same
- * source text with relative imports re-pointed at payload's sources and the patches below (the
- * validation merge elision of ../mergeElision.ts and its foreign-code marks). Every patch is an
- * exact text replacement that must match once, so an upstream change that touches a patched line
- * fails generation instead of being silently dropped.
+ * Generates packages/engine-rs/src/runtime/beforeChange/generated/{promise,traverseFields,index}.ts
+ * from upstream's packages/payload/src/fields/hooks/beforeChange/{promise,traverseFields,index}.ts:
+ * the same source text with relative imports re-pointed at payload's sources and the patches below
+ * (the validation merge elision of ../mergeElision.ts and its foreign-code marks; index.ts: only
+ * upstream's `beforeChange` itself, without the engine dispatch). Every patch is an exact text
+ * replacement that must match once, so an upstream change that touches a patched line fails
+ * generation instead of being silently dropped.
  *
  *   node packages/engine-rs/scripts/generateBeforeChange.mjs           # write
  *   node packages/engine-rs/scripts/generateBeforeChange.mjs --check   # exit 1 if out of date
@@ -25,6 +26,8 @@ const localModules = new Set(['./promise.js', './traverseFields.js'])
 /** Imports replaced by the elision module (same exports, foreign-code aware). */
 const replacedModules = {
   '../../../utilities/getTranslatedLabel.js': '../mergeElision.js',
+  // index.ts: the same copy, without a call per property (runtime/deepCopy.ts)
+  '../../../utilities/deepCopyObject.js': '../../deepCopy.js',
 }
 
 const header = (name) => `/**
@@ -170,6 +173,56 @@ import { withInertCache } from '../mergeElision.js'
   ],
 }
 
+/**
+ * index.ts: upstream's `beforeChange` itself (the function behind the Rust engine's dispatch) as a
+ * plain export on the generated traversal. Each cut replaces the text from `from` through `through`
+ * (inclusive; `null`: the end of the file), both matching once.
+ */
+const cuts = {
+  'index.ts': [
+    {
+      from: `import { isRustCoreEngine as selectsRustCoreEngine }`,
+      through: `\n`,
+      to: ``,
+    },
+    {
+      from: `type RustCoreHooks = {`,
+      through: `const upstream = {
+  beforeChange: async`,
+      to: `export const beforeChange = async`,
+    },
+    {
+      from: `
+  },
+}
+
+/**
+ * Upstream's \`beforeChange\`, whichever engine is selected`,
+      through: null,
+      to: `
+}
+`,
+    },
+  ],
+}
+
+const applyCut = (name, source, { from, through, to }) => {
+  const start = source.indexOf(from)
+  if (start === -1 || source.indexOf(from, start + 1) !== -1) {
+    console.error(`generateBeforeChange: a cut of ${name} does not match once:\n${from}`)
+    process.exit(1)
+  }
+  if (through === null) {
+    return source.slice(0, start) + to
+  }
+  const end = source.indexOf(through, start + from.length)
+  if (end === -1 || (through !== `\n` && source.indexOf(through, end + 1) !== -1)) {
+    console.error(`generateBeforeChange: a cut of ${name} does not end once:\n${through}`)
+    process.exit(1)
+  }
+  return source.slice(0, start) + to + source.slice(end + through.length)
+}
+
 const rewriteImports = (source) =>
   source.replace(/(from\s+')(\.[^']+)(')/g, (match, before, specifier, after) => {
     if (localModules.has(specifier)) {
@@ -187,9 +240,13 @@ const rewriteImports = (source) =>
   })
 
 let isStale = false
-for (const [name, list] of Object.entries(patches)) {
+for (const name of [...Object.keys(patches), ...Object.keys(cuts)]) {
+  const list = patches[name] ?? []
   let source = fs.readFileSync(path.join(upstreamDir, name), 'utf8')
   source = rewriteImports(source)
+  for (const cut of cuts[name] ?? []) {
+    source = applyCut(name, source, cut)
+  }
   for (const [from, to] of list) {
     const count = source.split(from).length - 1
     if (count !== 1) {

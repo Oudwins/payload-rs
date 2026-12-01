@@ -31,9 +31,15 @@ import { buildAfterOperation } from '../../../payload/src/collections/operations
 import { buildBeforeOperation } from '../../../payload/src/collections/operations/utilities/buildBeforeOperation.js'
 import { combineQueries } from '../../../payload/src/database/combineQueries.js'
 import { APIError, Forbidden, NotFound } from '../../../payload/src/errors/index.js'
-import { afterChange } from '../../../payload/src/fields/hooks/afterChange/index.js'
-import { beforeChange } from '../../../payload/src/fields/hooks/beforeChange/index.js'
-import { beforeValidate } from '../../../payload/src/fields/hooks/beforeValidate/index.js'
+import {
+  afterChange as coreAfterChange,
+  upstreamAfterChange,
+} from '../../../payload/src/fields/hooks/afterChange/index.js'
+import { beforeChange as coreBeforeChange } from '../../../payload/src/fields/hooks/beforeChange/index.js'
+import {
+  beforeValidate as coreBeforeValidate,
+  upstreamBeforeValidate,
+} from '../../../payload/src/fields/hooks/beforeValidate/index.js'
 import { deleteUserPreferences } from '../../../payload/src/preferences/deleteUserPreferences.js'
 import { deleteAssociatedFiles } from '../../../payload/src/uploads/deleteAssociatedFiles.js'
 import { generateFileData } from '../../../payload/src/uploads/generateFileData.js'
@@ -44,7 +50,6 @@ import { assertNoValidationWrite } from '../../../payload/src/utilities/assertNo
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
 import { checkDocumentLockStatus } from '../../../payload/src/utilities/checkDocumentLockStatus.js'
 import { commitTransaction } from '../../../payload/src/utilities/commitTransaction.js'
-import { deepCopyObjectSimple } from '../../../payload/src/utilities/deepCopyObject.js'
 import { httpStatus } from '../../../payload/src/utilities/httpStatus.js'
 import { initTransaction } from '../../../payload/src/utilities/initTransaction.js'
 import { killTransaction } from '../../../payload/src/utilities/killTransaction.js'
@@ -59,6 +64,8 @@ import { saveVersion } from '../../../payload/src/versions/saveVersion.js'
 import { hookedAfterRead } from '../fuse/hookedAfterRead.js'
 import { isAcceptedRequest } from '../fuse/index.js'
 import { hasDataProperties, isPlainObject } from '../fuse/inert.js'
+import { beforeChange as generatedBeforeChange } from '../runtime/beforeChange/generated/index.js'
+import { deepCopyObjectSimple } from '../runtime/deepCopy.js'
 import { getHookedWritePlan } from './hookedPlan.js'
 import { getWritePlan } from './plan.js'
 import { count, stats } from './stats.js'
@@ -75,6 +82,19 @@ type ContinueExact = (args: Any) => Promise<Any>
 const isOff =
   process.env.PAYLOAD_RS_FUSE_HOOKED_WRITES === 'off' ||
   process.env.PAYLOAD_RS_FUSE_WRITES === 'off'
+
+/**
+ * The field traversals: upstream's own `beforeValidate` and `afterChange`, and upstream's
+ * `beforeChange` on the generated traversal with the validation merge elision
+ * (runtime/beforeChange/generated). The hooks are JS functions here, so the traversals run in JS
+ * without the core runtime's entries and crossings (measured cheaper). The same code as the TS
+ * engine's, so the same calls, arguments and ticks. `PAYLOAD_RS_FUSE_HOOKED_TRAVERSALS=core`: the
+ * core runtime's (payload's dispatch), as before (measurement).
+ */
+const isCoreTraversals = process.env.PAYLOAD_RS_FUSE_HOOKED_TRAVERSALS === 'core'
+const beforeValidate = isCoreTraversals ? coreBeforeValidate : upstreamBeforeValidate
+const beforeChange = isCoreTraversals ? coreBeforeChange : generatedBeforeChange
+const afterChange = isCoreTraversals ? coreAfterChange : upstreamAfterChange
 
 /** Argument keys the lane serves (all must be data properties). */
 const argKeys: Record<Name, string[]> = {
