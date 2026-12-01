@@ -654,8 +654,8 @@ without graphql-js executing it and without the result reaching the JS heap.
     scalars (by identity), enums whose values are strings (`EmailAddress` and other scalars: not
     served), lists, non-null, object types; fragments (named, inline) only on the object type
     itself, a named fragment spread once per selection set (graphql-js' `collectFields`).
-  The plan (`gql`, JSON) is the response prefix and suffix around the root field's value and its
-  type tree; reasons for ineligible documents count as `ineligible['graphql:<reason>']`.
+    The plan (`gql`, JSON) is the response prefix and suffix around the root field's value and its
+    type tree; reasons for ineligible documents count as `ineligible['graphql:<reason>']`.
 - **Per request** (`bails['graphql:<reason>']`, nothing observable ran): variables coerced with
   graphql-js' `getVariableValues` (any error: `variables`), the root field's arguments with
   `getArgumentValues` (a throw: `arguments`), the `select: true` argument (`select`: its select
@@ -694,8 +694,8 @@ without graphql-js executing it and without the result reaching the JS heap.
     a value without a name bails;
   - a group or named tab: an object whatever the value; its fields read the value's own keys when
     it is a plain object.
-  A served request counts `hits['<op>:graphql']` (the native call) and `hits['graphql:served']`
-  (its body answered the request).
+    A served request counts `hits['<op>:graphql']` (the native call) and `hits['graphql:served']`
+    (its body answered the request).
 - **Shadow** (`PAYLOAD_RS_GRAPHQL_BYTES=shadow`): the lane runs and its body is kept aside,
   graphql-js answers, and the handler compares the body graphql-http built (and its status 200)
   with the lane's byte for byte (`hits['graphql:shadow']`; a difference is a lane difference,

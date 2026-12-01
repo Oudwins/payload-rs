@@ -1152,6 +1152,89 @@ rs / ts: typical local 1.98, rest 1.98, graphql 2.01 (off: 1.97, 1.99, 1.91); co
   - The S3 / Vercel Blob emulators (:4566, :3100) refused connections during these runs. Their
     failures equal the baselines'.
 
+WP-BG (2026-12-01), the GraphQL byte lane (MongoDB, 1k posts, cores 16-31; perf runs in a
+`/tmp/rs-heavy.sh` slot):
+
+- **Landed** (FUSE_CONTRACT.md section 13, RUST_HTTP_LANES.md section 8;
+  `PAYLOAD_RS_GRAPHQL_BYTES=off|shadow`, perf variant `rs-graphql-bytes-off`):
+  - packages/graphql `utilities/byteLane.ts`: per (schema, document, operation name) the plan of a
+    query whose one root field is Payload's `find` / `findByID` / global `findOne` resolver and
+    whose selection graphql-js completes without user code; per request graphql-js' own
+    `getVariableValues` / `getArgumentValues` and the resolver's own argument code
+    (`operationArgs`, registered with the resolvers in `utilities/payloadResolvers.ts`, as are the
+    renaming and group / named tab field resolvers);
+  - packages/next GraphQL route: graphql-http's `execute` option asks the lane first; a served
+    request's stand-in result gives graphql-http's status and headers, and its body is the lane's
+    bytes (`bytesBody`);
+  - src/fuse `fusedGraphQLBytes` (the text lane's builders with `"gql"`), crates/payload-fuse
+    `graphql.rs` (graphql-js' `completeValue` and scalar serialization written natively);
+  - collection read access as the REST byte lanes decide it (`isAccessFusable` /
+    `isAccessGranted`, now exported by `payload/internal` with `bytesBody` and
+    `isDefaultReadAccess`) for default access and for `where` / sort the fused lane would not
+    serve without `overrideAccess`; otherwise the fused lane's compiled access.
+  - Hook points in shared files: `payload/internal` exports (above), `registerPayloadResolver`
+    calls in fieldToSchemaMap and the three read resolvers (their argument code moved into a
+    registered function the resolver calls), `globalThis` registration of the engine entry in
+    src/ops/index.ts.
+  - Not served (graphql-js runs): relationships, uploads, joins, rich text, blocks, directives,
+    several root fields, `select: true`, mutations, collections with read hooks (the hooks shape),
+    `payload.extensions`, errors (not found, access denied, non-null violations).
+- **Proof**: test/\_\_rs/graphql-lane, 12 tests (1 new, 36 requests: aliases, fragments,
+  `__typename`, variables valid / defaults / missing / null / wrong type, nulls, nested groups /
+  arrays / named tabs, dates, integers / floats / `1e21` / `-0` / `2^53+2` / 32-bit limits, enums,
+  JSON, `where` / sort / `limit` / `page`, locale and fallback locale, drafts, a global, default
+  and compiled access, access denied, not found), each through the lane, the fast path without it
+  and upstream's path: status, header list and body equal, and per request whether the lane
+  served it. Passes on the default engine, `PAYLOAD_RS_GRAPHQL_BYTES=shadow` / `off`,
+  `PAYLOAD_RS_FUSE=shadow` / `off`, `PAYLOAD_ENGINE=ts`. Mutants fail it: entries in reverse
+  order, the field name instead of the alias, `Float` written with Rust's `{}`.
+- **Upstream GraphQL suites** (test/graphql both files, collections-graphql, fields and select
+  graphql-select) pass with the lane on and in shadow mode; and the 24 upstream files that use
+  GraphQL in shadow mode: 0 differences vs the baseline, 14 requests served and compared, 0
+  divergences, 10 access bails (guard mode's verified calls). Ineligible there: several root fields
+  (102), mutations (62), other root resolvers (25), relationships, blocks, rich text.
+- **Profile** (inspector at 100 µs, typical, GraphQL `Posts` limit 10 x64, µs of JS thread per
+  request, both taken back to back): 365 (`rs-graphql-bytes-off`) -> 298. Gone: graphql-js
+  execution and completion (83 including the fused find's 68), the fused result's `JSON.parse` 12,
+  `makeResponse`'s `JSON.stringify` 13 (2 left for the stand-in). The lane is 72, of which the
+  fused request building and native call 64 (compiled access 26, the Mongo encoding 19: WP-BE's).
+- **Measured** (3 interleaved rounds of ts / rs / rs-graphql-bytes-off, `--warmup 40`,
+  `.rs-runs/perf/wpbg2`; ratio with the 95% interval over rounds):
+
+| shape   | GraphQL single rs / off | throughput rs / off | GraphQL single rs / ts (off / ts) | throughput rs / ts (off / ts) |
+| ------- | ----------------------- | ------------------- | --------------------------------- | ----------------------------- |
+| typical | 1.05                    | 1.06                | 2.12 (2.02)                       | 4.95 (4.65)                   |
+| complex | 1.01                    | 1.08                | 2.00 (1.98)                       | 5.25 (4.88)                   |
+| hooks   | 1.00                    | 1.01                | 1.64 (1.64)                       | 2.83 (2.80)                   |
+
+`Posts` limit 10 throughput rs / off: typical x8 1.14 [1.07-1.21], x64 1.16 [1.04-1.29]; complex
+x8 1.15 [0.96-1.38], x64 1.13 [1.06-1.21]; against ts typical 6.06 / 6.53, complex 7.91 / 8.09.
+`Posts where + sort` single typical 1.45 [1.13-1.87] (served through the REST access rules).
+`Post by id` (selects `author { name }`, a relationship) and the hooks shape (read hooks) are not
+served: unchanged. A first run (before default access skipped the compiler) gave the same
+picture: `Posts` limit 10 x8 / x64 1.16 / 1.14 typical, 1.13 / 1.13 complex.
+
+- **Verification** (final tree, cores 16-31):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch / corpus: 33/33, 4/4, 19/19, 41/41, 9/9,
+    49/49. Parity 503/503 in 2 of 2 runs. Lane suites (fuse-writes-lane, fuse-access,
+    fuse-populate, fuse-globals, fuse-auth, fuse-hooks, fuse-hooked-writes, graphql-lane) 194/194
+    with and without `--fuse shadow --fuse-writes shadow`. Default-path check: OK. tsc: only the
+    known errors in src/.
+  - MongoDB `--engine default`: 3330 / 164 / 422 (= baseline), 130/135 clean: test/cli (the
+    worktree path), hmr and the absent emulators (import-export, azure, gcs); 10,113 fused read
+    hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 130/135, the same five, 0 lane
+    differences.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path (test/cli by the path,
+    create-payload-app failed -> passed), 0 lane differences. PostgreSQL: 131/135 clean (test/cli
+    and the absent emulators).
+  - Shadow 8/8 files, 22,515 calls, 0 divergences. Packaging: OK.
+- **Next lever**: relationships (`Post by id`, `Posts with author`). The core's population could
+  serve them where its nested finds equal the GraphQL relationship resolver's dataloader loads
+  (`depth: 0`, `overrideAccess: false`, `select` of the resolve info, `draft` of the request,
+  missing documents as `null`, no `maxDepth`, no `defaultPopulate`), needing a population
+  request with the operation's own `depth: 0` read; not built.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
