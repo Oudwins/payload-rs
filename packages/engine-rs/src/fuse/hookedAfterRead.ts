@@ -59,7 +59,11 @@ type Level = {
   parentSchemaPath: string
   /** `getFieldPaths`' path prefix of a named field (the parent path without a trailing `_index-`) */
   pathPrefix: string
+  /** `pathPrefix` without its trailing `.`, split (`[]` when empty): computed on first use */
+  pathPrefixSegments: string[] | undefined
   schemaPathPrefix: string
+  /** `schemaPathPrefix` without its trailing `.`, split (`[]` when empty): computed on first use */
+  schemaPathPrefixSegments: string[] | undefined
   select: Any
   selectMode: Any
   siblingDoc: Any
@@ -69,9 +73,20 @@ type Level = {
 
 const fulfilled = Promise.resolve()
 
-const level = (
-  args: Omit<Level, 'pathPrefix' | 'schemaPathPrefix' | 'triggerAccessControl' | 'triggerHooks'>,
-): Level => {
+/** `PAYLOAD_RS_FUSE_HOOKED_TRIM=off` (a measurement switch): every hook's path segments split. */
+const isTrimmed = process.env.PAYLOAD_RS_FUSE_HOOKED_TRIM !== 'off'
+
+type LevelArgs = Omit<
+  Level,
+  | 'pathPrefix'
+  | 'pathPrefixSegments'
+  | 'schemaPathPrefix'
+  | 'schemaPathPrefixSegments'
+  | 'triggerAccessControl'
+  | 'triggerHooks'
+>
+
+const level = (args: LevelArgs): Level => {
   const { parentPath, parentSchemaPath } = args
   const lastDot = parentPath.lastIndexOf('.')
   const parentPathToUse = parentPath.startsWith('_index-', lastDot + 1)
@@ -80,7 +95,9 @@ const level = (
   return {
     ...args,
     pathPrefix: parentPathToUse ? parentPathToUse + '.' : '',
+    pathPrefixSegments: undefined,
     schemaPathPrefix: parentSchemaPath ? parentSchemaPath + '.' : '',
+    schemaPathPrefixSegments: undefined,
     triggerAccessControl: true,
     triggerHooks: true,
   }
@@ -240,6 +257,40 @@ const segments = ({ indexPath, path, schemaPath }: Paths): Segments => ({
   path: path ? path.split('.') : [],
   schemaPath: schemaPath ? schemaPath.split('.') : [],
 })
+
+/**
+ * `segments(paths(at, field))`, for a named field from the level's split prefixes: `prefix + name`
+ * split at `.` is the prefix's segments followed by the name when the name holds no `.`. Fresh
+ * arrays per call, as upstream's `split`.
+ */
+const fieldSegments = (at: Level, field: Any, fieldPaths: Paths): Segments => {
+  const name: unknown = field.name
+  if (!isTrimmed || !('name' in field) || typeof name !== 'string' || name.includes('.')) {
+    return segments(fieldPaths)
+  }
+  const pathPrefixSegments = (at.pathPrefixSegments ??= at.pathPrefix
+    ? at.pathPrefix.slice(0, -1).split('.')
+    : [])
+  const schemaPathPrefixSegments = (at.schemaPathPrefixSegments ??= at.schemaPathPrefix
+    ? at.schemaPathPrefix.slice(0, -1).split('.')
+    : [])
+  return {
+    indexPath: [],
+    path: fieldPaths.path ? appended(pathPrefixSegments, name) : [],
+    schemaPath: fieldPaths.schemaPath ? appended(schemaPathPrefixSegments, name) : [],
+  }
+}
+
+/** A new array of `segments` followed by `name` (a plain copy: faster than spreading). */
+const appended = (segments: string[], name: string) => {
+  const length = segments.length
+  const result: string[] = new Array(length + 1)
+  for (let index = 0; index < length; index++) {
+    result[index] = segments[index]!
+  }
+  result[length] = name
+  return result
+}
 
 /**
  * The part of `promise()` before the hooks: hidden fields, select, locale hoisting, sanitizing.
@@ -417,7 +468,7 @@ const plainPromise = (call: Call, at: Level, field: Any, fieldIndex: number) => 
 /** Upstream's `promise()` (async: every `await` where upstream has it). */
 const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): Promise<void> => {
   const fieldPaths = paths(at, field, fieldIndex)
-  let fieldSegments: Segments | undefined
+  let hookSegments: Segments | undefined
   const state = before(call, at, field, fieldPaths)
   if (!state) {
     return
@@ -428,7 +479,7 @@ const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): P
 
   if (fieldAffectsDataResult) {
     if (at.triggerHooks && 'hooks' in field && field.hooks?.afterRead) {
-      fieldSegments ??= segments(fieldPaths)
+      hookSegments ??= fieldSegments(at, field, fieldPaths)
       for (const hook of field.hooks.afterRead) {
         if (shouldRunHookOnAllLocales) {
           const localesAndValues = Object.entries(siblingDoc[field.name])
@@ -437,7 +488,7 @@ const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): P
               const hookedValue = await callUserFunction(
                 hook,
                 undefined,
-                [fieldHookArgs(call, at, field, fieldSegments!, value)],
+                [fieldHookArgs(call, at, field, hookSegments!, value)],
                 'hook',
               )
 
@@ -450,7 +501,7 @@ const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): P
           const hookedValue = await callUserFunction(
             hook,
             undefined,
-            [fieldHookArgs(call, at, field, fieldSegments, siblingDoc[field.name])],
+            [fieldHookArgs(call, at, field, hookSegments, siblingDoc[field.name])],
             'hook',
           )
 
@@ -536,7 +587,7 @@ const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): P
       throw new Error('Attempted to access unsanitized rich text editor.')
     }
     if (editor?.hooks?.afterRead?.length) {
-      fieldSegments ??= segments(fieldPaths)
+      hookSegments ??= fieldSegments(at, field, fieldPaths)
       for (const hook of editor.hooks.afterRead) {
         if (shouldRunHookOnAllLocales) {
           const localesAndValues = Object.entries(siblingDoc[field.name])
@@ -546,7 +597,7 @@ const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): P
               const hookedValue = await callUserFunction(
                 hook,
                 undefined,
-                [editorHookArgs(call, at, field, fieldSegments!, locale, value)],
+                [editorHookArgs(call, at, field, hookSegments!, locale, value)],
                 'hook',
               )
 
@@ -559,7 +610,7 @@ const promise = async (call: Call, at: Level, field: Any, fieldIndex: number): P
           const hookedValue = await callUserFunction(
             hook,
             undefined,
-            [editorHookArgs(call, at, field, fieldSegments, call.locale!, siblingDoc[field.name])],
+            [editorHookArgs(call, at, field, hookSegments, call.locale!, siblingDoc[field.name])],
             'hook',
           )
 
@@ -688,9 +739,7 @@ const children = (call: Call, at: Level, field: Any, fieldPaths: Paths, state: B
   const { blockData, fieldDepth, parentIsLocalized, select, selectMode, siblingDoc } = at
   const { indexPath, path, schemaPath } = fieldPaths
   const { fieldAffectsDataResult, shouldHoistLocalizedValue, shouldLocalizeField } = state
-  const nested = (
-    args: Omit<Level, 'pathPrefix' | 'schemaPathPrefix' | 'triggerAccessControl' | 'triggerHooks'>,
-  ) => {
+  const nested = (args: LevelArgs) => {
     const next = level(args)
     next.triggerAccessControl = at.triggerAccessControl
     next.triggerHooks = at.triggerHooks

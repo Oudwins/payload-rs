@@ -536,10 +536,13 @@ hook runs where upstream runs it.
 - **Taken** when the fused lanes refused the call (`ops/index.ts`: first the fused lane, then this
   one) and the hooked plan (`getHookedCollectionPlan`: the section 2 plan with the read hooks
   recorded in `hooked` instead of ineligible) is eligible with hooks, `req` is accepted, no
-  `transactionID`, a fused target serves the adapter, and the request of step 2 can be built from
-  the caller's arguments (a call the guards refuse runs on the exact lane whole, before any hook
-  ran; without `beforeOperation` hooks that request is the one read). `PAYLOAD_RS_FUSE_HOOKED=off` (and
-  `PAYLOAD_RS_FUSE=off`) turns it off.
+  `transactionID`, and a fused target serves the adapter. Without `beforeOperation` hooks the
+  request of step 2 must be built from the caller's arguments (a call the guards refuse runs on the
+  exact lane whole, before any hook ran) and is the one read; with them it is built once, from what
+  the hooks returned (WP-BF: a call its guards refuse continues on the exact lane after them).
+  `PAYLOAD_RS_FUSE_HOOKED=off` (and `PAYLOAD_RS_FUSE=off`) turns it off;
+  `PAYLOAD_RS_FUSE_HOOKED_TRIM=off` (a measurement switch) also builds it from the caller's
+  arguments first and splits every hook's path segments, as before WP-BF.
 - **Order of a call**, upstream's statements in upstream's order:
   1. `buildBeforeOperation` (upstream's own function) on the caller's arguments;
   2. the request of section 4 built from the arguments the hooks returned, with every guard of
@@ -562,7 +565,8 @@ hook runs where upstream runs it.
   (hooks, field read access without `overrideAccess`, a default value, rich text) runs upstream's
   `promise()` body as an `async` function; any other field runs it synchronously and pushes a
   fulfilled promise. What it leaves out is config work only (the per-field argument literal, the
-  path strings of named fields built from a per-level prefix, path segments split only for a hook).
+  path strings of named fields built from a per-level prefix, path segments only for a hook: a
+  named field's are fresh copies of its level's split prefix plus its name, WP-BF).
   Microtask ticks inside the traversal are upstream's, so the order of hook calls across fields,
   rows and documents is upstream's.
 - **Shadow mode**: the lane runs, its native read is compared with the adapter's `payload.db`

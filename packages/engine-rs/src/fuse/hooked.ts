@@ -43,6 +43,12 @@ type Op = 'count' | 'find' | 'findByID'
 
 const isOff = process.env.PAYLOAD_RS_FUSE_HOOKED === 'off'
 
+/**
+ * `PAYLOAD_RS_FUSE_HOOKED_TRIM=off` (a measurement switch): the request is also built from the
+ * caller's arguments before the `beforeOperation` hooks, as a guard (WP-AN's order).
+ */
+const isTrimmed = process.env.PAYLOAD_RS_FUSE_HOOKED_TRIM !== 'off'
+
 /** The exact lane after the `beforeOperation` hooks, on the arguments they returned. */
 type ContinueExact = (args: Any) => Promise<Any>
 
@@ -58,13 +64,19 @@ export const hookedRead = (
   if (isOff || fuseMode === 'off' || !isCandidate(args)) {
     return undefined
   }
-  // the guards on the caller's arguments: a call they refuse runs on the exact lane whole, before
-  // any hook ran (with `beforeOperation` hooks they are checked again on what the hooks return)
+  if (isTrimmed && args.collection.config?.hooks?.beforeOperation?.length) {
+    // the request is built from what the hooks return (a call its guards refuse continues on the
+    // exact lane after them), so it is not built from the caller's arguments as well
+    return withBeforeOperation(op, args, continueExact)
+  }
+  // the guards on the caller's arguments: a call they refuse runs on the exact lane whole
   const fused = hookedRequestBuilders[op](args)
   if (!fused?.hooked) {
     return undefined
   }
-  return run(op, args, fused, continueExact)
+  return args.collection.config?.hooks?.beforeOperation?.length
+    ? withBeforeOperation(op, args, continueExact)
+    : readAndFinish(op, args, fused, continueExact)
 }
 
 /** The call's collection has hooks on its read path and could be read on a fused target now. */
@@ -87,16 +99,12 @@ const isCandidate = (args: Any) => {
   )
 }
 
-const run = async (
+/** The `beforeOperation` hooks, then the read of what they returned (or the exact lane). */
+const withBeforeOperation = async (
   op: Op,
   incomingArgs: Any,
-  incomingRead: FusedRead,
   continueExact: ContinueExact,
 ): Promise<Any> => {
-  if (!incomingArgs.collection.config.hooks?.beforeOperation?.length) {
-    // `buildBeforeOperation` would return the arguments: nothing ran since the guards
-    return readAndFinish(op, incomingArgs, incomingRead, continueExact)
-  }
   // beforeOperation - Collection
   const args: Any =
     op === 'count'
