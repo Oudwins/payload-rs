@@ -701,6 +701,79 @@ average 7-350 over the runs):
     was identical on its rerun alone). PostgreSQL 131/135. Packaging: OK (one SQLite candidate
     killed by its timeout under load; OK when rerun alone).
 
+WP-AZ (2026-11-30), one wake-up handle for the engine's promises (MongoDB, typical, 1k posts,
+cores 16-31, every perf run in a `/tmp/rs-heavy.sh` slot, load average 5-365 over the runs):
+
+- **Root cause of WP-AU's stall.** WP-AU settled every driver-runtime promise through one shared
+  threadsafe function. Node's dispatch of a threadsafe function keeps popping its queue, calls
+  queued while it runs included, for up to 1000 calls before it returns to the event loop. Under
+  concurrent calls the queue never drains (each continuation starts the next native call, which
+  settles while the dispatch still runs), so each dispatch ran 1000 settles and their
+  continuations back to back while timers, immediates and sockets waited: a request that needed
+  one of those waited a whole dispatch (about 1 s of JS for REST writes). PATCH x64 then reached a
+  post another request was still writing (`WriteConflict`). Microbenchmark (64 concurrent driver
+  calls, 100 µs of JS per continuation): worst timer lag 112-119 ms with the shared function
+  (1000 x 113 µs), 7-13 ms with per-call functions or the fix; 18-102 event-loop turns per 2 s
+  against 274-7,416.
+- **Landed** (crates/payload-node/src/settle.rs): the fused reads / writes and the driver lane
+  calls settle through one `uv_async_t` per environment (libuv's functions resolved from the
+  process; napi-rs' per-call deferreds where they are missing or with `PAYLOAD_RS_SETTLE_PORT=off`,
+  the perf suite's `rs-settle-port-off`). A wake-up settles the calls queued when it starts, each
+  in its own handle scope and callback scope (ticks and microtasks drained between settles); a
+  call settled meanwhile waits for the next loop turn, as with a per-call handle. Settle
+  semantics checked against per-call: 2,000 concurrent calls (resolves and rejects mixed) each
+  settle once with their own outcome and error shape, every continuation's ticks and microtasks
+  run before the next continuation, a pending call keeps the process alive and an idle port does
+  not, a worker terminated with calls pending exits cleanly.
+- **Repro** (x64, 3 interleaved rounds, one addon with the three settle modes): REST POST max
+  latency shared function 1,048 ms, this port 197 ms, per-call 199 ms; REST PATCH: the shared
+  function's run failed (500), port max 279 ms, per-call 298 ms.
+- **Async-call microbenchmark** (WP-AU's, 3 rounds): JS-thread time per call at x64 base 9.2-11.1
+  µs, this tree 5.9-6.1 µs (port off 9.5-10.7); sequential round trip 30-64 -> 18-21 µs.
+- **Throughput**, port / per-call path in the same processes (3 rounds; the writes 9 rounds),
+  req/s ratio with the 95% interval and the max latency of either side: findByID x64 1.14
+  [1.13-1.16], REST GET x64 1.06 [0.87-1.29] and x8 1.06 [0.93-1.20], find x64 1.09 [0.91-1.32],
+  create x8 1.09 [0.99-1.20], update x64 1.02 [0.98-1.06], REST POST x64 1.00 [0.97-1.03] (max
+  latency 210 / 225 ms), REST PATCH x64 max 352 / 362 ms, update x8 0.91 [0.69-1.19]; no errors.
+  Two measuring windows froze for 11-18 s, one in each variant (`create x64` on the port, `PATCH
+  x64` on the per-call path, so their ratios are uninformative); mongod logged its own `hello`
+  taking 60-132 s across both.
+- Against the base addon (ceb185fb, runs alternating, 3 pairs, two at load 5-8 and one at
+  260-360): every interval contains 1 but REST PATCH x8's, 1.10 [1.06-1.14]. rs / ts (3
+  interleaved rounds, load 7): REST GET 5.6, REST POST 7.3 / 6.4 (x64 / x8), REST PATCH 9.9 /
+  7.6, find 13.1, findByID 11.9, create 12.7, update 17.1 (x64).
+- Single-request REST (typical / complex / hooks, 3 rounds, ts, rs, port off interleaved):
+  per-call / port 1.012 [0.940-1.090], 1.003 [0.971-1.036], 1.020 [0.945-1.101]; rs / ts 1.98,
+  1.70, 1.55. Auth REST (6 rounds): 0.980 [0.942-1.020], no errors (1,743 refresh-token requests
+  on the port; one had answered 500 in the 3-shape run at load average 200-360, next to upstream
+  500s in the same round).
+- **Verification** (final tree, cores 16-31, load average 5-365):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 18/18, 41/41, 9/9 (glue and
+    driver lane each had one test time out at load average 300, clean on their rerun; the driver
+    lane also 4/4 in 2 of 2 runs with the port off). Parity 503/503 in 2 of 2 runs. Corpus 48/48;
+    lane suites (`fuse-auth` and `fuse-hooks` included) 168/168 with and without `--fuse shadow
+    --fuse-writes shadow`. Default-path check: OK.
+  - MongoDB `--engine default` = baseline: test/cli by the worktree path, create-payload-app
+    timed out at load average 200+ and passed alone (11/11), queues/cli and relationships flaky
+    and clean on their rerun; 9,853 fused read hits, 0 lane-shadow differences.
+  - The same with `--fuse shadow --fuse-writes shadow`: 0 fused-write differences, one fused
+    read difference: test/queues `should ignore task results from a timed-out worker`, whose
+    worker writes the job concurrently with the test's polling `findByID`; the exact read saw a
+    later `updatedAt` (+12 ms) than the fused one. Six reruns of the file (port on / off
+    alternating): 0 differences (one test timed out in one run of each). Every other difference
+    timed out at load average 200-300 and was clean on its rerun.
+  - Shadow: 0 divergences in every file that ran (fields, hooks, joins, localization,
+    relationships, validate, auth clean; versions 152/1 with one timeout). One rerun of versions at
+    load average 320 had both engines abort the same timed-out test's transaction (the two
+    divergences are the txnNumber in that error); two more at 240-260 timed out in `beforeAll`
+    while mongod logged 36-213 s on its own `hello`, session and transaction-table commands; at
+    load average 17 versions was clean: 153/0/0, 8,193 shadowed calls, 0 divergences.
+  - SQLite `--fuse shadow`: 132/135 identical, 0 lane differences; test/cli clean on its rerun,
+    create-payload-app a load error with 0 engine calls (baseline 0/11, as in earlier rounds),
+    file-versioning's PDF / video test timed out twice (it times out in other runs, upstream TS
+    included). PostgreSQL 125/135: the three absent emulators and seven hook timeouts at load
+    average 300, all clean on their rerun alone (test/cli failed -> passed). Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
