@@ -774,6 +774,79 @@ cores 16-31, every perf run in a `/tmp/rs-heavy.sh` slot, load average 5-365 ove
     included). PostgreSQL 125/135: the three absent emulators and seven hook timeouts at load
     average 300, all clean on their rerun alone (test/cli failed -> passed). Packaging: OK.
 
+WP-BB (2026-11-30), the GraphQL request path (MongoDB, 1k posts, cores 16-31; perf runs in a
+`/tmp/rs-heavy.sh` slot, load average 5-300 over the runs):
+
+- **Landed** (packages/next/src/routes/graphql/handler.ts, packages/graphql/src/utilities/
+  payloadRulesCache.ts; Rust engine only: `PAYLOAD_RS_GRAPHQL=off` and the TS engine keep
+  upstream's path, perf variant `rs-graphql-off`):
+  - **Payload's own validation rules decided from a remembered outcome.** Without
+    `config.graphQL.validationRules`, the rule list holds only the query complexity rule and the
+    production introspection rule. Their outcome is remembered per (schema, document, maximum
+    complexity, NODE_ENV check, variable classes) when the schema has no complexity functions and
+    only scalars that parse without user code. Per request the variables are still coerced
+    against each operation (any coercion error, a throw or an invalid outcome validates as
+    before); a variable's class is missing / null / true / false / other, which is all the
+    complexity rule reads of it (`@include` / `@skip`, argument null checks; field complexities do
+    not read argument values). A document that passes WP-C's memoized default rules and these is
+    not visited at all. Custom rules, `maxComplexity` that throws, and everything undecided run
+    every rule as before.
+  - **The response built once**: graphql-http's core handler returns its response tuple and the
+    route builds one `Response` from it (the fetch adapter's request object, error handling and
+    implicit content type reproduced), instead of a `Response` whose body stream the route wraps
+    into a second one.
+  - Not landed: `JSON.stringify` without graphql-http's error replacer for results without JSON
+    leaves (about 3 µs for 10 small documents); the `request.clone()` and second body parse (the
+    shared variables object would alias `req.data`).
+- **Proof:** test/\_\_rs/graphql-lane (9 tests, part of the lane suites): ~60 requests per config
+  state through both paths, twice on the fast one; status, header list and body text (errors and
+  their order) equal. Variables (valid, missing, null, wrong type, defaults), fragments, aliases,
+  operation names, `@include` / `@skip`, JSON and input-object variables, introspection under
+  NODE_ENV production, invalid documents, mutations, Accept / Content-Type / body errors,
+  `maxComplexity` 8 and 0, custom rules (one throws), `payload.extensions` (sees the same request
+  object). Mutations of the classes (booleans or null merged, the NODE_ENV check dropped, the
+  request key order) fail it. `test/__rs/http-lanes/documentCache.spec.ts` adds a differential of
+  the remembered outcomes (3,240 cases, two orders); the http-lanes shadow wrapper checks every
+  `isValidForPayloadRules` decision (collections-graphql, graphql, graphql-lane: 329 decided, 0
+  divergences). Upstream test/graphql (both files), collections-graphql, fields and select
+  graphql-select pass unchanged.
+- **Profile** (inspector at 100 µs, GraphQL `Posts` limit 10 x64, typical, µs of JS thread per
+  request, `rs-graphql-off` -> this tree): 545 -> 467. `validateWithCache` 53 -> 4 (the remembered
+  outcomes 2.5, the default-rule memo 1.4), the fetch adapter's `handleRequest` 29 -> 12
+  (`handleRawRequest`), graphql 72 -> 31. Left on the path: the fused find 147 (its `JSON.parse` of
+  whole documents 68: the resolver selects no fields, a projection of the fused text to the
+  selected fields is the next lever), compiled access 30, graphql-js execution ~25,
+  `makeResponse` 12, undici / web streams 75 (half the bench client).
+- **Measured** (3 interleaved rounds of ts / rs / rs-graphql-off, `.rs-runs/perf/wpbb`; ratio
+  with the 95% interval over rounds):
+
+| shape   | single requests rs / off | throughput rs / off | GraphQL rs / ts (off / ts) | throughput rs / ts (off / ts) |
+| ------- | ------------------------ | ------------------- | -------------------------- | ----------------------------- |
+| typical | 1.06 [0.98-1.13]         | 1.17 [1.16-1.18]    | 1.79 (1.70)                | 3.95 (3.38)                   |
+| complex | 1.08 [1.03-1.13]         | 1.14 [1.11-1.17]    | 1.84 (1.70)                | 4.44 (3.91)                   |
+| hooks   | 1.04 [0.92-1.18]         | 1.13 [1.05-1.21]    | 1.39 (1.33)                | 2.79 (2.47)                   |
+
+Small reads gain most (typical `Post by id` 1.15 [1.09-1.23], `Setting` 1.15 [1.04-1.27]);
+`Posts limit 100` and writes are unchanged within their intervals. JS-thread ms per request
+(typical, off -> rs): `Posts` limit 10 x64 0.653 -> 0.539, `Post by id` x64 0.618 -> 0.541. New
+throughput scenarios: GraphQL `Posts` limit 10 and `Post` by id, x8 / x64.
+
+- **Verification** (final tree, cores 16-31, load average 5-340):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 19/19, 41/41, 9/9. Parity
+    503/503 in 2 of 2 runs. Corpus 48/48. Lane suites with graphql-lane 177/177 with and without
+    `--fuse shadow --fuse-writes shadow` (the first pass at load average 300 had fuse-populate
+    drafts, fuse-access and fuse-writes-lane uploads time out after 200-1,000 s; each clean alone,
+    then the whole set clean at low load). Default-path check: OK. tsc: no new errors.
+  - MongoDB `--engine default`: 130/135 clean, the five being test/cli (the worktree path), hmr
+    and the absent emulators (import-export, azure, gcs); 9,873 fused read hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 129/135, 0 lane differences; the sixth,
+    test/fields, had a hook time out under load and is clean alone (233/0/1, 0 lane and 0
+    fused-write differences). Its timed-out run recorded the only fused-write difference of the
+    pass: the exact lane's shadow create threw `MongoClientClosedError` after the suite closed the
+    client. Fused writes: 4,568 creates, 576 updateByID, 316 deleteByID, 216 deleteMany.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path (test/cli by the path,
+    create-payload-app failed -> passed as before), 0 lane differences.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
