@@ -373,3 +373,53 @@ Shadows:
 
 Not covered: bulk `PATCH /:collection?where` (its `{ docs, errors, message }` body), deletes,
 globals.
+
+## 7. The byte lanes' response and request glue (WP-BC, 2026-12-01)
+
+REST reads and writes on MongoDB are bound by the JS thread (section 5). WP-BC cut the JS work of
+the byte lanes' own glue, the read lane's request building and the JWT user lookup (which is a
+fused `findByID`); results, errors and the bytes users receive are unchanged.
+
+- **Body stream without copies** (`fusedResponse.ts` `bytesBody`). `new Response(bytes)` copies
+  the bytes twice in undici (`getCopyOfBytesHeldByBufferSource`, then `new Uint8Array(result)`
+  when it enqueues them). The byte lanes now give the handler's inner `Response` the stream
+  undici would build: a byte stream with the bytes as its one chunk, closed a microtask later, no
+  content type. The chunk is the bytes' own buffer (the stream transfers it); a view of part of a
+  buffer is copied once first. `handleEndpoints` wraps the inner response's body stream into the
+  response it returns, as for every handler, so the stream users read (one chunk, the same bytes,
+  then done) and the headers are upstream's.
+- **Response headers once per CORS setting** (`corsHeaders`, `jsonHeaders`). The default
+  `find` / `findByID` / `create` / `updateByID` handlers pass `corsHeaders(req)`, which is
+  `() => headersWithCors({ headers: new Headers(), req })` and is registered with its request.
+  When `config.cors` is a primitive (unset, `'*'`) or the default empty list, `headersWithCors`
+  does not depend on the request (no origin can match), so the byte lanes build `Response.json`'s
+  headers (those, then `content-type: application/json`) once per setting and pass them as
+  `init.headers` (the `Response` copies them). An origin list or a CORS object calls `headers()`
+  per request as before. `headersWithCors` only reads, so not calling it has no effect.
+- **Default read access without the compiler** (`isAccessGranted`). Sanitization wraps every
+  collection access in `withBaseAccess`; for a wrapper around Payload's own `defaultAccess` and a
+  config without `baseAccess`, the wrapper returns `defaultAccess({ ...args, slug })`, which reads
+  only `req`: the byte lanes call `defaultAccess({ req })` instead of evaluating the wrapper's IR
+  (`getBaseAccessWrapper`, exported by `auth/withBaseAccess.ts`). Other access functions are
+  evaluated on the lane as before.
+- **Read request building** (packages/engine-rs/src/fuse):
+  - `encodingKey` (the key of a repeated `payload.db` call's encoding) reads one property
+    descriptor at a time (`Object.getOwnPropertyNames`, which lists keys in `Reflect.ownKeys`
+    order) instead of `Object.getOwnPropertyDescriptors` of every object: the same keys, and no
+    key for a sparse array with an extra property (the old key could equal a dense array's).
+  - The MongoDB target of an adapter is built once per lane (`registerFusedMongoTarget`); the
+    per-call checks before it (adapter methods, lane, tracing, verify mode, mongoose settings,
+    paginate options) still run per call.
+  - `adapterSettingsKey` without `JSON.stringify` when no collation is set (the same string).
+  - `withID` writes the id's 12 bytes straight from its hex (`Buffer.write(hex, at, 12, 'hex')`).
+  - `prepare` does not check a web request's `reqKeys` twice (`isPayloadWebRequest` already
+    requires them to be own data properties or absent).
+  - `canonicalResult` (the depths of a populated canonical result) reads the integer list
+    directly, `JSON.parse` otherwise, with one shared `TextDecoder`.
+
+Verification: test/__rs/fuse-access/rest.int.spec.ts (REST `find` / `findByID` / `count` of a
+collection with the default access and one with a compiled `() => true`: body equal to
+`JSON.stringify` of the Local API's result, headers equal to `headersWithCors` plus the content
+type, `*:text` hits; the anonymous read gets upstream's 403), and the HTTP shadow over twelve
+REST-heavy upstream files on MongoDB (`bytes:hit:write` 236, `bytes:hit:findByID` 8,
+`bytes:hit:count` 3, 0 divergences).

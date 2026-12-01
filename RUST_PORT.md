@@ -852,6 +852,92 @@ throughput scenarios: GraphQL `Posts` limit 10 and `Post` by id, x8 / x64.
     and the emulator suites (azure x3, gcs, import-export).
   - Shadow 8/8 files, 22,519 calls, 0 divergences. Packaging: OK.
 
+WP-BC (2026-12-01), the REST byte lanes' glue and the JWT user lookup (MongoDB, typical, 1k posts,
+cores 16-31, every perf run in a `/tmp/rs-heavy.sh` slot; load average 200-270 for the first
+profiles, 2-11 for the measurements):
+
+- **Landed** (RUST_HTTP_LANES.md section 7):
+  - the byte lanes' response body is the stream undici builds for bytes, without its two copies
+    of them (`bytesBody`: the bytes' own buffer as the one chunk, closed a microtask later);
+  - the default handlers' response headers come from `corsHeaders(req)`; the byte lanes build
+    `Response.json`'s headers once per CORS setting when `headersWithCors` cannot depend on the
+    request (unset, `'*'`, the default empty list);
+  - `isAccessGranted` decides `withBaseAccess(defaultAccess)` (every collection without its own
+    read access) with `defaultAccess({ req })` instead of the compiler;
+  - fused read request building: `encodingKey` one descriptor at a time, the MongoDB target built
+    once per lane, `adapterSettingsKey` / `withID` without allocations, a web request's keys
+    checked once in `prepare`, `canonicalResult`'s depths read directly.
+- **Profile** (inspector at 100 µs, x64, µs of JS thread per request under the profiler, base
+  aef9026a -> this tree; the base profile ran at load average ~270, this tree's at ~5):
+
+| part                                | GET base | GET new | POST base | POST new | PATCH base | PATCH new |
+| ----------------------------------- | -------- | ------- | --------- | -------- | ---------- | --------- |
+| all                                 | 439      | 322     | 929       | 780      | 1,000      | 693       |
+| byte lane `fusedResponse`           | 119      | 65      |           |          |            |           |
+| its request building + native call  | 48       | 33      |           |          |            |           |
+| its read access decision            | 15       | 13      |           |          |            |           |
+| response headers                    | 10       | 1       | 12        | 2        | 12         | 1         |
+| undici `Response` (inner and outer) | 47       | 14      | 47        | 21       | 55         | 20        |
+| `bytesWriteResponse`                |          |         | 66        | 36       | 74         | 32        |
+| `settleCanonical`                   |          |         | 17        | 9        | 23         | 11        |
+| JWT user lookup (`findByIDLocal`)   | 52       | 40      | 63        | 49       | 68         | 48        |
+| its request building                | 31       | 25      |           |          |            |           |
+| its native call                     | 16       | 11      | 15        | 12       | 20         | 14        |
+
+The posts' read access in the perf config is a compiled `() => true` (the lane still evaluates
+it, 13 µs); the shortcut serves collections with Payload's default access. Left in the REST GET
+profile: the bench client 98 (fixed), the user lookup 40 (request building 25, the native call
+11), the byte lane's request building and native call 33, the access evaluation 13,
+`createPayloadRequestFromWebRequest` ~30.
+
+- **Throughput** (base app and this tree's app alternating, 3 rounds; rs req/s new / base with the
+  95% interval, rs JS-thread ms per request base > new, rs / ts base > new):
+
+| scenario                 | x64 new/base     | JS ms x64     | rs/ts x64   | x8 new/base      | JS ms x8      | rs/ts x8    |
+| ------------------------ | ---------------- | ------------- | ----------- | ---------------- | ------------- | ----------- |
+| REST GET /posts limit 10 | 1.23 [1.14-1.33] | 0.364 > 0.298 | 6.0 > 7.2   | 1.18 [1.03-1.36] | 0.377 > 0.324 | 5.8 > 6.8   |
+| REST POST /posts         | 1.08 [0.96-1.22] | 0.721 > 0.661 | 7.4 > 7.9   | 1.03 [0.91-1.17] | 1.075 > 1.023 | 6.4 > 6.6   |
+| REST PATCH /posts/:id    | 1.10 [1.08-1.12] | 0.695 > 0.630 | 9.0 > 9.8   | 0.97 [0.92-1.03] | 0.950 > 0.985 | 8.3 > 8.1   |
+| find limit 10            | 1.13 [1.01-1.27] | 0.103 > 0.092 | 13.2 > 15.0 | 1.04 [0.97-1.12] | 0.117 > 0.110 | 11.6 > 11.9 |
+| findByID                 | 1.04 [0.92-1.18] | 0.040 > 0.038 | 11.7 > 12.2 | 1.03 [1.00-1.06] | 0.047 > 0.045 | 9.9 > 10.0  |
+| create                   | 1.06 [0.84-1.32] | 0.309 > 0.302 | 12.6 > 13.2 | 1.01 [0.93-1.10] | 0.359 > 0.365 | 12.4 > 12.8 |
+| update scalar field      | 1.16 [0.75-1.79] | 0.295 > 0.274 | 14.9 > 17.1 | 1.06 [0.95-1.19] | 0.522 > 0.507 | 9.6 > 10.5  |
+
+The REST POST / PATCH x8 and update x8 rows are a second 3-round run of the write scenarios
+alone: in the first, one window of each tree stalled on I/O (event-loop utilization 0.3-0.8,
+REST POST x8 new 457 req/s, update x8 base 371-404 req/s). The REST PATCH x64 of that second run
+is 1.02 [0.96-1.07] (JS 0.677 > 0.650). Max latency is unchanged: REST GET x64 rs 33-41 ms new
+against 42-54 base, REST POST x64 164-175 against 178-185, REST PATCH x64 243-258 against
+262-276.
+
+- **Single-request REST** (typical / complex / hooks, 3 rounds, both engines interleaved): rs
+  median base / new per shape divided by the same ratio of the TS engine (whose code the change
+  does not reach; the new tree's first two rounds ran at load 9-11, the base's at 3) 0.996
+  [0.974-1.019], 0.975 [0.898-1.058], 0.960 [0.750-1.229]; rs / ts 2.00 > 1.99, 1.81 > 1.76,
+  1.63 > 1.57. The 20-110 µs of JS per request saved are within the noise of 1.5-10 ms latencies.
+- **Measured, not done: folding the user lookup into the read's native call.** What it can save is
+  the user lookup's own native crossing (11-14 µs of profiled JS per request, about 4% of REST
+  GET) and one round trip of latency; it needs the route, `parseParams` and the operation's
+  request predicted before the strategy runs (the read must stay unobservable until the strategy
+  has returned the same user), so it was not built.
+- **Verification** (final tree 71edc943, cores 16-31, load average 3-11):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 18/18, 41/41, 9/9. Parity
+    503/503 in 2 of 2 runs. Corpus 49/49; lane suites (with the new
+    test/__rs/fuse-access/rest.int.spec.ts) 182/182 with and without `--fuse shadow
+    --fuse-writes shadow`. Default-path check: OK. tsc: only the known errors in src/.
+  - MongoDB `--engine default`: 3330 / 164 / 422 (= baseline), 130/135 clean: test/cli by the
+    worktree path, hmr and the absent emulators (import-export, azure, gcs); 10,090 fused read
+    hits, 0 lane-shadow differences.
+  - The same with `--fuse shadow --fuse-writes shadow`: 3330 / 164 / 422, the same five files, 0
+    lane differences, 0 fused-write differences (4,775 creates, 580 updateByID, 355 deleteByID,
+    216 deleteMany, 236 REST writes through the byte lane).
+  - HTTP byte shadow over twelve REST-heavy upstream files on MongoDB: 247 served responses
+    (236 writes, 8 findByID, 3 count), 0 divergences.
+  - Shadow 8/8 files, 22,519 calls, 0 divergences. SQLite `--fuse shadow`: 134/135 identical, 0
+    lane differences (create-payload-app failed -> passed, as before). PostgreSQL 130/135: test/cli
+    by the worktree path, the three absent emulators, create-payload-app timed out in its hook and
+    was clean alone (11/11). Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
