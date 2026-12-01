@@ -1,14 +1,15 @@
 /**
  * The write methods of the driver lane (MONGO_DRIVER_CONTRACT.md "Write methods"), for the
  * collections Payload itself writes at the database level: the jobs queue (`payload-jobs`:
- * `create`, `updateJobs`, `deleteMany`) and the preferences (`payload-preferences`: `updateOne`,
- * the `upsert` of the preferences endpoint, and `deleteMany`). Each is upstream's db-mongodb method
- * (packages/db-mongodb/src/<method>.ts) statement by statement, with upstream's own query planning
- * and transforms; only the mongoose statement's I/O moves: mongoose builds and casts it exactly as
- * its own `_findOneAndUpdate` / `_deleteMany` / `$save` would (the `Query` the method builds, its
- * casts and helpers; for an insert `new Model(data)`, `$validate()` and the object `$__handleSave`
- * inserts), the Rust client sends the command the Node driver would send for it, and the result
- * document comes back transformed by the lane's Rust read transform.
+ * `create`, `updateJobs`, `deleteMany`), the preferences (`payload-preferences`: `updateOne`,
+ * the `upsert` of the preferences endpoint, and `deleteMany`) and the document locks
+ * (`payload-locked-documents`: the `deleteMany` of `checkDocumentLockStatus`). Each is upstream's
+ * db-mongodb method (packages/db-mongodb/src/<method>.ts) statement by statement, with upstream's
+ * own query planning and transforms; only the mongoose statement's I/O moves: mongoose builds and
+ * casts it exactly as its own `_findOneAndUpdate` / `_deleteMany` / `$save` would (the `Query` the
+ * method builds, its casts and helpers; for an insert `new Model(data)`, `$validate()` and the
+ * object `$__handleSave` inserts), the Rust client sends the command the Node driver would send for
+ * it, and the result document comes back transformed by the lane's Rust read transform.
  *
  * A call stays on the mongoose lane (the method installed before, `fallback`), decided before the
  * method changes anything, when the collection is another one, the call runs in a transaction
@@ -55,11 +56,17 @@ export const writeMethods: readonly WriteMethod[] = [
 
 const jobsSlug = 'payload-jobs'
 const preferencesSlug = 'payload-preferences'
+const lockedDocumentsSlug = 'payload-locked-documents'
 
 /** The collections each write method serves. */
 const laneCollections: Record<WriteMethod, ReadonlySet<string>> = {
   create: new Set([jobsSlug]),
-  deleteMany: new Set([jobsSlug, preferencesSlug]),
+  // `PAYLOAD_MONGO_DRIVER_LOCKS=off` (a measurement switch): the document locks' on mongoose
+  deleteMany: new Set(
+    process.env.PAYLOAD_MONGO_DRIVER_LOCKS === 'off'
+      ? [jobsSlug, preferencesSlug]
+      : [jobsSlug, lockedDocumentsSlug, preferencesSlug],
+  ),
   updateJobs: new Set([jobsSlug]),
   updateOne: new Set([preferencesSlug]),
 }

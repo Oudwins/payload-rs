@@ -198,7 +198,9 @@ Counters per method and reason: the engine stats file's `driverLane` (`served`, 
 src/mongo-driver/writes.ts (WP-AQ), for the writes Payload itself makes at the database level:
 `create`, `updateJobs` and `deleteMany` of `payload-jobs` (the jobs queue: `jobs.queue`,
 `runJobs`' claims and task updates, `deleteJobOnComplete`), `updateOne` (the `upsert` of the
-preferences endpoint) and `deleteMany` of `payload-preferences`. Every other collection reaches
+preferences endpoint) and `deleteMany` of `payload-preferences`, and `deleteMany` of
+`payload-locked-documents` (`checkDocumentLockStatus`' lock release before an update or delete on
+the exact and hooked write lanes, WP-BF). Every other collection reaches
 the method installed before synchronously, in the same tick. `PAYLOAD_MONGO_DRIVER_WRITES=off`
 installs none of them.
 
