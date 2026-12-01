@@ -1,0 +1,745 @@
+[
+  {
+    "name": "create",
+    "log": [
+      "returns title value=\"first\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"first later\"",
+      "returns kept 5",
+      "returns trap \"none\"",
+      "returns cells rows=2",
+      "probe returns.title 1",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"first thenable\"",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "probe returns.title 2",
+      "probe returns.later 2",
+      "returns cell path=cells.0.c value=\"x\"",
+      "returns cell path=cells.1.c value=\"y\"",
+      "probe returns.title 3",
+      "probe returns.later 3",
+      "probe returns.title 4",
+      "probe returns.later 4",
+      "returns.afterChange keys=boom,cells,createdAt,fresh,id,kept,later,parts,same,thenable,title,trap,updatedAt"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "first!",
+      "same": {
+        "a": "first a",
+        "touched": "yes"
+      },
+      "fresh": {
+        "b": "first b+"
+      },
+      "later": "first later~",
+      "thenable": "first thenable^",
+      "kept": 5,
+      "trap": "none",
+      "boom": "ok",
+      "cells": [
+        {
+          "c": "X",
+          "seen": "x",
+          "id": "<generated id>"
+        },
+        {
+          "c": "Y",
+          "seen": "y",
+          "id": "<generated id>"
+        }
+      ],
+      "parts": [
+        {
+          "blockType": "part",
+          "p": "first p#",
+          "id": "<generated id>"
+        },
+        {
+          "blockType": "part",
+          "p": "same",
+          "id": "<generated id>"
+        }
+      ],
+      "id": "<returns:first>"
+    }
+  },
+  {
+    "name": "create with a getter on the data",
+    "log": [
+      "returns title value=\"data\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"data later\"",
+      "returns kept 5",
+      "returns trap \"data\"",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "returns cells rows=2",
+      "getter trapped",
+      "getter trapped",
+      "probe returns.title 1",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"data thenable\"",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "getter trapped",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "probe returns.title 2",
+      "getter trapped",
+      "getter trapped",
+      "probe returns.later 2",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "returns cell path=cells.0.c value=\"x\"",
+      "getter trapped",
+      "returns cell path=cells.1.c value=\"y\"",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "probe returns.title 3",
+      "getter trapped",
+      "probe returns.later 3",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "getter trapped",
+      "probe returns.title 4",
+      "probe returns.later 4",
+      "getter trapped",
+      "returns.afterChange keys=boom,cells,createdAt,fresh,id,kept,later,parts,same,thenable,title,trap,trapped,updatedAt"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "title": "data!",
+      "same": {
+        "a": "data a",
+        "touched": "yes"
+      },
+      "fresh": {
+        "b": "data b+"
+      },
+      "later": "data later~",
+      "thenable": "data thenable^",
+      "kept": 5,
+      "trap": "data",
+      "trapped": "from data getter",
+      "boom": "ok",
+      "cells": [
+        {
+          "c": "X",
+          "seen": "x",
+          "id": "<generated id>"
+        },
+        {
+          "c": "Y",
+          "seen": "y",
+          "id": "<generated id>"
+        }
+      ],
+      "parts": [
+        {
+          "blockType": "part",
+          "p": "data p#",
+          "id": "<generated id>"
+        },
+        {
+          "blockType": "part",
+          "p": "same",
+          "id": "<generated id>"
+        }
+      ],
+      "id": "<returns:data>"
+    }
+  },
+  {
+    "name": "update",
+    "log": [
+      "returns title value=\"again\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"first later~\"",
+      "returns kept 5",
+      "returns trap \"none\"",
+      "returns cells rows=2",
+      "probe returns.title 1",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"first thenable^\"",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "probe returns.title 2",
+      "probe returns.later 2",
+      "returns cell path=cells.0.c value=\"X\"",
+      "returns cell path=cells.1.c value=\"Y\"",
+      "probe returns.title 3",
+      "probe returns.later 3",
+      "probe returns.title 4",
+      "probe returns.later 4",
+      "returns.afterChange keys=boom,cells,createdAt,fresh,id,kept,later,parts,same,thenable,title,trap,updatedAt"
+    ],
+    "result": {
+      "title": "again!",
+      "same": {
+        "a": "first a",
+        "touched": "yes"
+      },
+      "fresh": {
+        "b": "first b++"
+      },
+      "later": "first later~~",
+      "thenable": "first thenable^^",
+      "kept": 5,
+      "trap": "none",
+      "boom": "ok",
+      "cells": [
+        {
+          "c": "X",
+          "seen": "X",
+          "id": "<generated id>"
+        },
+        {
+          "c": "Y",
+          "seen": "Y",
+          "id": "<generated id>"
+        }
+      ],
+      "parts": [
+        {
+          "blockType": "part",
+          "p": "first p##",
+          "id": "<generated id>"
+        },
+        {
+          "blockType": "part",
+          "p": "same",
+          "id": "<generated id>"
+        }
+      ],
+      "updatedAt": "<updatedAt>",
+      "createdAt": "<createdAt>",
+      "id": "<returns:first>"
+    }
+  },
+  {
+    "name": "update with a getter on the original",
+    "log": [
+      "returns title value=\"again!\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"first later~~\"",
+      "returns kept 5",
+      "returns trap \"original\"",
+      "getter originalTrap",
+      "getter originalTrap",
+      "returns cells rows=2",
+      "getter originalTrap",
+      "getter originalTrap",
+      "probe returns.title 1",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"first thenable^^\"",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "getter originalTrap",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "probe returns.title 2",
+      "getter originalTrap",
+      "getter originalTrap",
+      "probe returns.later 2",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "returns cell path=cells.0.c value=\"X\"",
+      "getter originalTrap",
+      "returns cell path=cells.1.c value=\"Y\"",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "probe returns.title 3",
+      "getter originalTrap",
+      "probe returns.later 3",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "getter originalTrap",
+      "probe returns.title 4",
+      "probe returns.later 4",
+      "returns.afterChange keys=boom,cells,createdAt,fresh,id,kept,later,parts,same,thenable,title,trap,updatedAt"
+    ],
+    "result": {
+      "title": "again!!",
+      "same": {
+        "a": "first a",
+        "touched": "yes"
+      },
+      "fresh": {
+        "b": "first b+++"
+      },
+      "later": "first later~~~",
+      "thenable": "first thenable^^^",
+      "kept": 5,
+      "trap": "original",
+      "boom": "ok",
+      "cells": [
+        {
+          "c": "X",
+          "seen": "X",
+          "id": "<generated id>"
+        },
+        {
+          "c": "Y",
+          "seen": "Y",
+          "id": "<generated id>"
+        }
+      ],
+      "parts": [
+        {
+          "blockType": "part",
+          "p": "first p###",
+          "id": "<generated id>"
+        },
+        {
+          "blockType": "part",
+          "p": "same",
+          "id": "<generated id>"
+        }
+      ],
+      "updatedAt": "<updatedAt>",
+      "createdAt": "<createdAt>",
+      "id": "<returns:first>"
+    }
+  },
+  {
+    "name": "update with a getter inside the original",
+    "log": [
+      "returns title value=\"data!\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"data later~\"",
+      "returns kept 5",
+      "returns trap \"nested\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns cells rows=2",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 1",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"data thenable^\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 2",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.later 2",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns cell path=cells.0.c value=\"X\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns cell path=cells.1.c value=\"Y\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 3",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.later 3",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 4",
+      "probe returns.later 4",
+      "returns.afterChange keys=boom,cells,createdAt,fresh,id,kept,later,parts,same,thenable,title,trap,trapped,updatedAt"
+    ],
+    "result": {
+      "title": "data!!",
+      "same": {
+        "a": "changed",
+        "touched": "yes"
+      },
+      "fresh": {
+        "b": "data b++"
+      },
+      "later": "data later~~",
+      "thenable": "data thenable^^",
+      "kept": 5,
+      "trap": "nested",
+      "trapped": "from data getter",
+      "boom": "ok",
+      "cells": [
+        {
+          "c": "X",
+          "seen": "X",
+          "id": "<generated id>"
+        },
+        {
+          "c": "Y",
+          "seen": "Y",
+          "id": "<generated id>"
+        }
+      ],
+      "parts": [
+        {
+          "blockType": "part",
+          "p": "data p##",
+          "id": "<generated id>"
+        },
+        {
+          "blockType": "part",
+          "p": "same",
+          "id": "<generated id>"
+        }
+      ],
+      "updatedAt": "<updatedAt>",
+      "createdAt": "<createdAt>",
+      "id": "<returns:data>"
+    }
+  },
+  {
+    "name": "create throwing",
+    "log": [
+      "returns title value=\"boom\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"boom later\"",
+      "returns kept 5",
+      "returns trap \"none\"",
+      "returns boom throws",
+      "returns cells rows=2",
+      "probe returns.title 1",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"boom thenable\"",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "probe returns.title 2",
+      "probe returns.later 2",
+      "returns cell path=cells.0.c value=\"x\"",
+      "returns cell path=cells.1.c value=\"y\"",
+      "probe returns.title 3",
+      "probe returns.later 3",
+      "probe returns.title 4",
+      "probe returns.later 4"
+    ],
+    "result": "thrown Error: boom threw"
+  },
+  {
+    "name": "update throwing",
+    "log": [
+      "returns title value=\"data!!\"",
+      "returns same keys=a,touched",
+      "returns fresh keys=b",
+      "returns later start \"data later~~\"",
+      "returns kept 5",
+      "returns trap \"nested\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns boom throws",
+      "returns cells rows=2",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 1",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.later 1",
+      "returns later end",
+      "returns thenable then \"data thenable^^\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns part path=parts.0.p keys=blockName,blockType,id,p",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns part path=parts.1.p keys=blockName,blockType,id,p",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 2",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.later 2",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns cell path=cells.0.c value=\"X\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "returns cell path=cells.1.c value=\"Y\"",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 3",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.later 3",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "getter nestedTrap",
+      "probe returns.title 4",
+      "probe returns.later 4"
+    ],
+    "result": "thrown Error: boom threw"
+  },
+  {
+    "name": "stored",
+    "log": [],
+    "result": [
+      {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "title": "again!!",
+        "same": {
+          "a": "first a",
+          "touched": "yes"
+        },
+        "fresh": {
+          "b": "first b+++"
+        },
+        "later": "first later~~~",
+        "thenable": "first thenable^^^",
+        "kept": 5,
+        "trap": "original",
+        "boom": "ok",
+        "cells": [
+          {
+            "c": "X",
+            "seen": "X",
+            "id": "<generated id>"
+          },
+          {
+            "c": "Y",
+            "seen": "Y",
+            "id": "<generated id>"
+          }
+        ],
+        "parts": [
+          {
+            "blockType": "part",
+            "p": "first p###",
+            "id": "<generated id>"
+          },
+          {
+            "blockType": "part",
+            "p": "same",
+            "id": "<generated id>"
+          }
+        ],
+        "id": "<returns:first>"
+      },
+      {
+        "createdAt": "<createdAt>",
+        "updatedAt": "<updatedAt>",
+        "title": "data!!",
+        "same": {
+          "a": "changed",
+          "touched": "yes"
+        },
+        "fresh": {
+          "b": "data b++"
+        },
+        "later": "data later~~",
+        "thenable": "data thenable^^",
+        "kept": 5,
+        "trap": "nested",
+        "trapped": "from data getter",
+        "boom": "ok",
+        "cells": [
+          {
+            "c": "X",
+            "seen": "X",
+            "id": "<generated id>"
+          },
+          {
+            "c": "Y",
+            "seen": "Y",
+            "id": "<generated id>"
+          }
+        ],
+        "parts": [
+          {
+            "blockType": "part",
+            "p": "data p##",
+            "id": "<generated id>"
+          },
+          {
+            "blockType": "part",
+            "p": "same",
+            "id": "<generated id>"
+          }
+        ],
+        "id": "<returns:data>"
+      }
+    ]
+  }
+]

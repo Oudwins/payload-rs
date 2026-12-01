@@ -268,6 +268,199 @@ const noteFields = () => [
   },
 ]
 
+/** An enumerable getter whose reads are logged (a merge of the graph holding it calls it). */
+const loggedGetter = (target: any, key: string, value: unknown) =>
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: true,
+    get() {
+      hookLog.push(`getter ${key}`)
+      return value
+    },
+  })
+
+/**
+ * Field hooks of every return kind (a primitive, the value object itself, a new object, a promise,
+ * a thenable, `undefined`, a throw), in groups, array rows and blocks, and hooks that add getters
+ * to the data or the original document (the validation merges then run, and call them).
+ */
+const returnFields = () => [
+  {
+    name: 'title',
+    type: 'text',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => {
+          hookLog.push(`returns title value=${JSON.stringify(value)}`)
+          probe('returns.title')
+          return typeof value === 'string' ? `${value}!` : value
+        },
+      ],
+    },
+  },
+  {
+    name: 'same',
+    type: 'group',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => {
+          hookLog.push(`returns same keys=${keys(value)}`)
+          if (value && typeof value === 'object') {
+            value.touched = 'yes'
+          }
+          return value
+        },
+      ],
+    },
+    fields: [
+      { name: 'a', type: 'text', hooks: { beforeChange: [({ value }: any) => value] } },
+      { name: 'touched', type: 'text' },
+    ],
+  },
+  {
+    name: 'fresh',
+    type: 'group',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => {
+          hookLog.push(`returns fresh keys=${keys(value)}`)
+          return { ...value, b: `${value?.b}+` }
+        },
+      ],
+    },
+    fields: [{ name: 'b', type: 'text' }],
+  },
+  {
+    name: 'later',
+    type: 'text',
+    hooks: {
+      beforeChange: [
+        async ({ value }: any) => {
+          hookLog.push(`returns later start ${JSON.stringify(value)}`)
+          probe('returns.later')
+          await Promise.resolve()
+          hookLog.push('returns later end')
+          return `${value}~`
+        },
+      ],
+    },
+  },
+  {
+    name: 'thenable',
+    type: 'text',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => ({
+          then(resolve: (value: unknown) => void) {
+            hookLog.push(`returns thenable then ${JSON.stringify(value)}`)
+            resolve(`${value}^`)
+          },
+        }),
+      ],
+    },
+  },
+  {
+    name: 'kept',
+    type: 'number',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => {
+          hookLog.push(`returns kept ${String(value)}`)
+          return undefined
+        },
+      ],
+    },
+  },
+  {
+    name: 'trap',
+    type: 'text',
+    hooks: {
+      beforeChange: [
+        ({ originalDoc, siblingData, value }: any) => {
+          hookLog.push(`returns trap ${JSON.stringify(value)}`)
+          if (value === 'data') {
+            loggedGetter(siblingData, 'trapped', 'from data getter')
+          }
+          if (value === 'original' && originalDoc) {
+            loggedGetter(originalDoc, 'originalTrap', 'from original getter')
+          }
+          if (value === 'nested' && originalDoc?.same) {
+            loggedGetter(originalDoc.same, 'nestedTrap', 'from nested getter')
+          }
+          return value
+        },
+      ],
+    },
+  },
+  { name: 'trapped', type: 'text' },
+  {
+    name: 'boom',
+    type: 'text',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => {
+          if (value === 'throw') {
+            hookLog.push('returns boom throws')
+            throw new Error('boom threw')
+          }
+          return value
+        },
+      ],
+    },
+  },
+  {
+    name: 'cells',
+    type: 'array',
+    hooks: {
+      beforeChange: [
+        ({ value }: any) => {
+          hookLog.push(`returns cells rows=${Array.isArray(value) ? value.length : String(value)}`)
+          return Array.isArray(value) ? value.map((row: any) => ({ ...row })) : value
+        },
+      ],
+    },
+    fields: [
+      {
+        name: 'c',
+        type: 'text',
+        hooks: {
+          beforeChange: [
+            async ({ path, value }: any) => {
+              hookLog.push(`returns cell path=${path.join('.')} value=${JSON.stringify(value)}`)
+              return typeof value === 'string' ? value.toUpperCase() : value
+            },
+          ],
+          beforeValidate: [({ siblingData, value }: any) => (siblingData.seen = value)],
+        },
+      },
+      { name: 'seen', type: 'text' },
+    ],
+  },
+  {
+    name: 'parts',
+    type: 'blocks',
+    blocks: [
+      {
+        slug: 'part',
+        fields: [
+          {
+            name: 'p',
+            type: 'text',
+            hooks: {
+              beforeChange: [
+                ({ path, siblingData, value }: any) => {
+                  hookLog.push(`returns part path=${path.join('.')} keys=${keys(siblingData)}`)
+                  return value === 'same' ? siblingData.p : `${value}#`
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+]
+
 export default buildConfigWithDefaults({
   suite: 'fuse-hooked-writes',
   config: {
@@ -367,6 +560,17 @@ export default buildConfigWithDefaults({
           ],
         },
         fields: [{ name: 'title', type: 'text', hooks: writeHooks('title') }],
+      },
+      {
+        slug: 'returns',
+        hooks: {
+          afterChange: [
+            ({ doc }: any) => {
+              hookLog.push(`returns.afterChange keys=${keys(doc)}`)
+            },
+          ],
+        },
+        fields: returnFields(),
       },
       {
         slug: 'authors',

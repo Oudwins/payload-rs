@@ -367,4 +367,104 @@ test.suite('fuse-hooked-writes', { config: './config.ts' }, () => {
       expect(stats.diffs).toBe(0)
     }
   })
+
+  test('should run field hooks of every return kind like upstream', async ({ payload }) => {
+    const ids = new Map<string, string>()
+    const hitsBefore = { ...fuseWriteStats()?.hits }
+    const returnsData = (title: string, trap: string, boom = 'ok') => ({
+      title,
+      same: { a: `${title} a` },
+      fresh: { b: `${title} b` },
+      later: `${title} later`,
+      thenable: `${title} thenable`,
+      kept: 5,
+      trap,
+      boom,
+      cells: [{ c: 'x' }, { c: 'y' }],
+      parts: [
+        { blockType: 'part', p: `${title} p` },
+        { blockType: 'part', p: 'same' },
+      ],
+    })
+    const create = (name: string, data: Record<string, unknown>) =>
+      payload
+        .create({ collection: 'returns', data, depth: 0, overrideAccess: true })
+        .then((doc: any) => {
+          ids.set(String(doc.id), name)
+          return doc
+        })
+        .catch((error: Error) => `thrown ${error.name}: ${error.message}`)
+    const update = (name: string, data: Record<string, unknown>) =>
+      payload
+        .update({
+          id: [...ids].find(([, label]) => label === name)![0],
+          collection: 'returns',
+          data,
+          depth: 0,
+          overrideAccess: true,
+        })
+        .catch((error: Error) => `thrown ${error.name}: ${error.message}`)
+
+    const runs: [string, () => Promise<unknown>][] = [
+      ['create', () => create('returns:first', returnsData('first', 'none'))],
+      [
+        'create with a getter on the data',
+        () => create('returns:data', returnsData('data', 'data')),
+      ],
+      ['update', () => update('returns:first', { title: 'again', trap: 'none' })],
+      ['update with a getter on the original', () => update('returns:first', { trap: 'original' })],
+      [
+        'update with a getter inside the original',
+        () => update('returns:data', { trap: 'nested', same: { a: 'changed' } }),
+      ],
+      ['create throwing', () => create('returns:boom', returnsData('boom', 'none', 'throw'))],
+      ['update throwing', () => update('returns:data', { boom: 'throw' })],
+    ]
+
+    // The write shadow runs the database step twice (the native one, then upstream's), so a getter
+    // on the stored data is read once more right before `afterChange`: that read is dropped.
+    const isWriteShadow = isHookedLane() && process.env.PAYLOAD_RS_FUSE_WRITES === 'shadow'
+    const withoutShadowStepRead = (log: string[]) => {
+      const end = log.findIndex((line) => line.startsWith('returns.afterChange'))
+      return isWriteShadow &&
+        end >= 2 &&
+        log[end - 1]!.startsWith('getter ') &&
+        log[end - 2] === log[end - 1]
+        ? [...log.slice(0, end - 1), ...log.slice(end)]
+        : log
+    }
+    const recorded: { log: string[]; name: string; result: unknown }[] = []
+    for (const [name, run] of runs) {
+      hookLog.length = 0
+      const result = await run()
+      const log = withoutShadowStepRead(normalizeLog([...hookLog], ids))
+      recorded.push({ name, log, result: normalize(result, ids) })
+    }
+    const { docs } = await payload.db.find({
+      collection: 'returns',
+      limit: 0,
+      pagination: false,
+      sort: 'createdAt',
+    })
+    recorded.push({ name: 'stored', log: [], result: normalize(docs, ids) })
+
+    const returnsGoldenPath = path.join(dirname, 'golden-returns.json')
+    if (isRecording) {
+      fs.writeFileSync(returnsGoldenPath, JSON.stringify(recorded, null, 2) + '\n')
+    }
+    const golden = JSON.parse(fs.readFileSync(returnsGoldenPath, 'utf8'))
+    for (const [index, entry] of recorded.entries()) {
+      expect(entry, entry.name).toEqual(golden[index])
+    }
+    expect(recorded).toHaveLength(golden.length)
+
+    if (isHookedLane()) {
+      const stats = fuseWriteStats()!
+      const hits = (op: string) => (stats.hits[op] ?? 0) - (hitsBefore[op] ?? 0)
+
+      expect(hits('create:hooked')).toBe(3)
+      expect(hits('updateByID:hooked')).toBe(4)
+      expect(stats.diffs).toBe(0)
+    }
+  })
 })
