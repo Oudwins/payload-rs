@@ -3,6 +3,9 @@ import type { Payload } from 'payload'
 
 import { GRAPHQL_POST } from '@payloadcms/next/routes'
 import { GraphQLError } from 'graphql'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createPayloadRequest, findByIDOperation, findOperation, getPayload } from 'payload'
 import { expect } from 'vitest'
 
@@ -10,7 +13,9 @@ import { fuseStats } from '../../../packages/engine-rs/src/fuse/index.js'
 import { payloadRulesCacheStats } from '../../../packages/graphql/src/utilities/payloadRulesCache.js'
 import { test } from '../../__helpers/int/vitest.js'
 import { devUser } from '../../credentials.js'
-import { observed } from './config.js'
+import { mediaDir, observed } from './config.js'
+
+const dirname = path.dirname(fileURLToPath(import.meta.url))
 
 /**
  * The Rust engine's GraphQL request path (packages/next/src/routes/graphql/handler.ts: Payload's
@@ -774,6 +779,235 @@ const byteLaneCases = ({
   ]
 }
 
+/**
+ * Documents of the relationship cases: `people` relating to each other (a cycle, duplicates, a
+ * deleted id), `reviews` relating to every related collection kind.
+ */
+const seedRelations = async (payload: Payload) => {
+  const image = await payload.create({
+    collection: 'media',
+    data: { alt: 'a picture' },
+    filePath: path.resolve(dirname, '../../uploads/image.png'),
+    overrideAccess: true,
+  })
+  const person = (data: Record<string, unknown>) =>
+    payload.create({ collection: 'people', data, overrideAccess: true })
+  const gone = await person({ name: 'Gone' })
+  const ann = await person({
+    name: 'Ann',
+    avatar: image.id,
+    bio: 'english bio',
+    hiddenNote: 'hidden',
+    secretNote: 'secret of Ann',
+  })
+  const bob = await person({ name: 'Bob', bio: 'bob bio' })
+  const cy = await person({ name: 'Cy' })
+  await payload.update({
+    id: ann.id,
+    collection: 'people',
+    data: { bio: 'deutsche bio' },
+    locale: 'de',
+    overrideAccess: true,
+  })
+  const relate = (id: number | string, data: Record<string, unknown>) =>
+    payload.update({ id, collection: 'people', data, overrideAccess: true })
+  await relate(ann.id, {
+    friend: bob.id,
+    friends: [bob.id, cy.id, bob.id],
+    profile: { buddy: cy.id },
+  })
+  await relate(bob.id, { friend: cy.id, friends: [ann.id] })
+  await relate(cy.id, { friend: ann.id, friends: [bob.id, ann.id] })
+  const label = (data: Record<string, unknown>) =>
+    payload.create({ collection: 'labels', data, overrideAccess: true })
+  const shown = await label({ name: 'shown' })
+  const hiddenLabel = await label({ name: 'hidden', hidden: true })
+  const vault = await payload.create({
+    collection: 'vaults',
+    data: { name: 'vault' },
+    overrideAccess: true,
+  })
+  const firstOf = async (collection: 'authors' | 'drafted' | 'plain' | 'secrets') =>
+    (await payload.find({ collection, limit: 1, overrideAccess: true })).docs[0]!.id
+  const review = (data: Record<string, unknown>) =>
+    payload.create({ collection: 'reviews', data, overrideAccess: true })
+  const first = await review({
+    title: 'first',
+    author: await firstOf('authors'),
+    draftedDoc: await firstOf('drafted'),
+    image: image.id,
+    label: hiddenLabel.id,
+    labels: [shown.id, hiddenLabel.id],
+    localPerson: ann.id,
+    people: [bob.id, ann.id, bob.id, cy.id],
+    person: ann.id,
+    plainDoc: await firstOf('plain'),
+    secret: await firstOf('secrets'),
+    subject: { relationTo: 'labels', value: shown.id },
+    subjects: [
+      { relationTo: 'people', value: bob.id },
+      { relationTo: 'labels', value: hiddenLabel.id },
+      { relationTo: 'labels', value: shown.id },
+      { relationTo: 'people', value: ann.id },
+    ],
+    vault: vault.id,
+  })
+  await payload.update({
+    id: first.id,
+    collection: 'reviews',
+    data: { localPerson: cy.id },
+    locale: 'de',
+    overrideAccess: true,
+  })
+  await review({
+    title: 'second',
+    people: [cy.id, cy.id],
+    person: cy.id,
+    subject: { relationTo: 'people', value: bob.id },
+    subjects: [{ relationTo: 'people', value: cy.id }],
+  })
+  await review({ title: 'third', label: shown.id, people: [] })
+  // relationships to a document deleted afterwards (the ids stay)
+  await review({ title: 'fourth', people: [gone.id, ann.id], person: gone.id })
+  await payload.delete({ id: gone.id, collection: 'people', overrideAccess: true })
+  return { annID: ann.id, firstID: first.id }
+}
+
+/**
+ * Requests for the byte lane's relationship fields (FUSE_CONTRACT.md section 14). `isServed`:
+ * the lane answers it; the others run graphql-js (or bail natively).
+ */
+const relationCases = ({
+  annID,
+  firstID,
+  idType,
+}: {
+  annID: number | string
+  firstID: number | string
+  idType: string
+}): ({ isServed: boolean } & Case)[] => [
+  // single and hasMany (duplicates, a deleted id, none), nested selections
+  {
+    body: { query: `{ Reviews { docs { title person { id name bio } people { name } } } }` },
+    isServed: true,
+  },
+  {
+    body: {
+      query: `query ($id: ${idType}!) { Review(id: $id) { person { name friend { name friend { name friends { name } } } } } }`,
+      variables: { id: firstID },
+    },
+    isServed: true,
+  },
+  // a second level whose hasMany loads were all loaded by the first level (cache hits)
+  {
+    body: { query: `{ Reviews { docs { people { name friends { name } } } } }` },
+    isServed: true,
+  },
+  // a second level whose hasMany shares a key new to its batch with another load: its order
+  // follows the order the first level's resolvers settle, which the core does not model
+  {
+    body: {
+      query: `{ Reviews(where: { title: { equals: "second" } }) { docs { person { friend { name } friends { name } } } } }`,
+    },
+    isServed: false,
+  },
+  {
+    body: {
+      query: `query ($id: ${idType}!) { Person(id: $id) { name friends { name friend { name } } profile { buddy { name } } } }`,
+      variables: { id: annID },
+    },
+    isServed: true,
+  },
+  // aliases, the same field twice, __typename, named and inline fragments on the related type
+  {
+    body: {
+      query: `fragment F on Person { n: name ...G } fragment G on Person { friend { __typename id } } { Reviews(sort: "title") { docs { p: person { ...F } q: person { id ... on Person { bio } } person { name } person { friend { name } } } } }`,
+    },
+    isServed: true,
+  },
+  // polymorphic: relationTo, the union's __typename, fragments on members and on the union
+  {
+    body: {
+      query: `fragment P on Person { name } { Reviews { docs { subject { relationTo value { __typename ...P ... on Label { name } } } subjects { relationTo value { ... on Person { id } ... on Label { name } ... on Review_Subjects { __typename } } } } } }`,
+    },
+    isServed: true,
+  },
+  // access: a where (hidden labels), denied (vaults), default access, denied in German
+  {
+    body: { query: `{ Reviews { docs { label { name } labels { name } vault { name } } } }` },
+    isServed: true,
+  },
+  { body: { query: `{ Reviews { docs { plainDoc { title } } } }` }, isServed: true },
+  {
+    body: { query: `{ Reviews { docs { plainDoc { title } } } }` },
+    isAuthenticated: true,
+    isServed: true,
+  },
+  {
+    body: { query: `{ Reviews(locale: de) { docs { secret { title } } } }` },
+    isServed: true,
+  },
+  // field access and the requesting user
+  { body: { query: `{ Reviews { docs { person { secretNote } } } }` }, isServed: true },
+  {
+    body: { query: `{ Reviews { docs { person { secretNote } } } }` },
+    isAuthenticated: true,
+    isServed: true,
+  },
+  // recorded access (not compiled): graphql-js, with the same calls
+  { body: { query: `{ Reviews { docs { author { name } } } }` }, isServed: false },
+  // locales: the request's, an argument equal to it, another locale, fallbacks
+  {
+    body: { query: `{ Reviews(locale: de) { docs { person { bio } localPerson { name } } } }` },
+    isServed: true,
+  },
+  {
+    body: { query: `{ Reviews { docs { person(locale: en) { bio } } } }` },
+    isServed: true,
+  },
+  {
+    body: { query: `{ Reviews { docs { person(locale: de) { bio } } } }` },
+    isServed: false,
+  },
+  {
+    body: {
+      query: `{ Reviews(locale: de, fallbackLocale: none) { docs { person { bio friend { bio friend { bio } } } } } }`,
+    },
+    isServed: true,
+  },
+  {
+    body: {
+      query: `query ($f: FallbackLocaleInputType) { Reviews(locale: de) { docs { person(fallbackLocale: $f) { bio friend { bio } } people { bio } } } }`,
+      variables: { f: 'none' },
+    },
+    isServed: true,
+  },
+  {
+    body: {
+      query: `query ($l: LocaleInputType) { Reviews { docs { person(locale: $l) { bio } } } }`,
+      variables: { l: 'de' },
+    },
+    isServed: false,
+  },
+  // uploads
+  {
+    body: {
+      query: `{ Reviews { docs { image { alt filename mimeType url width } person { avatar { alt url } } } } }`,
+    },
+    isServed: true,
+  },
+  // drafts: a load with `draft` of a collection with drafts runs graphql-js
+  { body: { query: `{ Reviews { docs { draftedDoc { title } } } }` }, isServed: true },
+  {
+    body: { query: `{ Reviews { docs { draftedDoc(draft: true) { title } } } }` },
+    isServed: false,
+  },
+  {
+    body: { query: `{ Reviews(draft: false) { docs { person { name } } } }` },
+    isServed: true,
+  },
+]
+
 /** Requests the byte lane answered in this process (in shadow mode: answered and compared). */
 const laneHits = () => fuseStats.hits['graphql:served'] ?? 0
 
@@ -1003,6 +1237,78 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
     if (isLaneOn && process.env.PAYLOAD_RS_GRAPHQL_BYTES === 'shadow') {
       expect(fuseStats.hits['graphql:shadow']).toBeGreaterThan(0)
     }
+    expect(
+      cases.map(({ body }, index) => ({ isServed: servedBy[index]! === 3, query: body })),
+    ).toStrictEqual(
+      cases.map(({ body, isServed }) => ({ isServed: isLaneOn && isServed, query: body })),
+    )
+  })
+  test('should answer relationship selections from the byte lane like upstream', async ({
+    payload,
+  }) => {
+    const { token } = await seed(payload)
+    await seedMeasures(payload)
+    const { annID, firstID } = await seedRelations(payload)
+    const handler = GRAPHQL_POST(payload.config)
+    const idType = typeof firstID === 'number' ? 'Int' : 'String'
+    const cases = relationCases({ annID, firstID, idType })
+    const servedBy = cases.map(() => 0)
+    const diffsBefore = fuseStats.diffs
+    const errorLog = console.error
+    // graphql-http's adapter and the fast path report a throwing handler on the console
+    console.error = () => {}
+
+    try {
+      // past guard mode's verified calls of the compiled access (FUSE_CONTRACT.md section 2)
+      for (let index = 0; index < 40; index++) {
+        for (const testCase of cases) {
+          await withPath(true, () => send({ handler, testCase, token }))
+        }
+      }
+
+      for (let round = 0; round < 3; round++) {
+        for (const [index, testCase] of cases.entries()) {
+          const label = `round ${round}: ${JSON.stringify(testCase)}`
+          const hitsBefore = laneHits()
+          observed.length = 0
+          const fast = await withPath(true, () => send({ handler, testCase, token }))
+          servedBy[index]! += laneHits() - hitsBefore
+          const fastObserved = observed.splice(0)
+          const withoutLane = await withoutBytes(() =>
+            withPath(true, () => send({ handler, testCase, token })),
+          )
+          const withoutLaneObserved = observed.splice(0)
+          const upstream = await withPath(false, () => send({ handler, testCase, token }))
+          const upstreamObserved = observed.splice(0)
+
+          expect({ label, response: fast }).toStrictEqual({ label, response: upstream })
+          expect({ label, response: withoutLane }).toStrictEqual({ label, response: upstream })
+          // the related collections' recorded access calls
+          expect({ label, observed: fastObserved }).toStrictEqual({
+            label,
+            observed: upstreamObserved,
+          })
+          expect({ label, observed: withoutLaneObserved }).toStrictEqual({
+            label,
+            observed: upstreamObserved,
+          })
+          expect({
+            errors: JSON.parse((upstream as { body: string }).body).errors,
+            label,
+          }).toStrictEqual({ errors: undefined, label })
+        }
+      }
+    } finally {
+      console.error = errorLog
+      fs.rmSync(mediaDir, { force: true, recursive: true })
+    }
+
+    expect(fuseStats.diffs - diffsBefore).toBe(0)
+    const isLaneOn =
+      isFastPathOn() &&
+      process.env.PAYLOAD_RS_FUSE !== 'off' &&
+      process.env.PAYLOAD_RS_FUSE !== 'shadow' &&
+      process.env.PAYLOAD_RS_GRAPHQL_BYTES !== 'off'
     expect(
       cases.map(({ body }, index) => ({ isServed: servedBy[index]! === 3, query: body })),
     ).toStrictEqual(

@@ -98,6 +98,9 @@ pub struct Related {
   /// `sanitizeSortQuery` of the collection's `defaultSort`
   pub sort: JsVal,
   pub trash: bool,
+  /// the collection has drafts (a GraphQL relationship load with `draft` reads `queryDrafts`,
+  /// which its `backend` was not built for: crates/payload-fuse `graphql`)
+  pub drafts: bool,
   /// `customIDType || payload.db.defaultIDType` is `number`
   pub number_id: bool,
   pub auth: bool,

@@ -68,7 +68,7 @@ const dataLoaders = ((globalThis as Record<symbol, unknown>)[Symbol.for('payload
   new WeakSet()) as WeakSet<object>
 
 /** Payload's own request dataloader, unused so far (no cache entry, no pending batch). */
-const isFreshDataLoader = (loader: Any) =>
+export const isFreshDataLoader = (loader: Any) =>
   typeof loader === 'object' &&
   loader !== null &&
   dataLoaders.has(loader) &&
@@ -246,7 +246,7 @@ export const populationRequest = ({
  * `nested_request`) and the locales (`keepsLocales`): `req.user` set and with its `collection`
  * (else `null` / a copy with `collection`), `req.headers` set (else a new `Headers`).
  */
-const keepsAccessRequest = (req: Any) =>
+export const keepsAccessRequest = (req: Any) =>
   req.user !== undefined &&
   (!req.user || (typeof req.user === 'object' && Boolean(req.user.collection))) &&
   Boolean(req.headers)
@@ -275,11 +275,13 @@ const keepsLocales = (req: Any, localization: Any) => {
  * combined into the backend's nested reads (`accessResult`; the core checks the result where each
  * nested find runs). A collection with joins: the nested finds' `sanitizeJoinQuery` of `joins:
  * undefined` (the joined collections' read access predicted here, `joinAccess`, and evaluated
- * natively where each nested find runs); a string: the guard reason.
+ * natively where each nested find runs); a string: the guard reason. `isGraphQL`: the GraphQL
+ * relationship resolvers' loads (src/fuse/graphqlRelations.ts), whose keys have no `select`.
  */
-const relatedEntry = ({
+export const relatedEntry = ({
   slug,
   draft,
+  isGraphQL = false,
   overrideAccess,
   payload,
   populate,
@@ -287,6 +289,7 @@ const relatedEntry = ({
   target,
 }: {
   draft: unknown
+  isGraphQL?: boolean
   overrideAccess: boolean
   payload: Any
   populate: Any
@@ -314,7 +317,7 @@ const relatedEntry = ({
   if (!overrideAccess && config.defaultSort !== undefined) {
     return 'access'
   }
-  const select = populate?.[slug] ?? config.defaultPopulate
+  const select = isGraphQL ? undefined : (populate?.[slug] ?? config.defaultPopulate)
   if (select !== undefined && !isSelect(select)) {
     return undefined
   }
@@ -465,9 +468,9 @@ export const materializePopulated = (text: string, context: PopulationContext) =
  * The `req` mutations of the nested finds that ran with `depth`s (in start order): `batchAndLoadDocs`
  * sets `req.transactionID` from the key (`null` for none, through JSON).
  */
-const replayNestedFinds = (
+export const replayNestedFinds = (
   depths: number[],
-  { payload, req, transactionID }: PopulationContext,
+  { payload, req, transactionID }: Pick<PopulationContext, 'payload' | 'req' | 'transactionID'>,
 ) => {
   for (const depth of depths) {
     req.transactionID = transactionID ?? null

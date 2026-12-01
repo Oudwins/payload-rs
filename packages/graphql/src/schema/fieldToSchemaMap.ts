@@ -621,9 +621,10 @@ export const fieldToSchemaMap: FieldToSchemaMap = {
           value: {
             type: new GraphQLUnionType({
               name: relationshipName,
-              resolveType(data) {
-                return graphqlResult.collections[data.collection].graphQL.type.name
-              },
+              resolveType: registerPayloadResolver(
+                (data) => graphqlResult.collections[data.collection].graphQL.type.name,
+                { kind: 'relationshipUnion' },
+              ),
               types,
             }) as GraphQLOutputType,
           },
@@ -793,6 +794,14 @@ export const fieldToSchemaMap: FieldToSchemaMap = {
 
         return null
       },
+    }
+
+    if (relationship.resolve) {
+      registerPayloadResolver(relationship.resolve, {
+        field,
+        kind: 'relationship',
+        relatedTypes: () => relatedTypeNames({ graphQLCollections, graphqlResult, relationTo }),
+      })
     }
 
     return {
@@ -1043,9 +1052,10 @@ export const fieldToSchemaMap: FieldToSchemaMap = {
           value: {
             type: new GraphQLUnionType({
               name: relationshipName,
-              resolveType(data) {
-                return graphqlResult.collections[data.collection].graphQL.type.name
-              },
+              resolveType: registerPayloadResolver(
+                (data) => graphqlResult.collections[data.collection].graphQL.type.name,
+                { kind: 'relationshipUnion' },
+              ),
               types,
             }),
           },
@@ -1217,9 +1227,36 @@ export const fieldToSchemaMap: FieldToSchemaMap = {
       },
     }
 
+    if (relationship.resolve) {
+      registerPayloadResolver(relationship.resolve, {
+        field,
+        kind: 'relationship',
+        relatedTypes: () => relatedTypeNames({ graphQLCollections, graphqlResult, relationTo }),
+      })
+    }
+
     return {
       ...objectTypeConfig,
       [formatName(field.name)]: relationship,
     }
   },
 }
+
+/**
+ * The GraphQL type name of each GraphQL-enabled collection of `relationTo` (the collections a
+ * relationship resolver loads), by slug, for the GraphQL byte lane (`payloadResolvers`).
+ */
+const relatedTypeNames = ({
+  graphQLCollections,
+  graphqlResult,
+  relationTo,
+}: {
+  graphQLCollections: SanitizedConfig['collections']
+  graphqlResult: GraphQLInfo
+  relationTo: string | string[]
+}) =>
+  Object.fromEntries(
+    (Array.isArray(relationTo) ? relationTo : [relationTo])
+      .filter((relation) => graphQLCollections.some((collection) => collection.slug === relation))
+      .map((relation) => [relation, graphqlResult.collections[relation].graphQL.type.name]),
+  )

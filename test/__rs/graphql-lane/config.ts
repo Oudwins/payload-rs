@@ -1,11 +1,15 @@
 import type { CollectionConfig, GlobalConfig } from 'payload'
 
+import os from 'node:os'
 import { fileURLToPath } from 'node:url'
 import path from 'path'
 
 import { buildConfigWithDefaults } from '../../buildConfigWithDefaults.js'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
+
+/** Where the `media` uploads go (the spec removes it). */
+export const mediaDir = path.join(os.tmpdir(), `graphql-lane-media-${process.pid}`)
 
 /**
  * What user code observed while GraphQL read (access calls, hook arguments), in call order: the
@@ -167,6 +171,71 @@ export const collections: CollectionConfig[] = [
     slug: 'plain',
     fields: [{ name: 'title', type: 'text' }],
     graphQL: { pluralName: 'Plains', singularName: 'Plain' },
+  },
+  // the byte lane's relationship fields (FUSE_CONTRACT.md section 14): `reviews` relate to
+  // `people` (compiled access, field access, localized fields, relationships to themselves, an
+  // upload), `labels` (read access as a where), `vaults` (denied), `media` (uploads), and the
+  // collections above (drafts, recorded access, default access, denied in German)
+  {
+    slug: 'people',
+    graphQL: { pluralName: 'People', singularName: 'Person' },
+    access: { read: () => true },
+    fields: [
+      { name: 'name', type: 'text' },
+      { name: 'bio', type: 'text', localized: true },
+      { name: 'secretNote', type: 'text', access: { read: ({ req }) => Boolean(req.user) } },
+      { name: 'hiddenNote', type: 'text', hidden: true },
+      { name: 'friend', type: 'relationship', relationTo: 'people' },
+      { name: 'friends', type: 'relationship', hasMany: true, relationTo: 'people' },
+      { name: 'avatar', type: 'upload', relationTo: 'media' },
+      {
+        name: 'profile',
+        type: 'group',
+        fields: [{ name: 'buddy', type: 'relationship', relationTo: 'people' }],
+      },
+    ],
+  },
+  {
+    slug: 'labels',
+    graphQL: { pluralName: 'Labels', singularName: 'Label' },
+    access: { read: () => ({ hidden: { not_equals: true } }) },
+    fields: [
+      { name: 'name', type: 'text' },
+      { name: 'hidden', type: 'checkbox' },
+    ],
+  },
+  {
+    slug: 'vaults',
+    graphQL: { pluralName: 'Vaults', singularName: 'Vault' },
+    access: { read: () => false },
+    fields: [{ name: 'name', type: 'text' }],
+  },
+  {
+    slug: 'media',
+    access: { read: () => true },
+    fields: [{ name: 'alt', type: 'text' }],
+    upload: { staticDir: mediaDir },
+  },
+  {
+    slug: 'reviews',
+    graphQL: { pluralName: 'Reviews', singularName: 'Review' },
+    access: { read: () => true },
+    fields: [
+      { name: 'title', type: 'text' },
+      { name: 'person', type: 'relationship', relationTo: 'people' },
+      { name: 'people', type: 'relationship', hasMany: true, relationTo: 'people' },
+      { name: 'subject', type: 'relationship', relationTo: ['people', 'labels'] },
+      { name: 'subjects', type: 'relationship', hasMany: true, relationTo: ['people', 'labels'] },
+      { name: 'label', type: 'relationship', relationTo: 'labels' },
+      { name: 'labels', type: 'relationship', hasMany: true, relationTo: 'labels' },
+      { name: 'vault', type: 'relationship', relationTo: 'vaults' },
+      { name: 'image', type: 'upload', relationTo: 'media' },
+      { name: 'draftedDoc', type: 'relationship', relationTo: 'drafted' },
+      { name: 'author', type: 'relationship', relationTo: 'authors' },
+      { name: 'plainDoc', type: 'relationship', relationTo: 'plain' },
+      { name: 'secret', type: 'relationship', relationTo: 'secrets' },
+      { name: 'localPerson', type: 'relationship', localized: true, relationTo: 'people' },
+    ],
   },
   {
     slug: 'notes',

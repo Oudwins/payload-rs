@@ -28,6 +28,11 @@ import { laneRequestSpec, requestSnapshotText } from '../compile/index.js'
 import { getNativeEngine } from '../native.js'
 import { createFunctionRegistry, serializeForEngine } from '../serialize.js'
 import { compiledAccess, draftReadPermissions, laneFieldAccess } from './access.js'
+import {
+  type GraphQLRelations,
+  graphQLRelationsRequest,
+  settleGraphQLRelations,
+} from './graphqlRelations.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
 import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan, isUploadsOff } from './plan.js'
@@ -1736,17 +1741,23 @@ const graphQLRequestBuilders: Record<Exclude<Op, 'count'>, (args: Any) => Fused 
  * @payloadcms/graphql's `utilities/byteLane.ts`, JSON). `undefined` when the lane does not serve
  * the call (a guard, a bail, the lanes off or in shadow mode): nothing observable ran, and the
  * request runs on graphql-js. The text lane's guards (no population: GraphQL reads with
- * `depth: 0`).
+ * `depth: 0`). `relations`: the plan's relationship fields (section 14, `./graphqlRelations.ts`).
  */
 export const fusedGraphQLBytes = ({
   gql,
   operation,
   operationArgs,
+  relations,
 }: {
   gql: string
   operation: Exclude<Op, 'count'>
   operationArgs: Any
-}): Promise<string | Uint8Array<ArrayBuffer> | undefined> | string | undefined => {
+  relations?: GraphQLRelations
+}):
+  | Promise<string | Uint8Array<ArrayBuffer> | undefined>
+  | string
+  | Uint8Array<ArrayBuffer>
+  | undefined => {
   if (mode !== 'on') {
     return undefined
   }
@@ -1765,16 +1776,26 @@ export const fusedGraphQLBytes = ({
   if (fused.population) {
     return guard('populate:text')
   }
-  const request = `${fused.request.slice(0, -1)},"canonical":true,"gql":${gql}}`
+  let loads: ReturnType<typeof graphQLRelationsRequest> | undefined
+  try {
+    loads = relations && graphQLRelationsRequest({ operationArgs, relations, target: fused.target })
+  } catch {
+    return guard('error')
+  }
+  if (typeof loads === 'string') {
+    return guard(loads)
+  }
+  const request = `${fused.request.slice(0, -1)},"canonical":true,"gql":${gql}${loads?.text ?? ''}}`
   const { replayJoins } = fused
   const finish = <T extends string | Uint8Array<ArrayBuffer>>(result: T) => {
     if (typeof result === 'string' && result.charCodeAt(0) === 33 /* ! */) {
       count(stats.bails, result.slice(1))
+      noteAccessWhereBail(operationArgs.req?.payload, result)
       return undefined
     }
     count(stats.hits, `${operation}:graphql`)
     replayJoins?.(operationArgs.joins)
-    return result
+    return loads ? settleGraphQLRelations(result, loads.context) : result
   }
   const { runBytes } = fused.target
   if (!runBytes) {

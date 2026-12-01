@@ -208,7 +208,7 @@ fn nested_find(run: &mut PopRun<'_>, session: &mut dyn ReadSession, args: &ReadA
   let current_depth = f64::from_bits(first.current_depth);
   run.nested.push(depth);
   let ids: Vec<JsVal> = group.iter().map(|&k| run.ids[k].clone()).collect();
-  let db_args = nested_args(request, &first.slug, related, &ids);
+  let db_args = nested_args(request, &first.slug, related, &ids, request.draft, request.req.clone());
   let req = match (&related.access, &related.field_access, related.join_access.is_empty()) {
     (None, None, true) => None,
     _ => Some(nested_request(request.access_req.as_ref().ok_or_else(|| Bail::new("request:accessReq"))?, depth)?),
@@ -273,7 +273,7 @@ fn nested_find(run: &mut PopRun<'_>, session: &mut dyn ReadSession, args: &ReadA
 
 /// The `payload.db.find` args of a nested find (findOperation with `limit` undefined,
 /// `pagination: false`, the related collection's `defaultSort`, `overrideAccess`).
-fn nested_args(request: &Population, slug: &str, related: &crate::backend::Related, ids: &[JsVal]) -> JsVal {
+pub(crate) fn nested_args(request: &Population, slug: &str, related: &crate::backend::Related, ids: &[JsVal], draft: bool, req: JsVal) -> JsVal {
   let mut id = Obj::new();
   id.insert("in".to_string(), JsVal::arr(ids.to_vec()));
   let mut condition = Obj::new();
@@ -282,13 +282,13 @@ fn nested_args(request: &Population, slug: &str, related: &crate::backend::Relat
   where_.insert("and".to_string(), JsVal::arr(vec![JsVal::obj(condition)]));
   let mut out = Obj::new();
   out.insert("collection".to_string(), JsVal::str(slug));
-  out.insert("draftsEnabled".to_string(), JsVal::Bool(request.draft));
+  out.insert("draftsEnabled".to_string(), JsVal::Bool(draft));
   out.insert("joins".to_string(), request.joins.clone());
   out.insert("limit".to_string(), JsVal::Num(0.0));
   out.insert("locale".to_string(), request.locale.clone());
   out.insert("page".to_string(), JsVal::Num(1.0));
   out.insert("pagination".to_string(), JsVal::Bool(false));
-  out.insert("req".to_string(), request.req.clone());
+  out.insert("req".to_string(), req);
   out.insert("select".to_string(), related.select.clone().unwrap_or(JsVal::Undefined));
   out.insert("sort".to_string(), related.sort.clone());
   out.insert("where".to_string(), JsVal::obj(where_));
@@ -480,7 +480,7 @@ impl SharedWriter {
 /// `req` as the field access of a nested find sees it: its `createPayloadRequest({ depth, req,
 /// ... })` (local `payload.find`) ran `req.query = req.query || {}; req.query.depth = depth`. The
 /// other properties it sets keep their values on the fused lanes (src/fuse/populate.ts).
-fn nested_request(req: &payload_fn_ir::Value, depth: f64) -> FuseResult<payload_fn_ir::Value> {
+pub(crate) fn nested_request(req: &payload_fn_ir::Value, depth: f64) -> FuseResult<payload_fn_ir::Value> {
   use payload_fn_ir::Value;
   let Value::Object(props) = req else { return Err(Bail::new("populate:req")) };
   let query = match props.get("query") {
@@ -504,7 +504,7 @@ fn nested_request(req: &payload_fn_ir::Value, depth: f64) -> FuseResult<payload_
 /// constraint the backend's nested reads hold, predicted by the TS side) the result must be that
 /// constraint, which reads; anything else (another where, another falsy value, a bail, a call
 /// guard mode wants to see) bails.
-fn nested_access(
+pub(crate) fn nested_access(
   checked: &std::sync::Mutex<Vec<payload_fn_ir::FnId>>,
   id: payload_fn_ir::FnId,
   slug: &str,
@@ -534,7 +534,7 @@ fn nested_access(
 /// .read)` of a nested find: the join stages of the request were built from the result the TS
 /// side predicted with the operation's `req`; the nested find's `req` (its `query.depth`) must
 /// give the same result, else the call bails.
-fn nested_join_access(
+pub(crate) fn nested_join_access(
   checked: &std::sync::Mutex<Vec<payload_fn_ir::FnId>>,
   join: &crate::backend::JoinAccess,
   req: &payload_fn_ir::Value,

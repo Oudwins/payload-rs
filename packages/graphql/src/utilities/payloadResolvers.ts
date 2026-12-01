@@ -1,5 +1,5 @@
 import type { GraphQLResolveInfo } from 'graphql'
-import type { Collection, PayloadRequest } from 'payload'
+import type { Collection, PayloadRequest, RelationshipField, UploadField } from 'payload'
 
 import type { Context } from '../resolvers/types.js'
 
@@ -18,6 +18,20 @@ export type PayloadResolver =
       name: string
     }
   | {
+      /**
+       * A relationship or upload field: `parent[field.name]`'s ids, each loaded with
+       * `req.payloadDataLoader.load(createDataloaderCacheKey(...))` (`depth: 0`,
+       * `overrideAccess: false`, the field's `draft` / `locale` / `fallbackLocale` arguments).
+       */
+      field: RelationshipField | UploadField
+      kind: 'relationship'
+      /**
+       * The GraphQL type name of each related collection the resolver loads (the GraphQL-enabled
+       * collections of `relationTo`), by slug.
+       */
+      relatedTypes: () => Record<string, string>
+    }
+  | {
       /** `source[name]`: a field whose GraphQL name differs from its config name */
       kind: 'rename'
       name: string
@@ -34,6 +48,10 @@ export type PayloadResolver =
       /** a global's root read resolver */
       kind: 'findGlobal'
       operationArgs: (args: OperationArgsInput) => Record<string, unknown>
+    }
+  | {
+      /** a polymorphic relationship's union: `resolveType` gives the type of `value.collection` */
+      kind: 'relationshipUnion'
     }
 
 type OperationArgsInput = {

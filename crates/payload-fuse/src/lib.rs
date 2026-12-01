@@ -95,10 +95,14 @@ struct Request {
   /// `gql`: the GraphQL byte lane's response plan (FUSE_CONTRACT.md section 13): the result is
   /// written as graphql-http's response body instead of the operation's result JSON
   gql: Option<graphql::Plan>,
+  /// `gpop` / `grel`: the collections and per-request inputs of the GraphQL byte lane's
+  /// relationship loads (FUSE_CONTRACT.md section 14)
+  graphql_population: Option<Population>,
+  graphql_loads: Option<graphql::Loads>,
 }
 
 /// A `fallbackLocale` of the request (`req.fallbackLocale` as the operation passes it).
-fn fallback_of(value: &JsVal) -> FuseResult<Fallback> {
+pub(crate) fn fallback_of(value: &JsVal) -> FuseResult<Fallback> {
   Ok(match value {
     JsVal::Str(s) if !s.is_empty() => Fallback::One(s.to_string()),
     JsVal::Arr(items) => Fallback::Many(
@@ -186,6 +190,18 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     before_read: flag("beforeRead"),
     project: decode_project(request.get("project"))?,
     gql: graphql::decode(request.get("gql"))?,
+    graphql_population: match request.get("gpop") {
+      JsVal::Undefined | JsVal::Null => None,
+      // the relationship loads' access functions read their own `req` snapshot
+      pop => {
+        let access_req = match pop.get("accessReq") {
+          JsVal::Undefined => None,
+          req => Some(payload_fn_ir::lanes::from_typed(req).ok_or_else(|| Bail::new("request:accessReq"))?),
+        };
+        Some(decode_population(pop, access_req)?)
+      }
+    },
+    graphql_loads: graphql::decode_loads(request.get("grel"))?,
   })
 }
 
@@ -268,6 +284,7 @@ fn decode_population(pop: &JsVal, access_req: Option<payload_fn_ir::Value>) -> F
         select_mode: select_mode_of(entry.get("selectMode")),
         sort: entry.get("sort").clone(),
         trash: flag("trash"),
+        drafts: flag("drafts"),
         number_id: flag("numberID"),
         auth: flag("auth"),
         backend: entry.get("backend").clone(),
@@ -399,7 +416,7 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
         resolve_level(run, session, &args, docs, loads)?;
       }
       if let Some(plan) = &request.gql {
-        return graphql::write_response(plan, &result);
+        return graphql_response(request, plan, &result, &args, session);
       }
       project(request, run.as_ref(), docs);
       write_result(&result, run.as_ref())
@@ -421,7 +438,7 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
         resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
       }
       if let Some(plan) = &request.gql {
-        return graphql::write_response(plan, &doc);
+        return graphql_response(request, plan, &doc, &args, session);
       }
       project(request, run.as_ref(), std::slice::from_mut(&mut doc));
       write_result(&doc, run.as_ref())
@@ -434,7 +451,7 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       let has_doc = matches!(&found, JsVal::Obj(props) if !props.is_empty());
       if !has_doc && request.missing_empty {
         if let Some(plan) = &request.gql {
-          return graphql::write_response(plan, &JsVal::obj(Default::default()));
+          return graphql_response(request, plan, &JsVal::obj(Default::default()), &args, session);
         }
         return Ok("{}".to_string());
       }
@@ -448,12 +465,28 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
         resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
       }
       if let Some(plan) = &request.gql {
-        return graphql::write_response(plan, &doc);
+        return graphql_response(request, plan, &doc, &args, session);
       }
       project(request, run.as_ref(), std::slice::from_mut(&mut doc));
       write_result(&doc, run.as_ref())
     }
   }
+}
+
+/// The GraphQL byte lane's response body of `value` (`graphql::write_response`), with the
+/// request's relationship loads when it has them.
+fn graphql_response(
+  request: &Request,
+  plan: &graphql::Plan,
+  value: &JsVal,
+  args: &ReadArgs<'_>,
+  session: &mut dyn ReadSession,
+) -> FuseResult<String> {
+  let relations = match (&request.graphql_population, &request.graphql_loads) {
+    (Some(pop), Some(loads)) => Some(graphql::Relations { pop, loads, base: args, checked: &request.checked, session }),
+    _ => None,
+  };
+  graphql::write_response(plan, value, relations)
 }
 
 /// A hooked read's `payload.db.find` / `findOne` result (FUSE_CONTRACT.md section 11), with the
