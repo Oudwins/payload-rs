@@ -18,6 +18,7 @@ import { initGlobals } from './schema/initGlobals.js'
 import { registerPayloadRules } from './utilities/payloadRulesCache.js'
 import { wrapCustomFields } from './utilities/wrapCustomResolver.js'
 
+export { compareByteLaneShadow, graphQLByteLane } from './utilities/byteLane.js'
 export { isValidForPayloadRules } from './utilities/payloadRulesCache.js'
 
 export function configToSchema(config: SanitizedConfig): {

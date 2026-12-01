@@ -6,6 +6,7 @@
 
 pub mod after_read;
 pub mod backend;
+pub mod graphql;
 pub mod json;
 pub mod plan;
 mod populate;
@@ -91,6 +92,9 @@ struct Request {
   /// `project`: the top-level keys of each result document to write (a GraphQL read,
   /// FUSE_CONTRACT.md section 12); applied after `afterRead`, to results without population
   project: Option<Vec<String>>,
+  /// `gql`: the GraphQL byte lane's response plan (FUSE_CONTRACT.md section 13): the result is
+  /// written as graphql-http's response body instead of the operation's result JSON
+  gql: Option<graphql::Plan>,
 }
 
 /// A `fallbackLocale` of the request (`req.fallbackLocale` as the operation passes it).
@@ -181,6 +185,7 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     drop_global_type: flag("dropGlobalType"),
     before_read: flag("beforeRead"),
     project: decode_project(request.get("project"))?,
+    gql: graphql::decode(request.get("gql"))?,
   })
 }
 
@@ -353,9 +358,12 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
   if request.raw {
     return execute_raw(request, session);
   }
+  if request.gql.is_some() && request.population.is_some() {
+    return Err(Bail::new("graphql:populate"));
+  }
   let select = request.select.as_ref();
   let legacy_file = request.plan.legacy_file.as_ref().filter(|_| request.before_read);
-  if matches!(request.op, Op::Find | Op::FindByID) && legacy_file.is_none() {
+  if matches!(request.op, Op::Find | Op::FindByID) && legacy_file.is_none() && request.gql.is_none() {
     let direct = DirectRead {
       read: &args,
       select,
@@ -390,6 +398,9 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, docs, loads)?;
       }
+      if let Some(plan) = &request.gql {
+        return graphql::write_response(plan, &result);
+      }
       project(request, run.as_ref(), docs);
       write_result(&result, run.as_ref())
     }
@@ -409,15 +420,22 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
       }
+      if let Some(plan) = &request.gql {
+        return graphql::write_response(plan, &doc);
+      }
       project(request, run.as_ref(), std::slice::from_mut(&mut doc));
       write_result(&doc, run.as_ref())
     }
+    Op::Count if request.gql.is_some() => Err(Bail::new("graphql:count")),
     Op::Count => write::to_json(&session.count(&request.db)?),
     Op::FindGlobal => {
       let found = session.find_one_planned(&request.db, &request.plan)?;
       // `hasDoc = docFromDB && Object.keys(docFromDB).length > 0`
       let has_doc = matches!(&found, JsVal::Obj(props) if !props.is_empty());
       if !has_doc && request.missing_empty {
+        if let Some(plan) = &request.gql {
+          return graphql::write_response(plan, &JsVal::obj(Default::default()));
+        }
         return Ok("{}".to_string());
       }
       let mut doc = if has_doc { found } else { JsVal::obj(Default::default()) };
@@ -428,6 +446,9 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       let loads = after_read_docs(&args, std::slice::from_mut(&mut doc), select, request.select_mode, run.as_mut())?;
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
+      }
+      if let Some(plan) = &request.gql {
+        return graphql::write_response(plan, &doc);
       }
       project(request, run.as_ref(), std::slice::from_mut(&mut doc));
       write_result(&doc, run.as_ref())

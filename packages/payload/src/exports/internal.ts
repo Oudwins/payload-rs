@@ -11,6 +11,11 @@ export {
 export { applyUserReadAccess } from '../auth/applyUserReadAccess.js'
 export { createCLI } from '../cli/index.js'
 export { getCommandInput } from '../cli/runtime/getCommandInput.js'
+export {
+  bytesBody,
+  isAccessFusable,
+  isAccessGranted,
+} from '../collections/endpoints/fusedResponse.js'
 export { createSchemaBuildContext } from '../database/createSchemaBuildContext.js'
 export type { SchemaBuildContext } from '../database/createSchemaBuildContext.js'
 export {

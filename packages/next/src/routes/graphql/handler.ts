@@ -1,9 +1,15 @@
-import type { GraphQLError, GraphQLFormattedError } from 'graphql'
+import type { ExecutionArgs, GraphQLError, GraphQLFormattedError } from 'graphql'
 import type { HandlerOptions } from 'graphql-http'
 import type { FetchAPI } from 'graphql-http/lib/use/fetch'
 import type { APIError, Payload, PayloadRequest, SanitizedConfig } from 'payload'
 
-import { configToSchema, isValidForPayloadRules } from '@payloadcms/graphql'
+import {
+  compareByteLaneShadow,
+  configToSchema,
+  graphQLByteLane,
+  isValidForPayloadRules,
+} from '@payloadcms/graphql'
+import { execute } from 'graphql'
 import { createHandler as createRawHandler } from 'graphql-http'
 import { createHandler } from 'graphql-http/lib/use/fetch'
 import {
@@ -14,7 +20,13 @@ import {
   logError,
   mergeHeaders,
 } from 'payload'
-import { callUserFunction, httpStatus, isRustCoreEngine, skipCompilation } from 'payload/internal'
+import {
+  bytesBody,
+  callUserFunction,
+  httpStatus,
+  isRustCoreEngine,
+  skipCompilation,
+} from 'payload/internal'
 
 import {
   concatRules,
@@ -126,6 +138,55 @@ type GraphQLRequestState = {
  */
 const requestStates = new WeakMap<Request, GraphQLRequestState>()
 
+/** The same states, keyed on their GraphQL context (graphql-http's `execute` receives it). */
+const contextStates = new WeakMap<object, GraphQLRequestState>()
+
+/**
+ * The GraphQL byte lane (`graphQLByteLane`, packages/engine-rs/FUSE_CONTRACT.md section 13), on
+ * the Rust engine's GraphQL path; `PAYLOAD_RS_GRAPHQL_BYTES=off` turns it off (perf variant
+ * `rs-graphql-bytes-off`), `shadow` compares its body with graphql-http's response and sends the
+ * latter.
+ *
+ * graphql-http parses, validates and answers every request as before; only its `execute` step
+ * changes: for a request the lane serves, it returns `laneResult` instead of running graphql-js,
+ * and the body graphql-http builds for it (`{"data":null}`, status 200, the accepted media type)
+ * is replaced with the lane's body. A result without errors gets the same status and headers
+ * whatever its data.
+ */
+const laneResult = Object.freeze({ data: null })
+
+/** The lane's body for a request it served, and in shadow mode, per request state. */
+const laneBodies = new WeakMap<GraphQLRequestState, string | Uint8Array<ArrayBuffer>>()
+const laneShadows = new WeakMap<GraphQLRequestState, string | Uint8Array<ArrayBuffer>>()
+
+const executeWithByteLane = async (args: ExecutionArgs) => {
+  const mode = process.env.PAYLOAD_RS_GRAPHQL_BYTES
+  const state =
+    mode !== 'off' && typeof args.contextValue === 'object' && args.contextValue !== null
+      ? contextStates.get(args.contextValue)
+      : undefined
+
+  // `payload.extensions` receives graphql-js' result
+  if (!state || typeof state.payload.extensions === 'function') {
+    return execute(args)
+  }
+
+  const body = await graphQLByteLane({ args, context: state.context })
+
+  if (body === undefined) {
+    return execute(args)
+  }
+
+  if (mode === 'shadow') {
+    laneShadows.set(state, body)
+    return execute(args)
+  }
+
+  laneBodies.set(state, body)
+
+  return laneResult
+}
+
 const isRustEngine = isRustCoreEngine()
 
 /**
@@ -177,6 +238,7 @@ const getHandlerOptions = ({
       }
       return response
     },
+    ...(isFastPath ? { execute: executeWithByteLane } : {}),
     parse: parseWithCache,
     schema,
     validate: validateWithCache,
@@ -259,7 +321,24 @@ const handleRawRequest = async ({
       headers.set('content-type', 'text/plain;charset=UTF-8')
     }
 
-    return { body, headers, status: init.status ?? 200 }
+    const status = init.status ?? 200
+    const state = requestStates.get(request)
+    const laneBody = state && laneBodies.get(state)
+    const laneShadow = state && laneShadows.get(state)
+
+    if (laneShadow !== undefined) {
+      compareByteLaneShadow({ body, lane: laneShadow, status })
+    }
+
+    if (laneBody !== undefined && status === 200) {
+      return {
+        body: typeof laneBody === 'string' ? laneBody : bytesBody(laneBody),
+        headers,
+        status,
+      }
+    }
+
+    return { body, headers, status }
   } catch (err) {
     // eslint-disable-next-line no-console
     console.error(
@@ -294,7 +373,9 @@ export const POST =
     const graphql = await getGraphql(config)
 
     const headers = {}
-    requestStates.set(originalRequest, { context: { headers, req }, payload, req })
+    const state = { context: { headers, req }, payload, req }
+    requestStates.set(originalRequest, state)
+    contextStates.set(state.context, state)
 
     const apiResponse = isFastPath()
       ? await handleRawRequest({ handler: getRawHandler(graphql), request: originalRequest })

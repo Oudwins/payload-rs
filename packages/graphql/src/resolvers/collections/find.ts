@@ -5,6 +5,7 @@ import { findOperation, isolateObjectProperty } from 'payload'
 
 import type { Context } from '../types.js'
 
+import { registerPayloadResolver } from '../../utilities/payloadResolvers.js'
 import { registerReadProjection } from '../../utilities/readProjection.js'
 import { buildSelectForCollectionMany } from '../../utilities/select.js'
 
@@ -29,15 +30,22 @@ export type Resolver = (
 ) => Promise<PaginatedDocs<any>>
 
 export function findResolver(collection: Collection): Resolver {
-  return async function resolver(_, args, context, info) {
+  const operationArgs = ({
+    args,
+    context,
+    info,
+  }: {
+    args: Parameters<Resolver>[1]
+    context: Context
+    info: GraphQLResolveInfo | undefined
+  }) => {
     const req = (context.req = isolateObjectProperty(context.req, [
       'locale',
       'fallbackLocale',
       'transactionID',
     ]))
-    const select = (context.select = args.select
-      ? buildSelectForCollectionMany(info, context)
-      : undefined)
+    const select = (context.select =
+      args.select && info ? buildSelectForCollectionMany(info, context) : undefined)
 
     req.locale = args.locale || req.locale
     req.fallbackLocale = args.fallbackLocale || req.fallbackLocale
@@ -55,7 +63,7 @@ export function findResolver(collection: Collection): Resolver {
 
     const { sort } = args
 
-    const options = {
+    return {
       collection,
       depth: 0,
       draft: args.draft,
@@ -68,10 +76,16 @@ export function findResolver(collection: Collection): Resolver {
       trash: args.trash,
       where: args.where,
     }
+  }
+
+  const resolver: Resolver = async function resolver(_, args, context, info) {
+    const options = operationArgs({ args, context, info })
 
     registerReadProjection({ info, isPaginated: true, operationArgs: options, resolver })
 
     const result = await findOperation(options)
     return result
   }
+
+  return registerPayloadResolver(resolver, { kind: 'find', operationArgs })
 }

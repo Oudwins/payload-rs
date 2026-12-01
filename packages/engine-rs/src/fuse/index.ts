@@ -1635,3 +1635,67 @@ export const fusedOperationText = ({
   }
   return pending.then(finish)
 }
+
+const graphQLRequestBuilders: Record<Exclude<Op, 'count'>, (args: Any) => Fused | undefined> = {
+  find: (args) => buildFindRequest(args, true),
+  findByID: (args) => buildFindByIDRequest(args, false, true),
+  findGlobal: (args) => (isGlobalsOff ? undefined : buildFindGlobalRequest(args)),
+}
+
+/**
+ * The GraphQL byte lane (FUSE_CONTRACT.md section 13): the response body graphql-http would send
+ * for a request whose one root field is Payload's read resolver calling `operation` with
+ * `operationArgs`, written by the core from the fused result with `gql` (the response plan of
+ * @payloadcms/graphql's `utilities/byteLane.ts`, JSON). `undefined` when the lane does not serve
+ * the call (a guard, a bail, the lanes off or in shadow mode): nothing observable ran, and the
+ * request runs on graphql-js. The text lane's guards (no population: GraphQL reads with
+ * `depth: 0`).
+ */
+export const fusedGraphQLBytes = ({
+  gql,
+  operation,
+  operationArgs,
+}: {
+  gql: string
+  operation: Exclude<Op, 'count'>
+  operationArgs: Any
+}): Promise<string | Uint8Array<ArrayBuffer> | undefined> | string | undefined => {
+  if (mode !== 'on') {
+    return undefined
+  }
+  let fused: Fused | undefined
+  try {
+    fused = graphQLRequestBuilders[operation](operationArgs)
+  } catch {
+    return guard('error')
+  }
+  if (!fused) {
+    return undefined
+  }
+  if (fused.population) {
+    return guard('populate:text')
+  }
+  const request = `${fused.request.slice(0, -1)},"canonical":true,"gql":${gql}}`
+  const { replayJoins } = fused
+  const finish = <T extends string | Uint8Array<ArrayBuffer>>(result: T) => {
+    if (typeof result === 'string' && result.charCodeAt(0) === 33 /* ! */) {
+      count(stats.bails, result.slice(1))
+      return undefined
+    }
+    count(stats.hits, `${operation}:graphql`)
+    replayJoins?.(operationArgs.joins)
+    return result
+  }
+  const { runBytes } = fused.target
+  if (!runBytes) {
+    const text = runNative({ ...fused, request })
+    return typeof text === 'string' ? finish(text) : text.then(finish)
+  }
+  let pending: Promise<string | Uint8Array<ArrayBuffer>>
+  try {
+    pending = runBytes(request, fused.payload)
+  } catch {
+    return finish('!native:error')
+  }
+  return pending.then(finish)
+}

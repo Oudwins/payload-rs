@@ -150,7 +150,7 @@ export const fusedResponse = async ({
  * inner `Response` of a handler gets it: `handleEndpoints` wraps the body stream into the
  * response it returns, as for every handler response.
  */
-const bytesBody = (bytes: Uint8Array<ArrayBuffer>) => {
+export const bytesBody = (bytes: Uint8Array<ArrayBuffer>) => {
   const chunk =
     bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice()
 
@@ -336,7 +336,7 @@ export const bytesWriteResponse = ({
  * - no `joins` argument, and for find / findByID no join fields (`sanitizeJoinQuery` calls the
  *   joined collections' read access).
  */
-const isAccessFusable = ({
+export const isAccessFusable = ({
   operation,
   operationArgs,
 }: {
@@ -388,7 +388,7 @@ const isAccessFusable = ({
  * Anything else (no compiled version, an IR bail, a `Where` or falsy result) sends the request
  * to the exact path, which calls the access function as before.
  */
-const isAccessGranted = ({
+export const isAccessGranted = ({
   operation,
   operationArgs,
 }: {

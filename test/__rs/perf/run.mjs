@@ -145,7 +145,8 @@ for (const category of options.categories) {
  * `PAYLOAD_RS_FUSE_RESTORE=off`, `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`), `rs-graphql-off` (upstream's
  * GraphQL request path, `PAYLOAD_RS_GRAPHQL=off`, packages/next/src/routes/graphql/handler.ts),
  * `rs-graphql-project-off` (GraphQL reads without the projection of the fused results,
- * `PAYLOAD_RS_GRAPHQL_PROJECT=off`, FUSE_CONTRACT.md section 12), `rs-threads-<n>` (the default
+ * `PAYLOAD_RS_GRAPHQL_PROJECT=off`, FUSE_CONTRACT.md section 12), `rs-graphql-bytes-off` (no
+ * GraphQL byte lane, `PAYLOAD_RS_GRAPHQL_BYTES=off`, section 13), `rs-threads-<n>` (the default
  * selection with `PAYLOAD_MONGO_DRIVER_THREADS=<n>`, the MongoDB driver runtime's workers). Only ts
  * and rs cells are paired for the fingerprint checks and the report.
  */
@@ -193,6 +194,7 @@ const engineVariants = {
     PAYLOAD_RS_FUSE_LITERAL_KEY: 'off',
     PAYLOAD_RS_FUSE_SPAWN_BOXED: 'off',
   },
+  'rs-graphql-bytes-off': { PAYLOAD_RS_GRAPHQL_BYTES: 'off' },
   rs: {},
   ts: { PAYLOAD_ENGINE: 'ts' },
 }

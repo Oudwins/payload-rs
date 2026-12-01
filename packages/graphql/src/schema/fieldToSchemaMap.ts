@@ -50,6 +50,7 @@ import { GraphQLJSON } from '../packages/graphql-type-json/index.js'
 import { combineParentName } from '../utilities/combineParentName.js'
 import { formatName } from '../utilities/formatName.js'
 import { formatOptions } from '../utilities/formatOptions.js'
+import { registerPayloadResolver } from '../utilities/payloadResolvers.js'
 import { resolveSelect } from '../utilities/select.js'
 import { buildObjectType, type ObjectTypeConfig } from './buildObjectType.js'
 import { isFieldNullable } from './isFieldNullable.js'
@@ -68,7 +69,10 @@ function formattedNameResolver({
       return {
         ...rest,
         extensions: { ...rest.extensions, field },
-        resolve: (parent) => parent[field.name],
+        resolve: registerPayloadResolver((parent) => parent[field.name], {
+          name: field.name,
+          kind: 'rename',
+        }),
       }
     }
   }
@@ -362,12 +366,15 @@ export const fieldToSchemaMap: FieldToSchemaMap = {
         [formatName(field.name)]: {
           type: graphqlResult.types.groupTypes[interfaceName],
           extensions: { field },
-          resolve: (parent, args, context) => {
-            return {
-              ...parent[field.name],
-              _id: parent._id ?? parent.id,
-            }
-          },
+          resolve: registerPayloadResolver(
+            (parent, args, context) => {
+              return {
+                ...parent[field.name],
+                _id: parent._id ?? parent.id,
+              }
+            },
+            { name: field.name, kind: 'group' },
+          ),
         } satisfies GraphQLFieldConfig<any, Context, any>,
       }
     } else {
@@ -928,12 +935,15 @@ export const fieldToSchemaMap: FieldToSchemaMap = {
           ...tabSchema,
           [tab.name]: {
             type: graphqlResult.types.groupTypes[interfaceName],
-            resolve(parent, args, context: Context) {
-              return {
-                ...parent[tab.name],
-                _id: parent._id ?? parent.id,
-              }
-            },
+            resolve: registerPayloadResolver(
+              function resolve(parent, args, context: Context) {
+                return {
+                  ...parent[tab.name],
+                  _id: parent._id ?? parent.id,
+                }
+              },
+              { name: tab.name, kind: 'group' },
+            ),
           },
         }
       }

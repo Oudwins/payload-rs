@@ -31,23 +31,29 @@ type Case = {
 
 const isFastPathOn = () => process.env.PAYLOAD_ENGINE !== 'ts'
 
-const withPath = async <T>(isFast: boolean, run: () => Promise<T>) => {
-  const previous = process.env.PAYLOAD_RS_GRAPHQL
-  if (isFast) {
-    delete process.env.PAYLOAD_RS_GRAPHQL
+const withEnv = async <T>(name: string, value: string | undefined, run: () => Promise<T>) => {
+  const previous = process.env[name]
+  if (value === undefined) {
+    delete process.env[name]
   } else {
-    process.env.PAYLOAD_RS_GRAPHQL = 'off'
+    process.env[name] = value
   }
   try {
     return await run()
   } finally {
     if (previous === undefined) {
-      delete process.env.PAYLOAD_RS_GRAPHQL
+      delete process.env[name]
     } else {
-      process.env.PAYLOAD_RS_GRAPHQL = previous
+      process.env[name] = previous
     }
   }
 }
+
+const withPath = <T>(isFast: boolean, run: () => Promise<T>) =>
+  withEnv('PAYLOAD_RS_GRAPHQL', isFast ? undefined : 'off', run)
+
+/** The fast path without the byte lane (`PAYLOAD_RS_GRAPHQL_BYTES=off`). */
+const withoutBytes = <T>(run: () => Promise<T>) => withEnv('PAYLOAD_RS_GRAPHQL_BYTES', 'off', run)
 
 /** Stack traces (only with `config.debug`) name the frames of each path. */
 const withoutStacks = (text: string) => text.replace(/"stack":"(?:[^"\\]|\\.)*"/g, '"stack":"…"')
@@ -523,6 +529,230 @@ const projectionCases = ({
   { body: { query: `{ PostsSeen { docs { title } } }` }, isProjected: false },
 ]
 
+/** Documents of the byte lane cases: every scalar kind, nulls, nested groups and arrays, locales. */
+const seedMeasures = async (payload: Payload) => {
+  const full = await payload.create({
+    collection: 'measures',
+    data: {
+      big: 1e21,
+      code: '<b>"code"</b>',
+      count: 3,
+      data: { f: 1.5e300, list: [1, 'two', null, -0.5], nested: { '': 'empty key', ü: ' ' } },
+      flag: true,
+      info: {
+        deep: { text: 'deep' },
+        items: [
+          { n: -2147483648, when: '2001-02-03T04:05:06.007Z' },
+          { n: 2 ** 53 + 2, when: null },
+        ],
+        level: 2147483647,
+      },
+      kind: 'c-d',
+      kinds: ['a', 'c-d'],
+      labels: ['x', 'y "quoted"'],
+      loc: [10.5, -3],
+      localNote: 'english note',
+      mail: 'someone@example.com',
+      neg: -12.5,
+      note: 'multi\nline\ttext \u0001   ✓',
+      ratio: 0.1 + 0.2,
+      rows: [
+        { label: 'r1', sub: { v: 1e-7 } },
+        { label: 'r2', sub: {} },
+      ],
+      scores: [1, -0, 2.5e-7, 123456789.125],
+      tab: { x: 'tabbed' },
+      title: 'first',
+      when: '2024-02-29T12:34:56.789Z',
+    },
+    overrideAccess: true,
+  })
+  await payload.update({
+    id: full.id,
+    collection: 'measures',
+    data: { localNote: 'deutsche Notiz', title: 'erste' },
+    locale: 'de',
+    overrideAccess: true,
+  })
+  const empty = await payload.create({
+    collection: 'measures',
+    data: { title: 'second' },
+    overrideAccess: true,
+  })
+  for (const [index, title] of ['draft one', 'draft two'].entries()) {
+    const doc = await payload.create({
+      collection: 'drafted',
+      data: { title },
+      overrideAccess: true,
+    })
+    await payload.update({
+      id: doc.id,
+      collection: 'drafted',
+      data: { title: `${title} (changed)` },
+      draft: index === 0,
+      overrideAccess: true,
+    })
+  }
+  await payload.create({ collection: 'secrets', data: { title: 'secret' }, overrideAccess: true })
+  return { emptyID: empty.id, fullID: full.id }
+}
+
+/**
+ * Requests for the byte lane (FUSE_CONTRACT.md section 13). `isServed`: the lane answers it
+ * (with the fused lanes on, past guard mode's verified access calls); the others run graphql-js.
+ */
+const byteLaneCases = ({
+  emptyID,
+  fullID,
+  idType,
+}: {
+  emptyID: number | string
+  fullID: number | string
+  idType: string
+}): ({ isError?: true; isServed: boolean } & Case)[] => {
+  const scalars = `id title count ratio big neg when flag kind kinds labels scores loc data note code localNote createdAt updatedAt`
+  const nested = `info { level deep { text } items { n when } } rows { label sub { v } } tab { x }`
+  const missingID = typeof fullID === 'number' ? 999_999 : '000000000000000000000000'
+  return [
+    // pagination fields, every scalar, nested groups / arrays / named tabs
+    {
+      body: {
+        query: `{ Measures { totalDocs limit page totalPages pagingCounter hasPrevPage hasNextPage prevPage nextPage offset docs { ${scalars} ${nested} } } }`,
+      },
+      isServed: true,
+    },
+    // aliases, __typename at every level, a key selected twice, limit / page
+    {
+      body: {
+        query: `{ __typename m: Measures(limit: 1, page: 2) { __typename t: totalDocs d: docs { __typename i: id c: count title tt: title title info { __typename l: level } } } q: __typename }`,
+      },
+      isServed: true,
+    },
+    // named and inline fragments, a fragment spread twice
+    {
+      body: {
+        query: `fragment M on Measure { title ...N } fragment N on Measure { ${nested} } { Measures { ... on Measures { docs { ...M ...N ... on Measure { kind } } } } }`,
+      },
+      isServed: true,
+    },
+    // variables: valid, defaults, missing, null for non-null, wrong type
+    ...[{ l: 1, p: 2 }, {}, { l: 'one' }, { l: null, p: 1 }].map((variables) => ({
+      body: {
+        query: `query ($l: Int = 1, $p: Int) { Measures(limit: $l, page: $p) { totalDocs docs { title } } }`,
+        variables,
+      },
+      isServed: !('l' in variables && typeof variables.l === 'string'),
+    })),
+    ...[{ id: fullID }, {}, { id: null }, { id: true }, { id: [fullID] }].map((variables) => ({
+      body: {
+        query: `query ($id: ${idType}!) { Measure(id: $id) { ${scalars} ${nested} } }`,
+        variables,
+      },
+      isServed: 'id' in variables && variables.id === fullID,
+    })),
+    // nulls: a document without values, groups of nothing
+    {
+      body: { query: `{ Measure(id: ${JSON.stringify(emptyID)}) { ${scalars} ${nested} } }` },
+      isServed: true,
+    },
+    // not found
+    {
+      body: { query: `{ Measure(id: ${JSON.stringify(missingID)}) { title } }` },
+      isError: true,
+      isServed: false,
+    },
+    // where and sort: with the read access decided as `true` without user code and no field
+    // access, the read runs as with `overrideAccess` (as the REST byte lanes)
+    {
+      body: {
+        query: `query ($w: Measure_where) { Measures(where: $w) { totalDocs docs { title } } }`,
+        variables: { w: { id: { in: [fullID, emptyID] } } },
+      },
+      isServed: true,
+    },
+    {
+      body: {
+        query: `{ Measures(where: { count: { greater_than: 1 } }, sort: "-title", limit: 5) { totalDocs docs { title count } } }`,
+      },
+      isServed: true,
+    },
+    // GraphQL's `OR` / `AND` keys: not decided without user code (graphql-js)
+    {
+      body: {
+        query: `{ Measures(where: { OR: [{ title: { like: "sec" } }, { neg: { less_than: 0 } }] }, sort: "title") { docs { title } } }`,
+      },
+      isServed: false,
+    },
+    // a relationship path in the where (needs the related collection's access): graphql-js
+    {
+      body: { query: `{ Posts(where: { "author.name": { equals: "Ada" } }) { docs { title } } }` },
+      isServed: false,
+    },
+    // a collection with a join field and a sort (the join's access is evaluated): graphql-js
+    { body: { query: `{ Posts(sort: "-title") { docs { title } } }` }, isServed: false },
+    // locales
+    { body: { query: `{ Measures(locale: de) { docs { title localNote } } }` }, isServed: true },
+    {
+      body: {
+        query: `{ Measures(locale: de, fallbackLocale: none) { docs { title localNote } } }`,
+      },
+      isServed: true,
+    },
+    {
+      body: {
+        query: `query ($id: ${idType}!) { Measure(id: $id, locale: de, fallbackLocale: en) { title localNote } }`,
+        variables: { id: emptyID },
+      },
+      isServed: true,
+    },
+    // drafts
+    { body: { query: `{ DraftedDocs { docs { title _status } } }` }, isServed: true },
+    {
+      body: { query: `{ DraftedDocs(draft: true) { totalDocs docs { title _status } } }` },
+      isServed: true,
+    },
+    // a global
+    {
+      body: { query: `{ Setting { __typename siteName postsPerPage footer { line } } }` },
+      isServed: true,
+    },
+    {
+      body: { query: `{ Posts { totalDocs docs { id title views stage meta } } }` },
+      isServed: true,
+    },
+    // access denied, then granted
+    {
+      body: { query: `{ Secrets(locale: de) { totalDocs docs { title } } }` },
+      isError: true,
+      isServed: false,
+    },
+    {
+      body: { query: `{ Secrets { totalDocs docs { title } } }` },
+      isAuthenticated: true,
+      isServed: true,
+    },
+    // not for the lane: email scalar, blocks (a union), relationships, directives, two root
+    // fields, the select argument, a custom query, a mutation
+    { body: { query: `{ Measures { docs { mail } } }` }, isServed: false },
+    { body: { query: `{ Posts { docs { layout { __typename } } } }` }, isServed: false },
+    { body: { query: `{ Posts { docs { author { name } } } }` }, isServed: false },
+    {
+      body: { query: `{ Measures { docs { title @include(if: true) } } }` },
+      isServed: false,
+    },
+    { body: { query: `{ Measures { totalDocs } Setting { siteName } }` }, isServed: false },
+    { body: { query: `{ Measures(select: true) { docs { title } } }` }, isServed: false },
+    { body: { query: `{ PostsSeen { docs { title } } }` }, isServed: false },
+    {
+      body: { query: `mutation { updateSetting(data: { siteName: "site" }) { siteName } }` },
+      isServed: false,
+    },
+  ]
+}
+
+/** Requests the byte lane answered in this process (in shadow mode: answered and compared). */
+const laneHits = () => fuseStats.hits['graphql:served'] ?? 0
+
 test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.ts' }, () => {
   for (const variant of variants) {
     test(`should respond like upstream (${variant.name})`, async ({ payload }) => {
@@ -603,7 +833,7 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
     // past guard mode's verified calls of the compiled read access (FUSE_CONTRACT.md section 2)
     for (let index = 0; index < 40; index++) {
       for (const testCase of cases) {
-        await withPath(true, () => send({ handler, testCase, token }))
+        await withoutBytes(() => withPath(true, () => send({ handler, testCase, token })))
       }
     }
 
@@ -612,7 +842,9 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
         const label = `round ${round}: ${JSON.stringify(testCase.body)}`
         observed.length = 0
         const projectedBefore = total(fuseStats.projected)
-        const fast = await withPath(true, () => send({ handler, testCase, token }))
+        const fast = await withoutBytes(() =>
+          withPath(true, () => send({ handler, testCase, token })),
+        )
         projectedBy[index]! += total(fuseStats.projected) - projectedBefore
         const fastObserved = observed.splice(0)
         const upstream = await withPath(false, () => send({ handler, testCase, token }))
@@ -684,5 +916,68 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
       expect(projectedPage.result).toStrictEqual(wholePage.result)
       expect(projectedDoc.result).toStrictEqual(wholeDoc.result)
     }
+  })
+
+  test('should answer from the byte lane like upstream', async ({ payload }) => {
+    const { token } = await seed(payload)
+    const { emptyID, fullID } = await seedMeasures(payload)
+    const handler = GRAPHQL_POST(payload.config)
+    const idType = typeof fullID === 'number' ? 'Int' : 'String'
+    const cases = byteLaneCases({ emptyID, fullID, idType })
+    const servedBy = cases.map(() => 0)
+    const diffsBefore = fuseStats.diffs
+    const errorLog = console.error
+    // graphql-http's adapter and the fast path report a throwing handler on the console
+    console.error = () => {}
+
+    try {
+      // past guard mode's verified calls of the compiled read access (FUSE_CONTRACT.md section 2)
+      for (let index = 0; index < 40; index++) {
+        for (const testCase of cases) {
+          await withPath(true, () => send({ handler, testCase, token }))
+        }
+      }
+
+      for (let round = 0; round < 3; round++) {
+        for (const [index, testCase] of cases.entries()) {
+          const label = `round ${round}: ${JSON.stringify(testCase)}`
+          const hitsBefore = laneHits()
+          const fast = await withPath(true, () => send({ handler, testCase, token }))
+          servedBy[index]! += laneHits() - hitsBefore
+          const withoutLane = await withoutBytes(() =>
+            withPath(true, () => send({ handler, testCase, token })),
+          )
+          const upstream = await withPath(false, () => send({ handler, testCase, token }))
+
+          expect({ label, response: fast }).toStrictEqual({ label, response: upstream })
+          expect({ label, response: withoutLane }).toStrictEqual({ label, response: upstream })
+          if (testCase.isServed || testCase.isError) {
+            expect({
+              isError: JSON.parse((upstream as { body: string }).body).errors !== undefined,
+              label,
+            }).toStrictEqual({ isError: Boolean(testCase.isError), label })
+          }
+        }
+      }
+    } finally {
+      console.error = errorLog
+    }
+
+    expect(fuseStats.diffs - diffsBefore).toBe(0)
+    // `PAYLOAD_RS_GRAPHQL_BYTES=shadow`: the lane runs and its bodies are compared, graphql-js
+    // answers
+    const isLaneOn =
+      isFastPathOn() &&
+      process.env.PAYLOAD_RS_FUSE !== 'off' &&
+      process.env.PAYLOAD_RS_FUSE !== 'shadow' &&
+      process.env.PAYLOAD_RS_GRAPHQL_BYTES !== 'off'
+    if (isLaneOn && process.env.PAYLOAD_RS_GRAPHQL_BYTES === 'shadow') {
+      expect(fuseStats.hits['graphql:shadow']).toBeGreaterThan(0)
+    }
+    expect(
+      cases.map(({ body }, index) => ({ isServed: servedBy[index]! === 3, query: body })),
+    ).toStrictEqual(
+      cases.map(({ body, isServed }) => ({ isServed: isLaneOn && isServed, query: body })),
+    )
   })
 })

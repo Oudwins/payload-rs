@@ -5,6 +5,7 @@ import { findByIDOperation, isolateObjectProperty } from 'payload'
 
 import type { Context } from '../types.js'
 
+import { registerPayloadResolver } from '../../utilities/payloadResolvers.js'
 import { registerReadProjection } from '../../utilities/readProjection.js'
 import { buildSelectForCollection } from '../../utilities/select.js'
 
@@ -25,15 +26,22 @@ export type Resolver<TData> = (
 export function findByIDResolver<TSlug extends CollectionSlug>(
   collection: Collection,
 ): Resolver<DataFromCollectionSlug<TSlug>> {
-  return async function resolver(_, args, context, info) {
+  const operationArgs = ({
+    args,
+    context,
+    info,
+  }: {
+    args: Parameters<Resolver<DataFromCollectionSlug<TSlug>>>[1]
+    context: Context
+    info: GraphQLResolveInfo | undefined
+  }) => {
     const req = (context.req = isolateObjectProperty(context.req, [
       'locale',
       'fallbackLocale',
       'transactionID',
     ]))
-    const select = (context.select = args.select
-      ? buildSelectForCollection(info, context)
-      : undefined)
+    const select = (context.select =
+      args.select && info ? buildSelectForCollection(info, context) : undefined)
 
     req.locale = args.locale || req.locale
     req.fallbackLocale = args.fallbackLocale || req.fallbackLocale
@@ -49,7 +57,7 @@ export function findByIDResolver<TSlug extends CollectionSlug>(
       req.query.draft = String(draft)
     }
 
-    const options = {
+    return {
       id: args.id,
       collection,
       depth: 0,
@@ -58,10 +66,21 @@ export function findByIDResolver<TSlug extends CollectionSlug>(
       select,
       trash: args.trash,
     }
+  }
+
+  const resolver: Resolver<DataFromCollectionSlug<TSlug>> = async function resolver(
+    _,
+    args,
+    context,
+    info,
+  ) {
+    const options = operationArgs({ args, context, info })
 
     registerReadProjection({ info, isPaginated: false, operationArgs: options, resolver })
 
     const result = await findByIDOperation(options)
     return result
   }
+
+  return registerPayloadResolver(resolver, { kind: 'findByID', operationArgs })
 }

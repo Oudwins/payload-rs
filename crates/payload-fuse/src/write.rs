@@ -56,6 +56,11 @@ pub(crate) fn raw_text<R>(props: &Arc<Props>, f: impl FnOnce(&str) -> R) -> Opti
   })
 }
 
+/// Whether `value` is a raw leaf of the running job.
+pub(crate) fn is_raw_leaf(value: &JsVal) -> bool {
+  matches!(value, JsVal::Obj(props) if raw_text(props, |_| ()).is_some())
+}
+
 /// Whether the running job writes canonical text (RUST_HTTP_LANES.md 3.1:
 /// `text === JSON.stringify(JSON.parse(text))`): `-0` as `0`, no integer-like keys (JS orders
 /// them first), spliced JSON only when already canonical.

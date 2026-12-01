@@ -24,9 +24,22 @@ import type { Access, AccessResult } from '../../../payload/src/config/types.js'
 import { afterRead as tsAfterRead } from '../../../payload/src/fields/hooks/afterRead/index.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
 import { hookedRead } from '../fuse/hooked.js'
-import { fuseCount, fuseFind, fuseFindByID } from '../fuse/index.js'
+import { fuseCount, fusedGraphQLBytes, fuseFind, fuseFindByID } from '../fuse/index.js'
+import { count, recordDiff, stats } from '../fuse/stats.js'
 
 export { fusedOperationText } from '../fuse/index.js'
+
+/**
+ * The GraphQL byte lane's engine entry (FUSE_CONTRACT.md section 13), found by
+ * @payloadcms/graphql (`utilities/byteLane.ts`) and the GraphQL route on `globalThis`: the fused
+ * response body, and the lane's counters in the fused lanes' stats (`graphql:<reason>`).
+ */
+Reflect.set(globalThis, Symbol.for('payload.graphql.byteLane'), {
+  bytes: fusedGraphQLBytes,
+  diff: (entry: Record<string, unknown>) => recordDiff({ kind: 'graphql-bytes', ...entry }),
+  note: (kind: 'bails' | 'hits' | 'ineligible', reason: string) =>
+    count(stats[kind], `graphql:${reason}`),
+})
 import { getCoreQueryBinding } from '../query/index.js'
 import { getCoreRuntime } from '../runtime/index.js'
 import { createOpsHost } from './host.js'

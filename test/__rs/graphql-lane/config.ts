@@ -94,6 +94,71 @@ export const collections: CollectionConfig[] = [
       { name: 'post', type: 'relationship', relationTo: 'posts' },
     ],
   },
+  // the byte lane (FUSE_CONTRACT.md section 13): scalars of every kind, nested groups / arrays /
+  // named tabs, localized fields, enums
+  {
+    slug: 'measures',
+    graphQL: { pluralName: 'Measures', singularName: 'Measure' },
+    access: { read: () => true },
+    fields: [
+      { name: 'title', type: 'text', localized: true, required: true },
+      { name: 'count', type: 'number' },
+      { name: 'ratio', type: 'number' },
+      { name: 'big', type: 'number' },
+      { name: 'neg', type: 'number' },
+      { name: 'when', type: 'date' },
+      { name: 'flag', type: 'checkbox' },
+      { name: 'kind', type: 'select', options: ['a', 'b', 'c-d'] },
+      { name: 'kinds', type: 'select', hasMany: true, options: ['a', 'b', 'c-d'] },
+      { name: 'labels', type: 'text', hasMany: true },
+      { name: 'scores', type: 'number', hasMany: true },
+      { name: 'loc', type: 'point' },
+      { name: 'data', type: 'json' },
+      { name: 'note', type: 'textarea' },
+      { name: 'code', type: 'code' },
+      { name: 'mail', type: 'email' },
+      { name: 'localNote', type: 'text', localized: true },
+      {
+        name: 'info',
+        type: 'group',
+        fields: [
+          { name: 'level', type: 'number' },
+          { name: 'deep', type: 'group', fields: [{ name: 'text', type: 'text' }] },
+          {
+            name: 'items',
+            type: 'array',
+            fields: [
+              { name: 'n', type: 'number' },
+              { name: 'when', type: 'date' },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'rows',
+        type: 'array',
+        fields: [
+          { name: 'label', type: 'text', required: true },
+          { name: 'sub', type: 'group', fields: [{ name: 'v', type: 'number' }] },
+        ],
+      },
+      { type: 'tabs', tabs: [{ name: 'tab', fields: [{ name: 'x', type: 'text' }] }] },
+    ],
+  },
+  {
+    slug: 'drafted',
+    graphQL: { pluralName: 'DraftedDocs', singularName: 'Drafted' },
+    access: { read: () => true },
+    fields: [{ name: 'title', type: 'text' }],
+    versions: { drafts: true },
+  },
+  {
+    slug: 'secrets',
+    graphQL: { pluralName: 'Secrets', singularName: 'Secret' },
+    // denied in German
+    access: { read: ({ req }) => req.locale !== 'de' },
+    fields: [{ name: 'title', type: 'text' }],
+  },
   {
     slug: 'notes',
     access: { read: () => true },
@@ -145,6 +210,7 @@ export default buildConfigWithDefaults({
     },
     collections,
     globals,
+    localization: { defaultLocale: 'en', fallback: true, locales: ['en', 'de'] },
     graphQL: {
       queries: (_GraphQL, { Query }) => ({
         // a custom query returning the built-in resolver's result, after reading every key of it
