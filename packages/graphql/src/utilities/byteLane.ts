@@ -11,7 +11,6 @@ import type {
   SelectionSetNode,
   VariableDefinitionNode,
 } from 'graphql'
-import type { SanitizedCollectionConfig } from 'payload'
 
 import {
   getArgumentValues,
@@ -189,7 +188,8 @@ export const graphQLByteLane = ({
   // the collection's read access decided here, without user code, as the REST byte lanes do
   // (payload's `isAccessFusable` / `isAccessGranted`): the read runs with `overrideAccess` when
   // that changes nothing else, and its body is dropped unless the access is `true`. A collection
-  // with joins is left out (`sanitizeJoinQuery` evaluates the joined collections' access). Taken
+  // with joins is left out by `isAccessFusable` (`sanitizeJoinQuery` evaluates the joined
+  // collections' access). Taken
   // where the fused lane's own access path would not serve the read (a `where` path other than
   // `id`, a sort) or costs more (Payload's default access, decided without the compiler).
   const { config } = operationArgs.collection
@@ -198,7 +198,6 @@ export const graphQLByteLane = ({
       operationArgs.sort ||
       config.defaultSort ||
       !isIDWhere(operationArgs.where)) &&
-    hasNoJoins(config) &&
     isAccessFusable({ operation, operationArgs })
 
   if (!isFusable) {
@@ -254,9 +253,6 @@ const isIDWhere = (where: unknown): boolean =>
     Object.entries(where).every(([key, value]) =>
       key === 'and' || key === 'or' ? Array.isArray(value) && value.every(isIDWhere) : key === 'id',
     ))
-
-const hasNoJoins = (config: SanitizedCollectionConfig) =>
-  Object.keys(config.joins).length === 0 && config.polymorphicJoins.length === 0
 
 const decoder = new TextDecoder()
 

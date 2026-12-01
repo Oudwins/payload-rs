@@ -188,7 +188,8 @@ the guard reasons of the requests it did not serve.
   arguments `executeAccess` would pass (D5; not while `PAYLOAD_FN_COMPILE_GUARD` verifies call
   sites). Only a result of exactly `true` takes the lane, and only when every other effect of
   `overrideAccess: false` is a no-op for the request: no field read access, `where` and the effective
-  sort on top-level non-relationship fields (not `hash` / `salt`), no `joins`. The lane then runs
+  sort on top-level non-relationship fields (not `hash` / `salt`), no `joins`, and for find /
+  findByID no join fields (`sanitizeJoinQuery` calls the joined collections' read access). The lane then runs
   with `overrideAccess: true`; anything else (a `Where` result, a bail) runs the handler's exact path,
   which calls the access function as before. When the fused lane gets per-call compiled access, this
   pre-decision can go.
