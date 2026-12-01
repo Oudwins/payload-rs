@@ -31,6 +31,7 @@ import { loadCoreRuntimeAddon } from '../addon.js'
 import { busyPoll } from '../busyPoll.js'
 import { withID } from '../fuse/idTemplate.js'
 import { canonical, firstDifference } from '../fuse/shadow.js'
+import { Fallback, planFor } from '../mongo-driver/lane.js'
 import { patchCollections, RustSession } from '../mongo-driver/rustTxn.js'
 import { createReplayTapes, installObjectIdReplay, installReplay } from '../shadow-mongo/replay.js'
 import { count, recordDiff, stats } from './stats.js'
@@ -52,6 +53,12 @@ type HookedAddon = {
 const isShadow = process.env.PAYLOAD_RS_FUSE_WRITES === 'shadow'
 
 const isUpstreamStep = process.env.PAYLOAD_RS_FUSE_HOOKED_WRITES_STEP === 'upstream'
+
+/**
+ * `PAYLOAD_RS_FUSE_HOOKED_TRIM=off` (a measurement switch): the result document goes through
+ * js-bson and db-mongodb's JS read transform, as before WP-BF.
+ */
+const isTrimmed = process.env.PAYLOAD_RS_FUSE_HOOKED_TRIM !== 'off'
 
 const objectIDHex = /^[0-9a-f]{24}$/
 
@@ -144,12 +151,45 @@ const createHookedTarget = (
     return readTransformed(slug, text!)
   }
 
-  /** The result document as db-mongodb's read transform leaves it. */
+  /**
+   * The result document as db-mongodb's read transform leaves it: the driver lane's Rust read
+   * transform of the collection (what its writes return for db-mongodb's `create` /
+   * `findOneAndUpdate` results, mongo-driver/writes.ts), materialized with one `JSON.parse`;
+   * js-bson and db-mongodb's JS transform when the plan is ineligible or the transform bails.
+   */
   const readTransformed = (slug: string, text: string) => {
     const { collectionConfig } = getCollection({ adapter: lane.view, collectionSlug: slug })
-    const doc = lane.BSON.deserialize(Buffer.from(text, 'hex'))
+    const bytes = Buffer.from(text, 'hex')
+    if (isTrimmed) {
+      const json = rustTransformed(collectionConfig, bytes)
+      if (json !== undefined) {
+        return JSON.parse(json)
+      }
+    }
+    const doc = lane.BSON.deserialize(bytes)
     transform({ adapter: lane.view, data: doc, fields: collectionConfig.fields, operation: 'read' })
     return doc
+  }
+
+  /** The Rust read transform's JSON of one BSON document, `undefined` when it does not apply. */
+  const rustTransformed = (collectionConfig: Any, bytes: Uint8Array) => {
+    let plan: number
+    try {
+      plan = planFor(
+        lane,
+        'collection',
+        collectionConfig,
+        lane.view.payload.config,
+        () => collectionConfig.fields,
+      )
+    } catch (error) {
+      if (error instanceof Fallback) {
+        return undefined
+      }
+      throw error
+    }
+    const json = lane.binding.transform(plan, bytes, false, Boolean(lane.view.allowAdditionalKeys))
+    return json.charCodeAt(0) === 33 /* ! */ ? undefined : json
   }
 
   const shadowStep = async (

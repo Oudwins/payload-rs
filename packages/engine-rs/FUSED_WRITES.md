@@ -2645,7 +2645,9 @@ database step change.
   generated), updateByID's `payload.db.updateOne` and saveVersion (`findAndModify` of the `$set`,
   the version of the document it returned, its insert and latest flip in one `bulkWrite`,
   `enforceMaxVersions`' find and delete). The clock readings and ObjectIds are taken in JS in
-  upstream's order; the result BSON goes through db-mongodb's own read transform. A step the
+  upstream's order; the result BSON goes through the driver lane's Rust read transform of the
+  collection (what the driver lane's writes return for db-mongodb's results, one `JSON.parse`;
+  WP-BF), or db-mongodb's own JS read transform when that plan is ineligible or bails. A step the
   native call does not run (a prepare bail, a server error) aborted the transaction: the lane
   begins a new one under the same id and runs upstream's step there (the operations wrote nothing
   before their step). deleteByID's step is `deleteCollectionVersions`, `payload.db.deleteOne` and
