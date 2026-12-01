@@ -16,12 +16,12 @@ import { relationshipPopulationPromise } from '../../../payload/src/fields/hooks
 import { traverseFields as upstreamTraverseFields } from '../../../payload/src/fields/hooks/afterRead/traverseFields.js'
 import { virtualFieldPopulationPromise } from '../../../payload/src/fields/hooks/afterRead/virtualFieldPopulationPromise.js'
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
-import { deepCopyObjectSimple } from '../../../payload/src/utilities/deepCopyObject.js'
 import { getBlockSelect } from '../../../payload/src/utilities/getBlockSelect.js'
 import { getSelectMode } from '../../../payload/src/utilities/getSelectMode.js'
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
 import { type AfterReadPlan, createAfterReadTraverse } from './afterReadPlan.js'
+import { deepCopyObjectSimple } from './deepCopy.js'
 
 /**
  * V8 caps the transitions of one map (`kMaxNumberOfTransitions`). The map every object literal
