@@ -1026,6 +1026,132 @@ in the main run was 1.00 [0.83-1.20] in a focused 5-round A/B (`meUser` 1.05, `P
   - PostgreSQL: 131/135 clean. The four are test/cli (the path) and the absent emulators.
   - Shadow: 8/8 files, 22,519 calls, 0 divergences. Packaging: OK.
 
+WP-BE (2026-12-01), the fused read lane's fixed per-call JS (MongoDB, 1k posts, cores 16-31, every
+perf run in a `/tmp/rs-heavy.sh` slot, mongod cache 2G; load average 3-10):
+
+- **Landed** (perf variant `rs-wpbe-off` turns all four off; each has its own switch):
+  - **Known results of argument-free compiled functions** (FN_COMPILE_CONTRACT.md section 2,
+    `PAYLOAD_RS_FN_CONSTANT=off`). The IR evaluates on the values its free variables had at
+    compile time plus what it reads of its arguments. A call that reads none of them and calls no
+    compiled helper (`isConstantCall`, `callsHelpers`) therefore always evaluates to the same
+    value. `evaluateOnLane` keeps the value of the function's first lane evaluation and returns a
+    fresh copy per call. Before that it makes one integer crossing, `fnIrLaneCheck`: the evaluation
+    crossing's activity check, lane guard (sampling counts) and evaluated-function activity check,
+    in the same order. Microbenchmark, µs per lane call: `() => true` 1.85 -> 0.32,
+    `withBaseAccess(() => true)` 3.27 -> 1.13, `withBaseAccess(() => where)` 5.02 -> 1.25. Calls
+    that read `req` are unchanged (6.1-6.4).
+  - **The `withBaseAccess` unwrap through Payload's `isolateObjectProperty` proxy**
+    (`PAYLOAD_RS_FN_ISOLATED_UNWRAP=off`). The GraphQL resolvers' `req` is that proxy. Before, the
+    wrapper was evaluated itself on the whole captured `req`: 26 µs of profiled JS per GraphQL read,
+    now 5.
+  - **`find` argument keys from their values** (FUSE_CONTRACT.md section 8,
+    `PAYLOAD_RS_FUSE_LITERAL_KEY=off`). `buildFindRequest`'s own `findArgs` are keyed without
+    reading the literal's descriptors, giving the same key. Shadow mode checks it against
+    `encodingKey` (`find:argsKey`). Microbenchmark: 4.2 -> 1.6 µs per typical find.
+  - **Boxed fused read futures** (crates/payload-node `fuse_run_mongo`,
+    `PAYLOAD_RS_FUSE_SPAWN_BOXED=off`). perf showed tokio's `bind_new_task` memmove of the spawned
+    future on the JS thread at 5.7% of all samples: spawning moves the whole future, including the
+    core's large state machine, into the task cell. The worker now boxes it on first poll.
+    Microbenchmark (`fuseRunMongo` answering `!mongo:args`, JS-thread µs per call): sequential
+    11.2 -> 9.5, x64 within noise (12-15 both).
+- **Measured, not done:**
+  - Folding the access check into the read's native call. With known results the access costs one
+    0.15 µs integer crossing, so there is nothing left to save.
+  - A generic `encodingKey` over `Object.getOwnPropertyDescriptors` (2x slower) or a `WeakSet` of
+    lane literals (no faster).
+  - The rest of the per-call JS is spread thin (profiled µs per read):
+    - `prepare`'s guards: 4-5;
+    - `encodeByID`: 4-7;
+    - `createPayloadRequest`: 6;
+    - the native call: 5-6 per call, mostly napi, malloc, the request's UTF-8 conversion and the
+      settle;
+    - Local `find`'s `JSON.parse` of the documents: 54-56 of 97.
+  - The fused writes' spawns (crates/payload-node `fuse_write.rs`) move their futures the same way.
+    Not touched: they are the write lanes' code.
+- **Profile** (inspector at 100 µs, x64, typical, µs of JS thread per request under the profiler,
+  `rs-wpbe-off` -> this tree, back to back):
+
+| part                                    | find        | findByID  | REST GET    | GraphQL `Posts` |
+| --------------------------------------- | ----------- | --------- | ----------- | --------------- |
+| all                                     | 97 / 98     | 41 / 42   | 286 / 271   | 373 / 340       |
+| access (`evaluateOnLane`)               |             |           | 11.0 / 4.3  | 25.9 / 5.2      |
+| fused find request building             | 17.8 / 15.8 |           | 20.7 / 18.5 | 55.8 / 31.8     |
+| its key (`encodingKey` / `findArgsKey`) | 3.9 / 1.6   |           | 4.2 / 1.7   | 5.7 / 4.4       |
+| native calls (`run` / `runBytes`)       | 6.2 / 5.0   | 6.9 / 5.8 | 19.4 / 15.1 | 19.7 / 16.3     |
+
+The Local profiles' totals are within their noise; the throughput below is the measure.
+
+- **Throughput** (3 interleaved rounds of ts / rs / rs-wpbe-off in the same processes,
+  `/tmp/wpbe/ab-tp`; rs / rs-wpbe-off req/s with the 95% interval, JS ms per request
+  off > rs, rs / ts with rs-wpbe-off / ts in parentheses):
+
+| scenario                 | typical x64      | typical x8       | complex x64      | rs/ts typical x64 |
+| ------------------------ | ---------------- | ---------------- | ---------------- | ----------------- |
+| find limit 10            | 1.06 [1.03-1.10] | 1.01 [0.97-1.05] | 1.04 [0.99-1.08] | 16.0 (15.1)       |
+| findByID                 | 1.05 [1.03-1.06] | 1.02 [0.99-1.06] | 1.06 [0.98-1.14] | 12.2 (11.7)       |
+| REST GET /posts limit 10 | 1.05 [0.97-1.13] | 1.03 [0.91-1.15] | 1.06 [0.93-1.19] | 7.6 (7.3)         |
+| GraphQL Posts limit 10   | 1.10 [1.06-1.15] | 1.08 [1.04-1.13] | 1.07 [1.03-1.11] | 6.5 (5.9)         |
+| GraphQL Post by id       | 1.13 [1.08-1.19] | 1.09 [1.05-1.12] | 1.12 [1.10-1.14] | 5.0 (4.4)         |
+
+JS ms per request, x64 typical (off > rs): find 0.091 > 0.085, findByID 0.039 > 0.037, REST GET
+0.290 > 0.279, GraphQL `Posts` 0.383 > 0.349, `Post` 0.425 > 0.385. The writes (create, update,
+REST POST / PATCH) have every interval containing 1, as expected: the changes reach their
+`findByID` user lookups only. Over all 18 throughput scenarios the geomean is 1.025
+[0.992-1.059] for typical and 1.028 [0.973-1.086] for complex.
+
+- **Single requests** (read scenarios of the local / rest / graphql surfaces, typical / complex /
+  hooks, 3 interleaved rounds, `/tmp/wpbe/ab-single`; rs / rs-wpbe-off geomean with the 95%
+  interval):
+
+| shape   | local            | rest             | graphql          |
+| ------- | ---------------- | ---------------- | ---------------- |
+| typical | 1.01 [0.98-1.04] | 1.00 [0.96-1.04] | 1.05 [0.94-1.18] |
+| complex | 1.03 [0.97-1.10] | 1.03 [0.87-1.23] | 1.06 [0.90-1.25] |
+| hooks   | 1.03 [1.00-1.06] | 1.02 [0.96-1.08] | 1.08 [1.06-1.11] |
+
+rs / ts: typical local 1.98, rest 1.98, graphql 2.01 (off: 1.97, 1.99, 1.91); complex 1.91,
+1.60, 1.94; hooks 1.58, 1.50, 1.66 (off: graphql 1.54). `Post by id` gains most:
+1.12-1.21 on every shape.
+
+- **Proof** (test/__rs/fuse-access/constant.int.spec.ts, 6 tests; fn-compile corpus, 5 new cases
+  and a constant-call test):
+  - The known value serves the reads after the warm-up, and sampled calls are still verified on
+    the exact lane (`verified` > 32).
+  - Each caller gets its own copy of a where.
+  - Access that reads `req` is never a known value.
+  - A captured object changed after compiling (D5 broken on purpose) is caught by a sampled
+    verification and de-optimises the function; every later call is Forbidden.
+  - A replaced access function (HMR) gets no known value.
+  - A GraphQL `isolateObjectProperty` request is unwrapped.
+  - The corpus shows every constant call gives one value or one bail over all argument sets, and
+    that a helper call or a read parameter is not constant.
+  - The suite passes on the default engine, `PAYLOAD_RS_FUSE=shadow`, `off`,
+    `PAYLOAD_RS_FN_CONSTANT=off` and `PAYLOAD_ENGINE=ts`.
+  - Mutants fail it:
+    - no per-call lane check: the sampling and de-optimisation tests fail;
+    - no copy: the copy test fails;
+    - argument keys ignored: the per-call test fails;
+    - one value for every function: three tests fail;
+    - no isolated unwrap: the GraphQL proxy test fails.
+- **Verification** (final tree, cores 16-31):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch: 33/33, 4/4, 19/19, 47/47, 9/9. Corpus
+    49/49. Parity 503/503 in 2 of 2 runs.
+  - Lane suites 199/199 with and without `--fuse shadow --fuse-writes shadow`. Default-path check:
+    OK. tsc: only the known errors in src/.
+  - MongoDB `--engine default`: 3330 / 164 / 422 (= baseline). 130/135 clean: test/cli (the
+    worktree path), hmr and the absent emulators (import-export, azure, gcs). 10,130 fused read
+    hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 3330 / 164 / 422, the same five files.
+    0 lane differences (no `find:argsKey`) and 0 fused-write differences (4,775 creates,
+    580 updateByID, 355 deleteByID, 216 deleteMany).
+  - Shadow 8/8 files, 22,519 calls, 0 divergences.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path. The two are test/cli (the
+    path) and create-payload-app (failed -> passed, as before). 0 lane differences.
+  - PostgreSQL 131/135: test/cli (the path) and the three absent emulators.
+  - Packaging: OK.
+  - The S3 / Vercel Blob emulators (:4566, :3100) refused connections during these runs. Their
+    failures equal the baselines'.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
