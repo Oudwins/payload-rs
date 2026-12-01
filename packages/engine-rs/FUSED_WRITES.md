@@ -2624,8 +2624,10 @@ database step change.
   `beforeOperation` runs in upstream's mongoose transaction (`initTransaction` itself), and
   afterwards, if no statement ran in it (`session.transaction.isStarting`), the lane ends it
   client-side and begins a Rust-owned one under the same id; if one ran (a hook shared it), the
-  operation continues on the exact lane in it. Payload's own reads inside the operation (population,
-  validators, the stored document) run in the Rust-owned transaction on the driver lane, and its
+  operation continues on the exact lane in it. Payload's own reads inside the operation run in the
+  Rust-owned transaction: the read operations with the operation's `req` (population's nested
+  finds, validators' and hooks' finds) on the fused and hooked read lanes (WP-BJ,
+  FUSE_CONTRACT.md section 3), the `payload.db` calls (the stored document) on the driver lane; its
   commit / rollback are upstream's `commitTransaction` / `killTransaction` (db-mongodb's call
   `RustSession.commitTransaction` / `abortTransaction`). The operation's own `initTransaction`
   finds the id, so the lane commits after the operation returns (as `shouldCommit` would, after

@@ -1372,6 +1372,120 @@ The few scenarios whose interval lies below 1 (0.89-0.99: `POST /users/logout`, 
     create-payload-app (a hook timeout under load, clean when rerun alone).
   - Shadow: 8/8 files, 22,515 calls, 0 divergences. Packaging: OK.
 
+WP-BJ (2026-12-01), fused reads inside Rust-owned transactions (MongoDB, 1k posts, cores 16-31,
+`--warmup 40`, runs in a `/tmp/rs-heavy.sh` slot):
+
+- **Problem.** The fused and hooked read lanes refused every call with a `req.transactionID`, so
+  each read inside a write's transaction ran on the exact lane and the driver lane. That covered
+  population of a hooked write's result through the dataloader, validators' and hooks' finds with
+  the operation's `req`, and any other read with that `req`. On the hooks shape's
+  `update scalar field x64` this cost about 300 µs of JS per request, out of 1,613 (WP-BF).
+- **Landed** (FUSE_CONTRACT.md section 3; `PAYLOAD_RS_FUSE_TXN=off` and the perf variant
+  `rs-txn-reads-off` give the before):
+  - A `transactionID` whose `payload.db.sessions` entry is a live `RustSession` on the target's
+    client is served. That covers the hooked write lane's transactions and the D4 prototype's; no
+    user code can share them (D3 / D4). The target's `transaction` decides, before any other
+    guard. Mongoose-owned transactions, a pending `transactionID` and ended sessions guard
+    `transaction`. So do the read of a write's own result and the text / GraphQL byte lanes.
+  - `fuseRunMongo(..., txn)` and `payload_fuse_mongo::run(..., txn)` run the reads in the
+    transaction's session (`txn_session`, the driver lane's), one statement at a time, in the
+    driver lane's in-transaction order. Population's nested reads and joins run there too
+    (`MongoBackend.txn`).
+  - Some reads run outside the session, as upstream's do: relationship sub-queries (`buildQuery`
+    passes no session) and a paginated read's estimated count (mongoose-paginate-v2's and
+    `aggregatePaginate`'s `estimatedDocumentCount()`). `payload.db.count`'s estimated count is an
+    error in a transaction upstream: it bails `mongo:txn:estimated`, and the exact lane throws.
+  - Population keeps upstream's request state. The dataloader keys carry the transaction id, and
+    the nested finds' replay sets `req.transactionID` back to it, not `null`.
+  - The hooked read lane serves such reads the same way. Its shadow reference call reads in the
+    transaction.
+  - Lane shadow compares results inside transactions. The MongoDB command comparison leaves out
+    the exact lane's untraceable in-transaction mongoose calls: estimated-count reads fall back to
+    mongoose there, and its collection calls go through the Rust client.
+  - Counter: `transactions[op]`.
+- **Lane cases** (test/__rs/fuse-populate/transaction.int.spec.ts): a hooked `notes` update whose
+  `afterChange` reads with the operation's `req`. The cases cover:
+  - findByID / count / find see the uncommitted update, while a read outside still sees the old
+    value;
+  - depth-2 population sees a category created and linked inside the transaction, with the
+    dataloader keys carrying the id, `req.transactionID` kept and `req.query.depth` 2;
+  - after an abort (the hook throws), neither the note update nor the created category is
+    visible;
+  - a hooked collection's find and `findGlobal` (with population) inside the transaction;
+  - an `initTransaction` (mongoose) transaction stays on the exact lane (`guards.transaction`, no
+    `transactions`).
+
+  The spec passes on `ts`, the default, `PAYLOAD_RS_FUSE=shadow PAYLOAD_RS_FUSE_WRITES=shadow`
+  (0 differences) and `PAYLOAD_RS_FUSE_TXN=off`. Passing the transaction to the native call, and
+  keeping the id in the replay, are each checked by these cases.
+
+- **Profiles** (rs, hooks, x64, inspector at 200 µs, before (`rs-txn-reads-off`) -> after, µs of JS
+  per request, sum of self time):
+  - update scalar: about 1,790 -> 1,320. The driver lane falls from 256 to 82. Those 82 are the
+    stored document's `payload.db.findOne` (62, still mongoose query building and js-bson) and the
+    locks' `deleteMany`. The exact lane's find operations, mongoose casting and js-bson of the
+    population reads are gone.
+  - create: about 1,490 -> 1,090. Almost no driver-lane reads are left (6).
+  - The same profiling pass measured req/s from rs-txn-reads-off to rs: create 674 -> 916, update
+    scalar 560 -> 757, REST POST 438 -> 674, REST PATCH 414 -> 550.
+- **Measured.** Interleaved rounds of `ts` / `rs-txn-reads-off` / `rs` (categories create, update,
+  partial-update, delete, throughput; `/tmp/bj-perf/{hooks,tc,hooks-tp}`), 95% t interval over
+  rounds:
+
+| shape, surface                  | ts/off             | ts/rs              | rs / off           |
+| ------------------------------- | ------------------ | ------------------ | ------------------ |
+| hooks local (16, 3 rounds)      | 1.63 [1.29-2.08]   | 1.71 [1.21-2.43]   | 1.05 [0.94-1.17]   |
+| hooks REST (7)                  | 1.37 [1.27-1.48]   | 1.43 [1.33-1.55]   | 1.05 [0.95-1.15]   |
+| hooks GraphQL (4)               | 1.61 [1.39-1.85]   | 1.70 [1.44-2.02]   | 1.06 [0.96-1.17]   |
+| hooks throughput (18, 5 rounds) | 3.02 [2.95-3.09]   | 3.33 [3.22-3.44]   | 1.10 [1.08-1.12]   |
+| typical local / REST / GraphQL  | 2.73 / 2.48 / 2.09 | 2.74 / 2.49 / 2.14 | 1.01 / 1.01 / 1.02 |
+| typical throughput              |                    |                    | 1.03 [1.00-1.06]   |
+| complex local / REST / GraphQL  | 2.18 / 2.00 / 2.21 | 2.24 / 2.02 / 2.16 | 1.03 / 1.01 / 0.98 |
+| complex throughput              |                    |                    | 1.01 [1.00-1.02]   |
+
+Hooks write throughput, 5 rounds, ts/rs (ts/off), rs / off:
+
+| scenario      | x64         | rs / off x64     | x8          | rs / off x8      |
+| ------------- | ----------- | ---------------- | ----------- | ---------------- |
+| create        | 3.46 (2.69) | 1.29 [1.19-1.39] | 3.35 (2.68) | 1.25 [1.15-1.36] |
+| update scalar | 3.38 (2.68) | 1.26 [1.20-1.32] | 3.50 (2.95) | 1.19 [1.13-1.25] |
+| REST POST     | 3.31 (2.58) | 1.28 [1.24-1.32] | 3.11 (2.71) | 1.15 [0.84-1.57] |
+| REST PATCH    | 3.34 (2.65) | 1.26 [1.21-1.31] | 3.05 (2.46) | 1.24 [1.16-1.32] |
+
+- The hooks reads in the throughput set are 0.98-1.03.
+- Among single requests (3 rounds), the hooks writes that populate their result gained most:
+  local `update by id depth 1` 1.14 [1.06-1.21], `create depth 1` 1.12 [1.02-1.22],
+  `update group sub-field` 1.15 [1.03-1.29], and REST POST 1.18 [0.94-1.49].
+- Typical and complex run no read inside a Rust-owned transaction: their fused writes own
+  theirs, and their other writes are mongoose's. Their scenarios are within noise. The few
+  intervals below 1 (typical `PATCH /posts/:id (whole document)` 0.95, `delete by id` 0.95) take
+  no path this change touches.
+- **Next levers** (update scalar x64, after):
+  - the stored document's `payload.db.findOne` on the driver lane inside the transaction, 62 µs of
+    1,320; a db-level fused read there needs upstream's argument semantics of `findOne`;
+  - the core runtime's write traversals (`isInertValue` 116, the generated `promise` 67: WP-BI);
+  - `hookedPlan.isCurrent`, 34.
+- **Verification** (final tree, my mongod with a 256M cache, `--jobs 2`):
+  - Glue / driver lane (+ driver writes) / HTTP lanes / fn-compile / switch / corpus: 33/33, 6/6,
+    19/19, 47/47, 9/9, 49/49. Parity 503/503 in 3 of 3 runs. Default-path check: OK. tsc: no new
+    errors.
+  - Lane suites (fuse-writes-lane, fuse-access, fuse-populate, fuse-globals, fuse-hooks, fuse-auth,
+    fuse-hooked-writes, graphql-lane): 206/206 without and with
+    `--fuse shadow --fuse-writes shadow`.
+  - MongoDB `--engine default`: 130/135 clean. The five are test/cli (the worktree path), hmr and
+    the absent emulators (import-export, azure, gcs).
+  - The same with `--fuse shadow --fuse-writes shadow`: 130/135, the same five, 0 read and 0 write
+    lane differences.
+    - The upstream suite runs no read inside a Rust-owned transaction. Its 3,824 `transaction`
+      guards are mongoose transactions, and the hooked write lane served 50 writes whose results
+      read nothing in theirs. The lane cases above are the coverage.
+  - SQLite `--fuse shadow`: 133/135 identical by repo-relative path. The two are test/cli (the
+    path) and create-payload-app (load-sensitive). 0 lane differences.
+  - PostgreSQL: 131/135. The four are test/cli (the path) and the three absent emulators.
+  - Shadow: 8/8 files, 0 divergences. Versions, relationships and validate timed out under load
+    in the 8-file run and were clean rerun alone (153, 74 and 112 tests).
+  - Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
@@ -1381,11 +1495,11 @@ hooks at 1k posts, 3 processes, `--warmup 40` (steady state: past guard sampling
 per compiled function, on both engines), cores 16-31 (`/tmp/rs-perf-r37`). Values are ts/rs
 (geometric means).
 
-| measure                       | typical | complex | hooks |
-| ----------------------------- | ------- | ------- | ----- |
-| throughput, Local API         | 12.3    | 11.1    | 3.1   |
-| throughput, REST              | 8.0     | 6.9     | 2.5   |
-| throughput, GraphQL           | 4.3     | 4.5     | 2.9   |
+| measure               | typical | complex | hooks |
+| --------------------- | ------- | ------- | ----- |
+| throughput, Local API | 12.3    | 11.1    | 3.1   |
+| throughput, REST      | 8.0     | 6.9     | 2.5   |
+| throughput, GraphQL   | 4.3     | 4.5     | 2.9   |
 
 - Single requests, all 419 scenarios: 2.07 (Local API 1.76, REST 1.82, GraphQL 1.82). They wait on
   MongoDB round trips; the slowest are pbkdf2-bound auth (login, resetPassword ~1.0) and the

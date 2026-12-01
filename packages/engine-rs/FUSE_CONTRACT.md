@@ -135,7 +135,30 @@ A collection is eligible for reads when:
   `query` are absent or own data properties) (prototype `Object.prototype`, `Array.prototype` or `null`, no accessors, no
   symbol keys, no proxies: `util.types.isProxy`), values are JSON-like (strings, finite numbers,
   booleans, null; `Date`s only where the encoder accepts them);
-- no `req.transactionID` (a transaction user code may share stays on the exact lane);
+- no `req.transactionID`, or one whose `payload.db.sessions` entry is a transaction the backend owns
+  (WP-BJ, below); a transaction user code may share stays on the exact lane;
+- **reads inside a Rust-owned transaction** (WP-BJ, 2026-12-01). A `req.transactionID` (a string or
+  number, not a pending promise) whose session is a live `RustSession` on the target's client
+  (mongo-driver/rustTxn.ts: the hooked write lane's, FUSED_WRITES.md section 16, or the D4
+  prototype's; the target's `transaction`) is served: no user code can share that transaction
+  (owner decision D3 / D4), so reads in it run fused like any other. The native call gets the
+  transaction (`fuseRunMongo(..., txn)`) and runs its statements in that session, as the driver
+  lane's reads in it do (MONGO_DRIVER_CONTRACT.md): the operation's reads one at a time (the count
+  before the find, the aggregation before its count), population's nested reads and joins there
+  too; the relationship sub-queries outside it (upstream's `buildQuery` passes no session), and a
+  paginated read's estimated count outside it beside the find (mongoose-paginate-v2's and
+  `aggregatePaginate`'s `estimatedDocumentCount()` take no session); `payload.db.count`'s estimated
+  count (`estimatedDocumentCount({ session })`, an error in a transaction) bails
+  (`mongo:txn:estimated`) and the exact lane throws upstream's error. The reads see the
+  transaction's own writes and nothing of it once it is aborted. Mongoose-owned transactions
+  (`initTransaction` outside the hooked write lane, a `beforeOperation` that shared it), a pending
+  `transactionID`, ended sessions and other backends guard `transaction`; so do the read of a
+  write operation's own result (`isOperationResult`: the fused writes own their transaction) and
+  the text / GraphQL byte lanes (they serve requests outside transactions). Population keeps
+  upstream's request state (section 9: the keys carry the id, the nested finds set it again). The
+  hooked read lane (section 11) serves them the same way. Counters: `transactions[op]` (a subset of
+  `hits`). `PAYLOAD_RS_FUSE_TXN=off` restores the guard (measurements; perf variant
+  `rs-txn-reads-off`);
 - `payload.db` is the backend's adapter and the backend says a call made now would run on it
   (SQLite: `getFusedSqliteTarget`: the engine-backed data methods are installed and pristine, no
   replaced internal adapter property, the drizzle session has a no-op logger and the Rust client
@@ -165,7 +188,7 @@ A collection is eligible for reads when:
   `isolateObjectProperty` proxy of either (the proxies are recorded in a `globalThis` `WeakMap`,
   `Symbol.for('payload.isolateObjectProperty')`);
 - population (`depth && currentDepth <= depth` with relationship fields in the plan) only with
-  `req.i18n` set, no `transactionID`, a fresh payload dataloader and, with localization, one locale
+  `req.i18n` set, no `transactionID` (or a Rust-owned one), a fresh payload dataloader and, with localization, one locale
   and a fallback the nested finds' `createPayloadRequest` keeps (section 9); without
   `overrideAccess` every collection the levels can load must have compiled read access (its `FnId`
   goes to the request; the core evaluates it like the nested find's `executeAccess({ slug,
@@ -302,6 +325,12 @@ compares:
 - the caller's arguments after the exact lane against a snapshot taken before both lanes (the
   fused lane performs no mutation, so they must be equal; v1 runs only where upstream does not
   mutate).
+
+Inside a Rust-owned transaction (section 3) both lanes read in it, so they see the same snapshot.
+The MongoDB command comparison (section 8, `shadowExact`) leaves out what the exact lane cannot
+trace there: a read with an estimated count runs on the mongoose lane, whose calls in the
+transaction go through the Rust client (mongo-driver/rustTxn.ts), so only its calls without a
+session (the sub-queries and the estimated count) are compared; the results always are.
 
 Counters (`PAYLOAD_RS_FUSE_STATS_DIR=<dir>`: `fuse-<pid>.json`, throttled + at exit):
 `hits[op]` (fused results returned or compared), `bails[reason]`, `ineligible[reason]`,
@@ -491,7 +520,8 @@ dataloader holds (`x`, e.g. trashed ones), the dataloader entries in cache inser
 `[slug, id, depth, currentDepth, path | null]`) and the nested finds (`n`: their depth). JS
 (`fuse/populate.ts`) restores the shared objects, primes `req.payloadDataLoader` with
 `createDataloaderCacheKey` keys and those objects (the cache upstream leaves: same keys, same
-order, same objects), and replays the nested finds' `req` mutations (`req.transactionID = null`,
+order, same objects), and replays the nested finds' `req` mutations (`req.transactionID = null`, or
+the Rust-owned transaction's id the keys carry when the read runs in one,
 `createPayloadRequest({ depth, ... })`). Shadow mode compares the keys, the cached objects' places
 in the result and the `req` state with what the exact lane left.
 
@@ -536,7 +566,7 @@ hook runs where upstream runs it.
 - **Taken** when the fused lanes refused the call (`ops/index.ts`: first the fused lane, then this
   one) and the hooked plan (`getHookedCollectionPlan`: the section 2 plan with the read hooks
   recorded in `hooked` instead of ineligible) is eligible with hooks, `req` is accepted, no
-  `transactionID`, and a fused target serves the adapter. Without `beforeOperation` hooks the
+  `transactionID` (or a Rust-owned one, section 3), and a fused target serves the adapter. Without `beforeOperation` hooks the
   request of step 2 must be built from the caller's arguments (a call the guards refuse runs on the
   exact lane whole, before any hook ran) and is the one read; with them it is built once, from what
   the hooks returned (WP-BF: a call its guards refuse continues on the exact lane after them).

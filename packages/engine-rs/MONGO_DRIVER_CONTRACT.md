@@ -352,7 +352,8 @@ decision before it could become a default):
 - `PAYLOAD_MONGO_RUST_TXN=true` (prototype of RUST_PERF_PLAN.md D4, `mongo-driver/rustTxn.ts`):
   write operations without collection / root hooks and with `overrideAccess` run in a transaction
   the Rust client owns (`mongoDriverTxnBegin` / `mongoDriverTxnCommand` / `mongoDriverTxnEnd`);
-  `payload.db.sessions[id]` holds a stand-in, lane reads pass `txn`, mongoose collection calls
+  `payload.db.sessions[id]` holds a stand-in, lane reads pass `txn` (and so do the fused read
+  lanes' native reads, `fuseRunMongo(..., txn)`, FUSE_CONTRACT.md section 3), mongoose collection calls
   carrying the stand-in send the Node driver's command for that call through the Rust client in the
   transaction. Counters: `driverLane.rustTransactions`.
 
