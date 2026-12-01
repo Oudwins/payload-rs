@@ -738,3 +738,86 @@ without graphql-js executing it and without the result reaching the JS heap.
 - **Proof**: test/\_\_rs/graphql-lane `should answer from the byte lane like upstream` (36 requests,
   each through the lane, the fast path without it and upstream's path; status, header list and
   body equal; per request whether the lane served it).
+
+## 14. The GraphQL byte lane's relationship fields (WP-BK, 2026-12-02)
+
+The byte lane (section 13) also serves selected relationship and upload fields whose resolver is
+Payload's own (packages/graphql `schema/fieldToSchemaMap.ts`, registered as `kind:
+'relationship'`; a polymorphic field's union `resolveType` as `kind: 'relationshipUnion'`). It
+does not use the operation's `depth` population (section 9): GraphQL reads with `depth: 0`, and
+each relationship field resolves itself.
+
+- **What the resolver does** (upstream, per field and parent): `parent[field.name]`'s ids are
+  loaded with `context.req.payloadDataLoader.load(createDataloaderCacheKey({ depth: 0,
+  currentDepth: 0, overrideAccess: false, showHiddenFields: false, select: undefined, draft:
+  Boolean(args.draft ?? req.query?.draft), locale: args.locale || req.locale, fallbackLocale:
+  args.fallbackLocale || req.fallbackLocale, transactionID }))`. A single field returns the
+  document, `null` for a falsy id, a missing or denied document, or a polymorphic value whose
+  collection GraphQL does not serve; a polymorphic one `{ relationTo, value: { ...doc,
+  collection } }` (the union's type is `value.collection`'s); a hasMany field pushes each found
+  document when its load settles, `null`s left out.
+- **The request state.** `context.req` is the root resolver's `isolateObjectProperty` proxy (its
+  own `locale`, `fallbackLocale`, `transactionID`); the dataloader's `batchAndLoadDocs` runs with
+  the request the dataloader was made for (the proxy's target), and each nested `payload.find`'s
+  `createPayloadRequest` changes that request (`locale`, `fallbackLocale` sanitized,
+  `transactionID = null`, `query.depth = 0`, `context`). The keys, read through the proxy, never
+  see those changes. JS replays them on the target from the core's result.
+- **Batches.** The loads of one level form one batch: level 1 loads while graphql-js completes
+  the root result synchronously (walk order: selection order, list order, depth first); a level's
+  nested finds run before the next level's resolvers (dataloader 2.2.3 dispatches after the
+  microtask queue drains). `batchAndLoadDocs` groups a batch's new keys by everything but the id
+  (first appearance) and runs one `payload.find({ where: { id: { in } }, pagination: false,
+  disableErrors: true, trash: true when the collection has trash })` per group, one after the
+  other; documents are matched to keys by id.
+- **hasMany order.** A load whose key is new to the batch settles with the batch (keys in batch
+  order); a cache hit (`load` of a key seen before, in this batch or an earlier one) is a promise
+  resolved with the cached one, two microtask ticks later. So a hasMany field's documents are
+  its fresh loads in item order, then its cache hits in item order. Past the first level, a key
+  first loaded by several resolvers of one batch makes the order depend on the order the parents
+  settled (single, hasMany and polymorphic resolvers take different tick counts): a hasMany field
+  with two or more found documents and such a key bails (`graphql:rel:order`). A batch past the
+  first level whose groups leave the request with different `fallbackLocale`s also bails
+  (`graphql:rel:fallback-order`: the last nested find's sanitized value stays on the request).
+- **Eligibility** (per plan, `utilities/byteLane.ts`): every relationship field's resolver
+  registered; a union only as a relationship's `value`, completed per member type (fragments on
+  the union or the member apply, fragments on another member are skipped); the field name not an
+  `Object.prototype` key. `PAYLOAD_RS_GRAPHQL_RELATIONS=off` makes them ineligible (perf variant
+  `rs-graphql-relations-off`).
+- **Per request** (TS, before any read): the relationship fields' arguments coerced by
+  graphql-js' `getArgumentValues` on their first node (`arguments` bail); the root read's access
+  decided before the read when it runs with `overrideAccess` (`isAccessGranted`: a denied read
+  runs no loads). Then (src/fuse/graphqlRelations.ts, guards `graphql:rel:*`): the operation's
+  `req` an `isolateObjectProperty` proxy of `locale` / `fallbackLocale`, no transaction, the
+  dataloader unused (`isFreshDataLoader`), `req.user` / `headers` as the nested finds keep them,
+  one locale (every `locale` argument equal to the request's: the nested finds read at it), and
+  each related collection one the population lane serves without `overrideAccess` (`relatedEntry`:
+  fused plan, no hooks, no `defaultSort`, compiled or default read access, compiled field access,
+  compiled read access of its join fields' collections; the keys' `select` is `undefined`, never
+  `defaultPopulate`).
+- **The request** adds `"gpop"` (section 9's `related` entries with `drafts`, the nested finds'
+  `req` / `locale`, `joins: false`, and an `accessReq` snapshot for the related access functions)
+  and `"grel"`: `{ s: [[draft, fallbackLocale argument (JSON) | null], ...] (per field node), f:
+  req.fallbackLocale (JSON), t: [[fallbackLocale JSON, sanitized JSON], ...] }` (with
+  localization: `sanitizeFallbackLocale` of every value a key can hold, at the request's locale).
+- **The core** (`graphql::write_response`) writes the response with a hole per relationship field
+  and parent, keeps a dataloader of the call (keys: slug, id, `fallbackLocale`, `draft`; an id
+  `isValidID` rejects resolves to nothing), and per level runs the batch's nested finds like
+  section 9's (`nested_args`, the compiled read access with `req.query.depth = 0`, the sanitized
+  `fallbackLocale` and `transactionID: null`, the join access, `populate_find`, the auth
+  `collection` key, the upload `beforeRead` data, `afterRead` with the sanitized fallback, no
+  hidden fields, `depth: 0`), then fills the holes with the resolvers' values completed for their
+  selection (whose relationship fields are the next level's). A draft load of a collection with
+  drafts bails (`graphql:rel:draft`: `queryDrafts` without `overrideAccess`), an id of the wrong
+  type (`graphql:rel:id`), a `relationTo` outside the union (`graphql:rel:relationTo`). With
+  nested finds, the text is `#[fallbackLocale, ...]\n` + body: JS replays each nested find
+  (`req.transactionID = null`, `createPayloadRequest({ depth: 0, fallbackLocale, locale, req })`)
+  on the dataloader's request and sends the body. The dataloader is not primed: nothing reads it
+  after the response.
+- **Proof**: test/\_\_rs/graphql-lane `should answer relationship selections from the byte lane
+  like upstream` (30 requests through the lane, the fast path without it and upstream's path:
+  status, headers and body equal; the related collections' recorded access calls equal; per
+  request whether the lane served it), in every mode (default, `PAYLOAD_RS_GRAPHQL_BYTES=shadow` /
+  `off`, `PAYLOAD_RS_FUSE=shadow` / `off`, `PAYLOAD_ENGINE=ts`). Mutants fail it: hasMany in item
+  order, cache hits dropped, a missing document as its id, the union's first member for every
+  value, the read access ignored, the nested finds' `afterRead` with the operation's fallback, the
+  loads' `draft` without `req.query.draft`.

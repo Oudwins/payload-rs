@@ -18,7 +18,8 @@
  * Served only where the core reproduces that exactly: a payload dataloader unused so far, no
  * transaction, every load at the request's locale, and related collections the population lane
  * serves without `overrideAccess` (compiled or default read access, compiled field access, no
- * hooks, no `defaultSort`, no join fields).
+ * hooks, no `defaultSort`; a join field's collection with compiled read access, which the nested
+ * finds' `sanitizeJoinQuery` calls).
  */
 import type { FusedTarget } from './targets.js'
 
@@ -27,7 +28,6 @@ import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConf
 import { sanitizeFallbackLocale } from '../../../payload/src/utilities/sanitizeFallbackLocale.js'
 import { laneRequestSpec, requestSnapshotText } from '../compile/index.js'
 import { laneFieldAccess, laneFunctionID } from './access.js'
-import { hasJoins } from './joins.js'
 import { isFreshDataLoader, keepsAccessRequest, relatedEntry } from './populate.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- operation args keep upstream's generics */
@@ -136,8 +136,7 @@ export const graphQLRelationsRequest = ({
     const collection = Object.hasOwn(payload.collections, slug)
       ? payload.collections[slug]
       : undefined
-    // `sanitizeJoinQuery` of a nested find reads the joined collections' access
-    if (!collection || hasJoins(collection.config)) {
+    if (!collection) {
       return 'graphql:rel:collection'
     }
     const entry = relatedEntry({
@@ -164,11 +163,21 @@ export const graphQLRelationsRequest = ({
     if (typeof fieldAccess === 'string') {
       return `graphql:rel:${fieldAccess}`
     }
+    // the joined collections' read access of the nested finds' `sanitizeJoinQuery`
+    const joinAccess = []
+    for (const { slug: joinedSlug, fn, result } of entry.joinAccess) {
+      const id = laneFunctionID(fn, functionIDs)
+      if (typeof id === 'string') {
+        return `graphql:rel:joins:access:${id}`
+      }
+      joinAccess.push({ id, slug: joinedSlug, result })
+    }
     related[slug] = {
       ...entry.json,
       access,
       drafts: hasDraftsEnabled(collection.config),
       ...(fieldAccess.length > 0 ? { fieldAccess } : {}),
+      ...(joinAccess.length > 0 ? { joinAccess } : {}),
     }
   }
   const population = JSON.stringify({

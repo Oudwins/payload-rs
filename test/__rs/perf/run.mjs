@@ -146,7 +146,9 @@ for (const category of options.categories) {
  * GraphQL request path, `PAYLOAD_RS_GRAPHQL=off`, packages/next/src/routes/graphql/handler.ts),
  * `rs-graphql-project-off` (GraphQL reads without the projection of the fused results,
  * `PAYLOAD_RS_GRAPHQL_PROJECT=off`, FUSE_CONTRACT.md section 12), `rs-graphql-bytes-off` (no
- * GraphQL byte lane, `PAYLOAD_RS_GRAPHQL_BYTES=off`, section 13), `rs-hooked-trim-off` (WP-BF's
+ * GraphQL byte lane, `PAYLOAD_RS_GRAPHQL_BYTES=off`, section 13), `rs-graphql-relations-off` (the
+ * byte lane without relationship fields, `PAYLOAD_RS_GRAPHQL_RELATIONS=off`, section 14),
+ * `rs-hooked-trim-off` (WP-BF's
  * hooked-lane trims off: the hooked read request also built before the `beforeOperation` hooks,
  * every hook's path segments split, the document locks' `deleteMany` on mongoose:
  * `PAYLOAD_RS_FUSE_HOOKED_TRIM=off`, `PAYLOAD_MONGO_DRIVER_LOCKS=off`), `rs-txn-reads-off` (WP-BJ's
@@ -205,6 +207,7 @@ const engineVariants = {
     PAYLOAD_RS_FUSE_SPAWN_BOXED: 'off',
   },
   'rs-graphql-bytes-off': { PAYLOAD_RS_GRAPHQL_BYTES: 'off' },
+  'rs-graphql-relations-off': { PAYLOAD_RS_GRAPHQL_RELATIONS: 'off' },
   'rs-hooked-trim-off': { PAYLOAD_MONGO_DRIVER_LOCKS: 'off', PAYLOAD_RS_FUSE_HOOKED_TRIM: 'off' },
   'rs-txn-reads-off': { PAYLOAD_RS_FUSE_TXN: 'off' },
   'rs-hooked-traversals-off': {

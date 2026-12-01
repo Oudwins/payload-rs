@@ -193,6 +193,8 @@ export const collections: CollectionConfig[] = [
         type: 'group',
         fields: [{ name: 'buddy', type: 'relationship', relationTo: 'people' }],
       },
+      // the nested finds' `sanitizeJoinQuery` calls the read access of `reviews`
+      { name: 'reviewsOf', type: 'join', collection: 'reviews', on: 'person' },
     ],
   },
   {

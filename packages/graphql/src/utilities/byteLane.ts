@@ -771,6 +771,11 @@ const relationshipPlan = ({
 }) => {
   const { field } = resolver
 
+  // the relationship fields off (measurements; perf variant `rs-graphql-relations-off`)
+  if (process.env.PAYLOAD_RS_GRAPHQL_RELATIONS === 'off') {
+    throw ineligible('relationship:off')
+  }
+
   if (prototypeKeys.has(field.name)) {
     throw ineligible('field:name')
   }

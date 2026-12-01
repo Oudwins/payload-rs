@@ -437,3 +437,10 @@ headers stay graphql-http's, and only the body is the core's. The collection's r
 decided like the REST byte lanes' (`isAccessFusable` / `isAccessGranted`, section 4), so `where`
 and `sort` on plain fields are served as on REST. `PAYLOAD_RS_GRAPHQL_BYTES=off` turns it off
 (perf variant `rs-graphql-bytes-off`), `shadow` compares its bodies with graphql-http's.
+
+WP-BK (2026-12-02) adds selected relationship and upload fields (FUSE_CONTRACT.md section 14):
+the core loads them as Payload's resolvers do (one dataloader batch per level, the related
+collections' compiled or default read access, `null` for missing or denied documents, polymorphic
+`{ relationTo, value }` with the union's type, hasMany in the order the loads settle) and JS
+replays the nested finds' request mutations. `PAYLOAD_RS_GRAPHQL_RELATIONS=off` turns that part
+off (perf variant `rs-graphql-relations-off`).

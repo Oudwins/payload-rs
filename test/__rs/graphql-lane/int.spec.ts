@@ -958,6 +958,11 @@ const relationCases = ({
   },
   // recorded access (not compiled): graphql-js, with the same calls
   { body: { query: `{ Reviews { docs { author { name } } } }` }, isServed: false },
+  // a join field of the related collection (its resolver queries): graphql-js
+  {
+    body: { query: `{ Reviews { docs { person { reviewsOf { docs { title } } } } } }` },
+    isServed: false,
+  },
   // locales: the request's, an argument equal to it, another locale, fallbacks
   {
     body: { query: `{ Reviews(locale: de) { docs { person { bio } localPerson { name } } } }` },
