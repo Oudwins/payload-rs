@@ -92,6 +92,11 @@ type Fused = {
   replayJoins?: (joins: unknown) => void
   request: string
   target: FusedTarget
+  /**
+   * The Rust-owned transaction `req` runs in (the target's `transaction`): the reads run in it
+   * (FUSE_CONTRACT.md section 3).
+   */
+  txn?: number
 }
 
 type NativeFuse = { fuseRegisterPlan: (json: string) => number }
@@ -246,6 +251,54 @@ const guard = (reason: string): undefined => {
   return undefined
 }
 
+/**
+ * `PAYLOAD_RS_FUSE_TXN=off`: every call whose `req` has a `transactionID` runs the exact lane, as
+ * before WP-BJ (measurements; perf variant `rs-txn-reads-off`).
+ */
+const isTransactionOff = process.env.PAYLOAD_RS_FUSE_TXN === 'off'
+
+/**
+ * The transaction a call with `req` on `target` runs in (FUSE_CONTRACT.md section 3): `undefined`
+ * without a `transactionID`, the target's transaction when `payload.db.sessions[transactionID]` is
+ * one the backend owns (a Rust-owned one, RUST_PERF_PLAN.md D4), else the guard reason: a
+ * transaction user code may share (mongoose's), a pending `transactionID` (a promise).
+ */
+const requestTransaction = (req: Any, target: FusedTarget) => {
+  const transactionID = req.transactionID
+  if (!transactionID) {
+    return undefined
+  }
+  if (
+    isTransactionOff ||
+    !target.transaction ||
+    (typeof transactionID !== 'string' && typeof transactionID !== 'number')
+  ) {
+    return 'transaction'
+  }
+  return target.transaction(transactionID) ?? 'transaction'
+}
+
+/** Whether a call with `req` on `target` may run fused as far as its transaction goes. */
+export const isServedTransaction = (req: Any, target: FusedTarget) =>
+  typeof requestTransaction(req, target) !== 'string'
+
+/**
+ * The target and transaction of a call whose `req` has a `transactionID`, decided before anything
+ * else, or the guard reason: `transaction` for one the lanes do not serve, and for the read of a
+ * write operation's own result (the fused writes own their transaction, not `req`'s).
+ */
+const servedTransaction = (req: Any, payload: Any, isOperationResult: boolean) => {
+  if (isOperationResult || isTransactionOff) {
+    return 'transaction'
+  }
+  const target = getFusedTarget(payload.db)
+  if (typeof target === 'string') {
+    return 'transaction'
+  }
+  const txn = requestTransaction(req, target)
+  return typeof txn === 'number' ? { target, txn } : 'transaction'
+}
+
 type Prepared = {
   /** The collection read access result (`undefined` with `overrideAccess`). */
   accessResult: unknown
@@ -256,6 +309,8 @@ type Prepared = {
   planID: number
   req: Any
   target: FusedTarget
+  /** the Rust-owned transaction `req` runs in (`requestTransaction`) */
+  txn: number | undefined
 }
 
 /**
@@ -288,12 +343,15 @@ const prepare = (
   if (requestKind === 'plain' && !hasDataProperties(req, reqKeys)) {
     return guard('req')
   }
-  if (req.transactionID) {
-    return guard('transaction')
-  }
   const payload: Any = req.payload
   if (typeof payload !== 'object' || payload === null) {
     return guard('payload')
+  }
+  const transaction = req.transactionID
+    ? servedTransaction(req, payload, isOperationResult)
+    : undefined
+  if (typeof transaction === 'string') {
+    return guard(transaction)
   }
   const plan = isHooked
     ? getHookedCollectionPlan(collection, payload)
@@ -325,7 +383,7 @@ const prepare = (
     }
     accessResult = evaluated.value
   }
-  const target = getFusedTarget(payload.db)
+  const target = transaction?.target ?? getFusedTarget(payload.db)
   if (typeof target === 'string') {
     return guard(target)
   }
@@ -341,6 +399,7 @@ const prepare = (
     planID: plan.id,
     req,
     target,
+    txn: transaction?.txn,
   }
 }
 
@@ -513,7 +572,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
   if (!prepared) {
     return undefined
   }
-  const { accessResult, config, overrideAccess, payload, plan, planID, req, target } = prepared
+  const { accessResult, config, overrideAccess, payload, plan, planID, req, target, txn } = prepared
   const {
     currentDepth: incomingCurrentDepth,
     depth: incomingDepth,
@@ -599,6 +658,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
         plan,
         req,
         target,
+        txn,
       })
     : undefined
   if (typeof population === 'string') {
@@ -662,6 +722,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
       replayJoins: joinQuery.replay,
       request: `{"op":"find","plan":${planID},"db":${db.db},"auth":${plan.auth},"raw":true}`,
       target,
+      txn,
     }
   }
   const fieldAccess = compiledFieldAccess(prepared, fieldAccessIDs)
@@ -688,6 +749,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     replayJoins: joinQuery.replay,
     request,
     target,
+    txn,
   }
 }
 
@@ -760,7 +822,7 @@ const buildFindByIDRequest = (
   if (!prepared) {
     return undefined
   }
-  const { accessResult, config, overrideAccess, payload, plan, planID, req, target } = prepared
+  const { accessResult, config, overrideAccess, payload, plan, planID, req, target, txn } = prepared
   const {
     id,
     currentDepth: incomingCurrentDepth,
@@ -837,6 +899,7 @@ const buildFindByIDRequest = (
         plan,
         req,
         target,
+        txn,
       })
     : undefined
   if (typeof population === 'string') {
@@ -907,6 +970,7 @@ const buildFindByIDRequest = (
       replayJoins: joinQuery.replay,
       request: `{"op":"findByID","plan":${planID},"db":${db.db},"auth":${plan.auth},"raw":true}`,
       target,
+      txn,
     }
   }
   const fieldAccess = compiledFieldAccess(prepared, fieldAccessIDs)
@@ -935,6 +999,7 @@ const buildFindByIDRequest = (
     replayJoins: joinQuery.replay,
     request,
     target,
+    txn,
   }
 }
 
@@ -951,7 +1016,7 @@ const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
   if (!prepared) {
     return undefined
   }
-  const { accessResult, config, overrideAccess, payload, plan, planID, req, target } = prepared
+  const { accessResult, config, overrideAccess, payload, plan, planID, req, target, txn } = prepared
   const { trash = false, where } = args
   if (!isOptionalBoolean(trash) || !isRequestValue(req.locale)) {
     return guard('args:values')
@@ -984,6 +1049,7 @@ const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
     payload: db.payload,
     request,
     target,
+    txn,
   }
 }
 
@@ -1022,12 +1088,15 @@ const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | u
   if (requestKind !== 'isolated' && !hasDataProperties(req, reqKeys)) {
     return guard('req')
   }
-  if (req.transactionID) {
-    return guard('transaction')
-  }
   const payload: Any = req.payload
   if (typeof payload !== 'object' || payload === null) {
     return guard('payload')
+  }
+  const transaction = req.transactionID
+    ? servedTransaction(req, payload, isOperationResult)
+    : undefined
+  if (typeof transaction === 'string') {
+    return guard(transaction)
   }
   const plan = getGlobalPlan(globalConfig, payload)
   if (!plan.eligible) {
@@ -1090,10 +1159,11 @@ const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | u
   if (isEmptyIfMissing && disableErrors) {
     return guard('global:disableErrors')
   }
-  const target = getFusedTarget(payload.db)
+  const target = transaction?.target ?? getFusedTarget(payload.db)
   if (typeof target === 'string') {
     return guard(target)
   }
+  const txn = transaction?.txn
   if (plan.id === undefined) {
     plan.id = (getNativeEngine() as unknown as NativeFuse).fuseRegisterPlan(plan.json)
   }
@@ -1119,6 +1189,7 @@ const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | u
           plan,
           req,
           target,
+          txn,
         })
       : undefined
   if (typeof population === 'string') {
@@ -1183,6 +1254,7 @@ const buildFindGlobalRequest = (args: Any, isOperationResult = false): Fused | u
     population: population?.context,
     request,
     target,
+    txn,
   }
 }
 
@@ -1249,13 +1321,15 @@ const runNative = ({
   payload,
   request,
   target,
+  txn,
 }: {
   payload: unknown
   request: string
   target: FusedTarget
+  txn?: number
 }): Promise<string> | string => {
   try {
-    return target.run(request, payload)
+    return target.run(request, payload, txn)
   } catch {
     return '!native:error'
   }
@@ -1335,7 +1409,7 @@ const notePopulated = (collection: object, key: string, text: string) => {
 }
 
 const settle = (
-  { op, population, project, replayJoins }: Fused,
+  { op, population, project, replayJoins, txn }: Fused,
   text: string,
   args: Any,
 ): Promise<Any> | undefined => {
@@ -1347,6 +1421,9 @@ const settle = (
   count(stats.hits, op)
   if (project) {
     count(stats.projected, op)
+  }
+  if (txn !== undefined) {
+    count(stats.transactions, op)
   }
   replayJoins?.(args.joins)
   if (text.charCodeAt(0) === 35 /* # */) {
@@ -1381,13 +1458,19 @@ const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
     if (project) {
       count(stats.projected, op)
     }
+    if (fused.txn !== undefined) {
+      count(stats.transactions, op)
+    }
   }
   let result: Any
   try {
     const { payload, target } = fused
     result = await (target.shadowExact && !isBail
-      ? target.shadowExact(payload, exact, (difference) =>
-          recordDiff({ ...difference, op, request }),
+      ? target.shadowExact(
+          payload,
+          exact,
+          (difference) => recordDiff({ ...difference, op, request }),
+          fused.txn !== undefined,
         )
       : exact())
   } catch (error) {
@@ -1594,6 +1677,10 @@ export const fusedOperationText = ({
   if (!fused) {
     return undefined
   }
+  if (fused.txn !== undefined) {
+    // the byte lanes serve requests outside transactions
+    return guard('transaction')
+  }
   if (fused.population) {
     // the dataloader / request state of a populated result needs its objects
     return guard('populate:text')
@@ -1671,6 +1758,9 @@ export const fusedGraphQLBytes = ({
   }
   if (!fused) {
     return undefined
+  }
+  if (fused.txn !== undefined) {
+    return guard('transaction')
   }
   if (fused.population) {
     return guard('populate:text')

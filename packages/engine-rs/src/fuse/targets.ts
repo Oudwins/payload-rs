@@ -48,8 +48,11 @@ export type FusedTarget = {
       sort: unknown
     },
   ) => { backend: unknown } | string
-  /** Runs one fused request (JSON), returning the result JSON or `!<reason>`. */
-  run: (requestJson: string, payload?: unknown) => Promise<string> | string
+  /**
+   * Runs one fused request (JSON), returning the result JSON or `!<reason>`; `txn`: inside that
+   * transaction of the backend (`transaction`).
+   */
+  run: (requestJson: string, payload?: unknown, txn?: number) => Promise<string> | string
   /**
    * `run` for the byte lanes (a canonical request, RUST_HTTP_LANES.md section 6): the result JSON
    * as its UTF-8 bytes, a bail as `!<reason>`. Without it the byte lanes take `run`'s text.
@@ -58,12 +61,21 @@ export type FusedTarget = {
   /**
    * Shadow mode: runs the exact lane (`exact`) and checks what the backend sees of it against
    * `payload` (e.g. the database commands), reporting differences through `report`.
+   * `isInTransaction`: the call runs in the backend's transaction (`transaction`).
    */
   shadowExact?: <T>(
     payload: unknown,
     exact: () => Promise<T>,
     report: (difference: Record<string, unknown>) => void,
+    isInTransaction?: boolean,
   ) => Promise<T>
+  /**
+   * The backend's own transaction behind `payload.db.sessions[transactionID]` (a Rust-owned one,
+   * RUST_PERF_PLAN.md D4: no user code can share it), as `run`'s `txn`; `undefined` for any other
+   * (a mongoose session user code may share, an ended one, none): such calls stay on the exact
+   * lane (FUSE_CONTRACT.md section 3).
+   */
+  transaction?: (transactionID: number | string) => number | undefined
 }
 
 /** A target, or the reason a fused call cannot run on the adapter now. */

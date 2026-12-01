@@ -521,7 +521,9 @@ impl TxnSession {
   }
 }
 
-async fn txn_session(id: u32) -> Result<TxnSession> {
+/// The session of the Rust-owned transaction `id`, started with its first statement (the fused
+/// read lanes' reads inside it, payload-fuse-mongo).
+pub async fn txn_session(id: u32) -> Result<TxnSession> {
   let txn = txn(id).ok_or(LaneError::Bail("unknown transaction"))?;
   let mut guard = txn.session.clone().lock_owned().await;
   if guard.is_none() {

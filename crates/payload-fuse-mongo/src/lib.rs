@@ -15,7 +15,7 @@ use payload_engine::js::{JsVal, Obj as JsObj};
 use payload_fuse::plan::{CollectionPlan, Field, Kind};
 use payload_fuse::{Bail, FuseResult, FusedBackend, Job, RawLeaves, ReadSession, Related};
 use payload_mongo_driver::client::{DriverClient, client, plan};
-use payload_mongo_driver::mongodb::{self, Collection};
+use payload_mongo_driver::mongodb::{self, ClientSession, Collection};
 use payload_mongo_driver::mongodb::bson::oid::ObjectId;
 use payload_mongo_driver::mongodb::bson::{Bson, Document, RawDocument, RawDocumentBuf};
 use payload_mongo_driver::mongodb::options::{CountOptions, EstimatedDocumentCountOptions, FindOneOptions, FindOptions};
@@ -254,8 +254,11 @@ impl Convert {
 }
 
 /// Runs `reads` on client `client_id`, then the fused operation `request_json` on their
-/// documents (driver transform plan `plan_id`). Returns the result JSON or `!<reason>`.
-pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_json: String) -> String {
+/// documents (driver transform plan `plan_id`). Returns the result JSON or `!<reason>`. `txn`: the
+/// Rust-owned transaction the operation's `req` runs in (FUSE_CONTRACT.md section 3): its reads and
+/// population's nested reads run in that session (relationship sub-queries outside it, like
+/// upstream's `buildQuery`).
+pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_json: String, txn: Option<u32>) -> String {
   let plan = match plan(plan_id) {
     Ok(plan) => plan,
     Err(_) => return "!mongo:plan".to_string(),
@@ -272,7 +275,7 @@ pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_js
     versions: reads.versions,
     as_read,
   };
-  let loaded = match load(client_id, &mut reads, &convert).await {
+  let loaded = match load(client_id, &mut reads, &convert, txn).await {
     Ok(loaded) => loaded,
     Err(Failure::Lane(LaneError::Bail(reason))) => return format!("!mongo:{reason}"),
     Err(Failure::Lane(LaneError::Driver(_))) => return "!mongo:driver".to_string(),
@@ -280,7 +283,7 @@ pub async fn run(client_id: u32, plan_id: u32, mut reads: MongoReads, request_js
   };
   let backend = MongoBackend {
     client: client_id,
-    txn: None,
+    txn,
     database: reads.database,
     loaded: Mutex::new(Some(loaded)),
     leaves: convert.leaves.clone(),
@@ -547,9 +550,17 @@ fn collection(state: &DriverClient, database: Option<&str>, name: &str) -> Colle
   state.client.database(database.unwrap_or(&state.default_database)).collection(name)
 }
 
-async fn run_count(coll: &Collection<RawDocumentBuf>, count: &CountSpec) -> Result<Option<u64>, LaneError> {
+/// `session`: in a Rust-owned transaction.
+async fn run_count(
+  coll: &Collection<RawDocumentBuf>,
+  count: &CountSpec,
+  session: Option<&mut ClientSession>,
+) -> Result<Option<u64>, LaneError> {
   Ok(match count {
     CountSpec::None => None,
+    // `payload.db.count`'s `estimatedDocumentCount({ session })`: the `count` command is not
+    // allowed in a multi-document transaction (the exact lane throws upstream's error)
+    CountSpec::Estimated if session.is_some() => return Err(LaneError::Bail("txn:estimated")),
     CountSpec::Estimated => {
       Some(coll.estimated_document_count().with_options(EstimatedDocumentCountOptions::default()).await?)
     }
@@ -557,7 +568,11 @@ async fn run_count(coll: &Collection<RawDocumentBuf>, count: &CountSpec) -> Resu
       let mut options = CountOptions::default();
       options.hint = hint.clone();
       options.collation = collation.clone();
-      Some(coll.count_documents(filter.clone()).with_options(options).await?)
+      let action = coll.count_documents(filter.clone()).with_options(options);
+      Some(match session {
+        Some(session) => action.session(session).await?,
+        None => action.await?,
+      })
     }
   })
 }
@@ -577,25 +592,40 @@ fn find_options(find: &FindSpec) -> FindOptions {
   options
 }
 
-/// The find's documents, converted by `convert` (`lean_with_id`: read through `Model.paginate`).
+/// The find's documents, converted by `convert` (`lean_with_id`: read through `Model.paginate`;
+/// `session`: in a Rust-owned transaction).
 async fn run_find(
   coll: &Collection<RawDocumentBuf>,
   find: Option<&FindSpec>,
   convert: &Convert,
   lean_with_id: bool,
+  session: Option<&mut ClientSession>,
 ) -> Result<Vec<JsVal>, Failure> {
   let Some(find) = find else { return Ok(Vec::new()) };
-  let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).await?;
   let mut tasks = Vec::new();
   let mut chunk = Vec::with_capacity(CHUNK);
-  while cursor.advance().await? {
-    chunk.push(cursor.current().to_raw_document_buf());
+  let mut push = |chunk: &mut Vec<RawDocumentBuf>, raw: RawDocumentBuf| {
+    chunk.push(raw);
     if chunk.len() == CHUNK {
-      let docs = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK));
+      let docs = std::mem::replace(chunk, Vec::with_capacity(CHUNK));
       let convert = convert.clone();
       tasks.push(tokio::spawn(async move {
         docs.iter().map(|raw| convert.document(raw, lean_with_id)).collect::<FuseResult<Vec<_>>>()
       }));
+    }
+  };
+  match session {
+    Some(session) => {
+      let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).session(&mut *session).await?;
+      while cursor.advance(&mut *session).await? {
+        push(&mut chunk, cursor.current().to_raw_document_buf());
+      }
+    }
+    None => {
+      let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).await?;
+      while cursor.advance().await? {
+        push(&mut chunk, cursor.current().to_raw_document_buf());
+      }
     }
   }
   // the last chunk in this task, while the spawned ones run on the other workers
@@ -610,16 +640,34 @@ async fn run_find(
 
 /// The documents of an aggregation (raw documents: `_id`, no `leanWithId`), converted by `convert`
 /// in chunks like [`run_find`].
-async fn run_aggregate(coll: &Collection<RawDocumentBuf>, pipeline: Vec<Document>, convert: &Convert) -> Result<Vec<JsVal>, Failure> {
-  let mut cursor = coll.aggregate(pipeline).await?;
+async fn run_aggregate(
+  coll: &Collection<RawDocumentBuf>,
+  pipeline: Vec<Document>,
+  convert: &Convert,
+  session: Option<&mut ClientSession>,
+) -> Result<Vec<JsVal>, Failure> {
   let mut tasks = Vec::new();
   let mut chunk = Vec::with_capacity(CHUNK);
-  while cursor.advance().await? {
-    chunk.push(cursor.current().to_raw_document_buf());
+  let mut push = |chunk: &mut Vec<RawDocumentBuf>, raw: RawDocumentBuf| {
+    chunk.push(raw);
     if chunk.len() == CHUNK {
-      let docs = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK));
+      let docs = std::mem::replace(chunk, Vec::with_capacity(CHUNK));
       let convert = convert.clone();
       tasks.push(tokio::spawn(async move { docs.iter().map(|raw| convert.document(raw, false)).collect::<FuseResult<Vec<_>>>() }));
+    }
+  };
+  match session {
+    Some(session) => {
+      let mut cursor = coll.aggregate(pipeline).session(&mut *session).await?;
+      while cursor.advance(&mut *session).await? {
+        push(&mut chunk, cursor.current().to_raw_document_buf());
+      }
+    }
+    None => {
+      let mut cursor = coll.aggregate(pipeline).await?;
+      while cursor.advance().await? {
+        push(&mut chunk, cursor.current().to_raw_document_buf());
+      }
     }
   }
   let tail = chunk.iter().map(|raw| convert.document(raw, false)).collect::<FuseResult<Vec<_>>>()?;
@@ -631,8 +679,8 @@ async fn run_aggregate(coll: &Collection<RawDocumentBuf>, pipeline: Vec<Document
   Ok(docs)
 }
 
-async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Result<Loaded, Failure> {
-  let loaded = load_reads(client_id, reads, convert).await?;
+async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert, txn: Option<u32>) -> Result<Loaded, Failure> {
+  let loaded = load_reads(client_id, reads, convert, txn).await?;
   let Some(or_else) = reads.or_else.take() else { return Ok(loaded) };
   let Loaded::One(None) = loaded else { return Ok(loaded) };
   // findByID's draft reads after an empty latest-version read (`existingVersions[0]`: any document)
@@ -640,11 +688,18 @@ async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Resu
   let state = client(client_id)?;
   let Some(find) = exists.find.as_ref() else { return Err(LaneError::Bail("orElse:exists").into()) };
   let coll = collection(&state, exists.database.as_deref(), &exists.collection);
-  let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).await?;
-  if cursor.advance().await? {
+  let is_found = match txn {
+    Some(txn) => {
+      let mut session = payload_mongo_driver::txn_session(txn).await?;
+      let session = session.get();
+      let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).session(&mut *session).await?;
+      cursor.advance(&mut *session).await?
+    }
+    None => coll.find(find.filter.clone()).with_options(find_options(find)).await?.advance().await?,
+  };
+  if is_found {
     return Ok(Loaded::One(None));
   }
-  drop(cursor);
   let plan = plan(find_one_plan).map_err(|_| LaneError::Bail("plan"))?;
   let convert = Convert {
     plan,
@@ -654,19 +709,27 @@ async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Resu
     versions: false,
     as_read: convert.as_read,
   };
-  load_reads(client_id, &mut find_one, &convert).await
+  load_reads(client_id, &mut find_one, &convert, txn).await
 }
 
-async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert) -> Result<Loaded, Failure> {
+/// `txn`: the reads run in that Rust-owned transaction's session, one statement at a time in the
+/// driver lane's order inside a transaction (client.rs `paginate` / `aggregate`); the relationship
+/// sub-queries run outside it (upstream's `buildQuery` passes no session).
+async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert, txn: Option<u32>) -> Result<Loaded, Failure> {
   let state = client(client_id)?;
   reads.resolve_subqueries(&state).await?;
   let coll = collection(&state, reads.database.as_deref(), &reads.collection);
+  let mut guard = match txn {
+    Some(txn) => Some(payload_mongo_driver::txn_session(txn).await?),
+    None => None,
+  };
+  let mut session = guard.as_mut().map(|guard| guard.get());
   Ok(match reads.op {
     ReadOp::Find { .. } if reads.one => {
       // `docs[0]` of an unpaginated find (no count)
       let docs = match &reads.pipeline {
-        Some(pipeline) => run_aggregate(&coll, pipeline.clone(), convert).await?,
-        None => run_find(&coll, reads.find.as_ref(), convert, true).await?,
+        Some(pipeline) => run_aggregate(&coll, pipeline.clone(), convert, session).await?,
+        None => run_find(&coll, reads.find.as_ref(), convert, true, session).await?,
       };
       Loaded::One(docs.into_iter().next())
     }
@@ -677,28 +740,66 @@ async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert) -
       // db-mongodb `aggregatePaginate`: `Promise.all([Model.aggregate(...), countPromise])`, the
       // aggregation started first, both in flight
       let pipeline = reads.pipeline.clone().unwrap_or_default();
-      let (docs, count) = tokio::join!(run_aggregate(&coll, pipeline, convert), run_count(&coll, &reads.count));
-      Loaded::Page { count: count?, docs: docs?, pagination, limit, page, aggregate: true }
+      let (docs, count) = match session.as_deref_mut() {
+        // `aggregatePaginate`'s estimated count (`Model.estimatedDocumentCount(query)`) takes no
+        // session: it runs outside the transaction, beside the aggregation
+        Some(session) if matches!(reads.count, CountSpec::Estimated) => {
+          let (docs, count) =
+            tokio::join!(run_aggregate(&coll, pipeline, convert, Some(session)), run_count(&coll, &reads.count, None));
+          (docs?, count?)
+        }
+        // a session runs one statement at a time: the aggregation first
+        Some(session) => {
+          let docs = run_aggregate(&coll, pipeline, convert, Some(&mut *session)).await?;
+          (docs, run_count(&coll, &reads.count, Some(session)).await?)
+        }
+        None => {
+          let (docs, count) = tokio::join!(run_aggregate(&coll, pipeline, convert, None), run_count(&coll, &reads.count, None));
+          (docs?, count?)
+        }
+      };
+      Loaded::Page { count, docs, pagination, limit, page, aggregate: true }
     }
     ReadOp::Find { pagination, limit, page } => {
-      // mongoose-paginate-v2: the count is started first, both in flight
-      let (count, docs) =
-        tokio::join!(run_count(&coll, &reads.count), run_find(&coll, reads.find.as_ref(), convert, true));
-      Loaded::Page { count: count?, docs: docs?, pagination, limit, page, aggregate: false }
+      let (count, docs) = match session.as_deref_mut() {
+        // mongoose-paginate-v2's estimated count (`estimatedDocumentCount()`) takes no session: it
+        // runs outside the transaction, started first, beside the find
+        Some(session) if matches!(reads.count, CountSpec::Estimated) => {
+          let (count, docs) =
+            tokio::join!(run_count(&coll, &reads.count, None), run_find(&coll, reads.find.as_ref(), convert, true, Some(session)));
+          (count?, docs?)
+        }
+        // a session runs one statement at a time: the count first
+        Some(session) => {
+          let count = run_count(&coll, &reads.count, Some(&mut *session)).await?;
+          (count, run_find(&coll, reads.find.as_ref(), convert, true, Some(session)).await?)
+        }
+        // mongoose-paginate-v2: the count is started first, both in flight
+        None => {
+          let (count, docs) =
+            tokio::join!(run_count(&coll, &reads.count, None), run_find(&coll, reads.find.as_ref(), convert, true, None));
+          (count?, docs?)
+        }
+      };
+      Loaded::Page { count, docs, pagination, limit, page, aggregate: false }
     }
     ReadOp::FindOne if reads.pipeline.is_some() => {
       if !reads.subqueries.is_empty() {
         return Err(LaneError::Bail("aggregate:subqueries").into());
       }
       let pipeline = reads.pipeline.clone().unwrap_or_default();
-      let mut cursor = coll.aggregate(pipeline).await?;
       // `docs[0] ?? null` of the aggregation (raw documents: `_id`, no `leanWithId`)
-      if cursor.advance().await? {
-        let raw = cursor.current().to_raw_document_buf();
-        Loaded::One(Some(convert.document(&raw, false)?))
-      } else {
-        Loaded::One(None)
-      }
+      let raw = match session {
+        Some(session) => {
+          let mut cursor = coll.aggregate(pipeline).session(&mut *session).await?;
+          if cursor.advance(&mut *session).await? { Some(cursor.current().to_raw_document_buf()) } else { None }
+        }
+        None => {
+          let mut cursor = coll.aggregate(pipeline).await?;
+          if cursor.advance().await? { Some(cursor.current().to_raw_document_buf()) } else { None }
+        }
+      };
+      Loaded::One(raw.map(|raw| convert.document(&raw, false)).transpose()?)
     }
     ReadOp::FindOne => {
       let find = reads.find.as_ref().ok_or(LaneError::Bail("findOne without find"))?;
@@ -708,12 +809,17 @@ async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert) -
       options.skip = find.skip;
       options.collation = find.collation.clone();
       options.hint = find.hint.clone();
-      match coll.find_one(find.filter.clone()).with_options(options).await? {
+      let action = coll.find_one(find.filter.clone()).with_options(options);
+      let found = match session {
+        Some(session) => action.session(session).await?,
+        None => action.await?,
+      };
+      match found {
         Some(raw) => Loaded::One(Some(convert.document(&raw, false)?)),
         None => Loaded::One(None),
       }
     }
-    ReadOp::Count => Loaded::Count(run_count(&coll, &reads.count).await?.ok_or(LaneError::Bail("no count"))?),
+    ReadOp::Count => Loaded::Count(run_count(&coll, &reads.count, session).await?.ok_or(LaneError::Bail("no count"))?),
   })
 }
 
@@ -831,7 +937,7 @@ impl MongoSession<'_> {
     }
     let state = client(self.backend.client)?;
     let coll = collection(&state, database, &collection_name);
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(run_find(&coll, Some(&find), &convert, true)))
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(run_find(&coll, Some(&find), &convert, true, None)))
   }
 
   fn page(&mut self) -> FuseResult<JsVal> {
@@ -1011,7 +1117,7 @@ impl ReadSession for MongoSession<'_> {
     }
     let state = client(self.backend.client).map_err(|_| bail("client"))?;
     let coll = collection(&state, self.backend.database.as_deref(), &collection_name);
-    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(run_find(&coll, Some(&find), &convert, true)))
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(run_find(&coll, Some(&find), &convert, true, None)))
       .map_err(|error| match error {
         Failure::Lane(error) => lane_bail(error),
         Failure::Fuse(bail) => bail,

@@ -46,6 +46,7 @@ import {
   mongooseBlocksLane,
   planFor,
 } from '../mongo-driver/lane.js'
+import { RustSession } from '../mongo-driver/rustTxn.js'
 import { verifyMode } from '../mongo-driver/verify.js'
 import { installDriverTrace, isTracing, runTraced, type TraceEvent } from '../shadow-mongo/trace.js'
 import { sentinelHex, toTemplate, withID } from './idTemplate.js'
@@ -58,7 +59,6 @@ type Any = any
 
 type FuseAddon = {
   fuseRunMongo?: {
-    (client: number, transformPlan: number, requestJson: string, reads: Uint8Array): Promise<string>
     /** the result JSON as its UTF-8 bytes, a bail as `!<reason>` */
     (
       client: number,
@@ -67,6 +67,14 @@ type FuseAddon = {
       reads: Uint8Array,
       asBytes: true,
     ): Promise<string | Uint8Array<ArrayBuffer>>
+    (
+      client: number,
+      transformPlan: number,
+      requestJson: string,
+      reads: Uint8Array,
+      asBytes?: false,
+      txn?: number,
+    ): Promise<string>
   }
 }
 
@@ -139,16 +147,25 @@ export const registerFusedMongoTarget = ({
           ? 'mongo:adapter-methods:findGlobal'
           : encode(lane, method, args, isWriteRead, isFindLiteral),
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
-      run: (requestJson, payload) => {
+      run: (requestJson, payload, txn) => {
         const { bytes, client, plan } = payload as MongoPayload
-        return busyPoll(fuseRunMongo(client, plan, requestJson, bytes))
+        return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, undefined, txn))
       },
       runBytes: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload
         return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, true))
       },
-      shadowExact: (payload, exact, report) =>
-        shadowExact(lane, (payload as MongoPayload).reads, exact, report),
+      shadowExact: (payload, exact, report, isInTransaction = false) =>
+        shadowExact(lane, (payload as MongoPayload).reads, exact, report, isInTransaction),
+      transaction: (transactionID) => {
+        // the hooked write lane's and the D4 prototype's (mongo-driver/rustTxn.ts), on this client
+        const session = lane.view.sessions?.[transactionID]
+        return session instanceof RustSession &&
+          !session.hasEnded &&
+          session.lane.clientID === lane.clientID
+          ? session.txn
+          : undefined
+      },
     }
     targets.set(current, { lane, target })
     return target
@@ -2295,12 +2312,17 @@ const castSort = (sort: Any) => {
  * order, with the same filter, sort, projection, skip, limit, hint and collation (as js-bson
  * serializes them). Untraced exact runs (nothing reported) are not compared. The relationship
  * sub-queries of `buildQuery` run on mongoose: the Node driver's `Collection` calls are traced too.
+ * `isInTransaction` (a Rust-owned transaction): a read with an estimated count runs on the
+ * mongoose lane there (mongo-driver/lane.ts), whose calls in the transaction go through the Rust
+ * client untraced (mongo-driver/rustTxn.ts); only its calls without a session are compared (the
+ * sub-queries and the estimated count).
  */
 const shadowExact = async <T>(
   lane: DriverLane,
   reads: Any,
   exact: () => Promise<T>,
   report: (difference: Record<string, unknown>) => void,
+  isInTransaction: boolean,
 ): Promise<T> => {
   if (isTracing()) {
     return exact()
@@ -2317,6 +2339,12 @@ const shadowExact = async <T>(
   const serialize = (value: unknown) =>
     Buffer.from(lane.BSON.serialize({ value }, { ignoreUndefined: false })).toString('hex')
   let expected = expectedOperations(reads)
+  if (isInTransaction && reads.count === 'estimated') {
+    const subqueries = reads.subqueries?.length ?? 0
+    expected = expected.filter(
+      ({ op }, index) => index < subqueries || op === 'estimatedDocumentCount',
+    )
+  }
   if (reads.orElse) {
     // findByID's draft reads: the exact lane ran the `exists` and `findOne` reads only after an
     // empty first one (a fused result either stopped there or ran all three)

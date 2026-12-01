@@ -20,6 +20,11 @@ export type FuseStats = {
   populated: Record<string, number>
   /** Fused results written with a GraphQL read projection (a subset of `hits`), per operation. */
   projected: Record<string, number>
+  /**
+   * Fused results read inside a Rust-owned transaction (a subset of `hits`, the hooked lane's
+   * included), per operation.
+   */
+  transactions: Record<string, number>
 }
 
 /**
@@ -35,6 +40,7 @@ const created: FuseStats = {
   ineligible: {},
   populated: {},
   projected: {},
+  transactions: {},
 }
 export const stats: FuseStats = Reflect.get(globalThis, statsKey) ?? created
 Reflect.set(globalThis, statsKey, stats)

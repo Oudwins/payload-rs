@@ -29,7 +29,13 @@ import { callUserFunction } from '../../../payload/src/utilities/callUserFunctio
 import { sanitizeSelect } from '../../../payload/src/utilities/sanitizeSelect.js'
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
 import { hookedAfterRead } from './hookedAfterRead.js'
-import { fuseMode, hookedRequestBuilders, isAcceptedRequest, runFusedNative } from './index.js'
+import {
+  fuseMode,
+  hookedRequestBuilders,
+  isAcceptedRequest,
+  isServedTransaction,
+  runFusedNative,
+} from './index.js'
 import { isPlainObject } from './inert.js'
 import { getHookedCollectionPlan } from './plan.js'
 import { canonical, firstDifference } from './shadow.js'
@@ -90,13 +96,16 @@ const isCandidate = (args: Any) => {
     return false
   }
   const payload = req.payload
-  if (req.transactionID || typeof payload !== 'object' || payload === null) {
+  if (typeof payload !== 'object' || payload === null) {
     return false
   }
   const plan = getHookedCollectionPlan(collection, payload)
-  return (
-    plan.eligible && plan.hooked !== undefined && typeof getFusedTarget(payload.db) !== 'string'
-  )
+  if (!plan.eligible || plan.hooked === undefined) {
+    return false
+  }
+  const target = getFusedTarget(payload.db)
+  // a transaction user code may share stays on the exact lane (a Rust-owned one is served)
+  return typeof target !== 'string' && isServedTransaction(req, target)
 }
 
 /** The `beforeOperation` hooks, then the read of what they returned (or the exact lane). */
@@ -145,6 +154,9 @@ const readAndFinish = async (
     return continueExact(args)
   }
   count(stats.hits, `${op}:hooked`)
+  if (fused.txn !== undefined) {
+    count(stats.transactions, `${op}:hooked`)
+  }
   fused.replayJoins?.(args.joins)
   const fullWhere = fused.hooked!.fullWhere
   if (op === 'find') {
@@ -185,11 +197,22 @@ const shadowRead = async (fused: FusedRead, args: Any) => {
     return undefined
   }
   const payload = args.req.payload
-  const { args: dbArgs, method } = hooked!.db
+  const { method } = hooked!.db
+  const requestArgs: Any = hooked!.db.args
+  // the operation's `payload.db` call reads in `req`'s transaction (its session)
+  const dbArgs =
+    fused.txn === undefined
+      ? requestArgs
+      : { ...requestArgs, req: { ...requestArgs.req, transactionID: args.req.transactionID } }
   const report = (difference: Record<string, unknown>) =>
     recordDiff({ ...difference, lane: 'hooked', op, request })
   const reference = target.shadowExact
-    ? await target.shadowExact(fused.payload, () => payload.db[method](dbArgs), report)
+    ? await target.shadowExact(
+        fused.payload,
+        () => payload.db[method](dbArgs),
+        report,
+        fused.txn !== undefined,
+      )
     : await payload.db[method](dbArgs)
   const config = args.collection.config
   const expected =

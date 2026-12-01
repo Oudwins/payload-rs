@@ -54,6 +54,11 @@ export type PopulationContext = {
   selects: Record<string, unknown>
   /** the operation's `currentDepth` */
   topCurrentDepth: number
+  /**
+   * `req.transactionID` of a call inside a Rust-owned transaction (its loads ran there): the
+   * nested finds' `batchAndLoadDocs` sets it again from their keys (`req.transactionID = ...`).
+   */
+  transactionID?: unknown
   /** The collections of `reachesUnserved`: the read collection's relationships to them bail. */
   unserved: string[]
 }
@@ -91,8 +96,9 @@ const isSelect = (value: unknown, depth = 16): boolean => {
  * The `"pop"` part of a request whose operation would populate (`depth && currentDepth <=
  * depth`), or the reason it cannot be fused. Nested finds run with the operation's `req`, so
  * only calls whose request state they can reproduce qualify: `overrideAccess: true`,
- * `req.i18n` set (`createPayloadRequest` runs synchronously), no transaction, a
- * fresh payload dataloader; with localization one locale and a fallback the nested finds keep.
+ * `req.i18n` set (`createPayloadRequest` runs synchronously), no transaction but a Rust-owned one
+ * (`txn`, whose id the nested finds keep), a fresh payload dataloader; with localization one
+ * locale and a fallback the nested finds keep.
  * Without `overrideAccess` the related collections' read access and field read access go to the
  * request as `FnId`s (`laneFunctionID`; `fieldAccessIDs`: the operation's compiled functions).
  */
@@ -107,6 +113,7 @@ export const populationRequest = ({
   plan,
   req,
   target,
+  txn,
 }: {
   args: Any
   currentDepth: number
@@ -119,13 +126,15 @@ export const populationRequest = ({
   plan: { eligible: true } & CollectionPlan
   req: Any
   target: FusedTarget
+  /** the Rust-owned transaction `req.transactionID` is (FUSE_CONTRACT.md section 3) */
+  txn?: number
 }): { context: PopulationContext; json: string } | string => {
   const overrideAccess = Boolean(args.overrideAccess)
   const localization = payload.config.localization
   if (localization && !keepsLocales(req, localization)) {
     return 'populate:localization'
   }
-  if (!req.i18n || req.transactionID != null) {
+  if (!req.i18n || (req.transactionID != null && txn === undefined)) {
     return 'populate:req'
   }
   if (!isFreshDataLoader(req.payloadDataLoader)) {
@@ -224,6 +233,7 @@ export const populationRequest = ({
       req,
       selects,
       topCurrentDepth: currentDepth,
+      transactionID: txn === undefined ? undefined : req.transactionID,
       unserved,
     },
     json,
@@ -451,10 +461,16 @@ export const materializePopulated = (text: string, context: PopulationContext) =
   return envelope.r
 }
 
-/** The `req` mutations of the nested finds that ran with `depth`s (in start order). */
-const replayNestedFinds = (depths: number[], { payload, req }: PopulationContext) => {
+/**
+ * The `req` mutations of the nested finds that ran with `depth`s (in start order): `batchAndLoadDocs`
+ * sets `req.transactionID` from the key (`null` for none, through JSON).
+ */
+const replayNestedFinds = (
+  depths: number[],
+  { payload, req, transactionID }: PopulationContext,
+) => {
   for (const depth of depths) {
-    req.transactionID = null
+    req.transactionID = transactionID ?? null
     void createPayloadRequest({
       depth,
       fallbackLocale: req.fallbackLocale,
@@ -589,7 +605,8 @@ export const comparePopulated = async (
   if (envelope.n.length > 0) {
     const depth = envelope.n[envelope.n.length - 1]
     // a fused write's commit deletes `req.transactionID` after the nested finds (`loadTransactionID`)
-    const transactionID = context.loadTransactionID === undefined ? null : undefined
+    const transactionID =
+      context.transactionID ?? (context.loadTransactionID === undefined ? null : undefined)
     if (req.transactionID !== transactionID || req.query?.depth !== depth) {
       return {
         exact: JSON.stringify({
@@ -598,7 +615,7 @@ export const comparePopulated = async (
         }),
         fused: JSON.stringify({
           depth,
-          transactionID: transactionID === undefined ? 'undefined' : null,
+          transactionID: transactionID === undefined ? 'undefined' : transactionID,
         }),
         kind: 'req',
       }

@@ -6,7 +6,7 @@
 //!               limitedBoundParameters: boolean | undefined, requestJson: string): string
 //!
 //! fuseRunMongo(client: number, transformPlan: number, requestJson: string,
-//!              reads: Uint8Array, asBytes?: boolean): Promise<string | Buffer>
+//!              reads: Uint8Array, asBytes?: boolean, txn?: number): Promise<string | Buffer>
 //! ```
 //!
 //! `fuseRunSqlite` runs synchronously: the whole operation is one `payload-sqlite` queue job
@@ -14,7 +14,8 @@
 //! driver's runtime (the reads, then the fused core) and settles its promise from there; it never
 //! rejects. The result is the operation's JSON or `!<reason>` when it bailed; with `asBytes` the
 //! JSON comes as a `Buffer` of its UTF-8 bytes (the byte lanes' response body, RUST_HTTP_LANES.md
-//! section 6) and a bail stays a string.
+//! section 6) and a bail stays a string. With `txn` the reads run in that Rust-owned transaction
+//! (`mongoDriverTxnBegin`; FUSE_CONTRACT.md section 3).
 
 use napi::bindgen_prelude::{Buffer, BufferSlice, Either, Env, Object};
 use napi::Result;
@@ -65,6 +66,7 @@ pub fn fuse_run_mongo<'env>(
   request_json: String,
   reads: BufferSlice,
   as_bytes: Option<bool>,
+  txn: Option<u32>,
 ) -> Result<Object<'env>> {
   // decoded on the runtime: the JS thread only copies the bytes
   let reads = reads.to_vec();
@@ -75,13 +77,13 @@ pub fn fuse_run_mongo<'env>(
   // future is large: the worker that first polls the task boxes it instead
   if is_spawn_boxed() {
     runtime.spawn(async move {
-      let text = Box::pin(fused_mongo_text(client, transform_plan, reads, request_json)).await;
+      let text = Box::pin(fused_mongo_text(client, transform_plan, reads, request_json, txn)).await;
       let result = text_or_bytes(text, as_bytes);
       deferred.resolve(Box::new(move |_| Ok(result)));
     });
   } else {
     runtime.spawn(async move {
-      let text = fused_mongo_text(client, transform_plan, reads, request_json).await;
+      let text = fused_mongo_text(client, transform_plan, reads, request_json, txn).await;
       let result = text_or_bytes(text, as_bytes);
       deferred.resolve(Box::new(move |_| Ok(result)));
     });
@@ -89,9 +91,9 @@ pub fn fuse_run_mongo<'env>(
   Ok(promise)
 }
 
-async fn fused_mongo_text(client: u32, transform_plan: u32, reads: Vec<u8>, request_json: String) -> String {
+async fn fused_mongo_text(client: u32, transform_plan: u32, reads: Vec<u8>, request_json: String, txn: Option<u32>) -> String {
   match MongoReads::decode(&reads) {
-    Ok(reads) => payload_fuse_mongo::run(client, transform_plan, reads, request_json).await,
+    Ok(reads) => payload_fuse_mongo::run(client, transform_plan, reads, request_json, txn).await,
     Err(_) => "!mongo:args".to_string(),
   }
 }
