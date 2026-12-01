@@ -413,6 +413,22 @@ export const isAccessGranted = ({
 }
 
 /**
+ * Whether a collection's read access is Payload's own `defaultAccess` (directly or through the
+ * `withBaseAccess` wrapper without `baseAccess`): `isAccessGranted` decides it without the
+ * compiler.
+ */
+export const isDefaultReadAccess = ({
+  collection,
+  req,
+}: {
+  collection: Collection
+  req: PayloadRequest
+}) => {
+  const access = collection.config.access?.read
+  return access === defaultAccess || isBaseAccessOfDefault({ access, req })
+}
+
+/**
  * A `withBaseAccess` wrapper (sanitization's, auth/withBaseAccess.ts) around Payload's own
  * `defaultAccess` while the config has no `baseAccess`: the wrapper then returns
  * `defaultAccess({ ...args, slug })`, which reads only `req` (its `user` and

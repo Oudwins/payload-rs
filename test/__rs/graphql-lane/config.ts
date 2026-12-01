@@ -22,6 +22,9 @@ Reflect.set(globalThis, Symbol.for('graphql-lane.observed'), observed)
  * and a row, an array, blocks, rich text, a field whose GraphQL name differs from its name and a
  * join of `comments`; `authors` (read access observed) link back to `posts`; `notes` has read
  * hooks that see the whole document.
+ * For the byte lane (FUSE_CONTRACT.md section 13): `measures` (every scalar kind, localized fields,
+ * nested groups / arrays / a named tab), `drafted` (drafts), `secrets` (read access denied in
+ * German) and `plain` (Payload's default access); the config is localized (`en`, `de`).
  */
 export const collections: CollectionConfig[] = [
   {
@@ -158,6 +161,12 @@ export const collections: CollectionConfig[] = [
     // denied in German
     access: { read: ({ req }) => req.locale !== 'de' },
     fields: [{ name: 'title', type: 'text' }],
+  },
+  // Payload's default access: a user reads
+  {
+    slug: 'plain',
+    fields: [{ name: 'title', type: 'text' }],
+    graphQL: { pluralName: 'Plains', singularName: 'Plain' },
   },
   {
     slug: 'notes',

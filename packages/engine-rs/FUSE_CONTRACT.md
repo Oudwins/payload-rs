@@ -623,3 +623,84 @@ fused lanes write only the top-level keys GraphQL reads; JS parses nothing else.
   built-in resolver's whole result; `should write only the projected keys of fused documents`).
   Dropping `id`, the resolver identity check or a selected key in the core fails it; the last one
   also in shadow mode (lane differences).
+
+## 13. The GraphQL byte lane (WP-BG, 2026-12-01)
+
+A GraphQL request whose whole response is one fused read is answered with the response body the
+core writes: the bytes graphql-http would send (`JSON.stringify` of graphql-js' execution result),
+without graphql-js executing it and without the result reaching the JS heap.
+
+- **Where** (Rust engine, `PAYLOAD_RS_GRAPHQL` not `off`, `PAYLOAD_RS_GRAPHQL_BYTES` not `off`):
+  the GraphQL route's graphql-http handler (packages/next/src/routes/graphql/handler.ts) parses,
+  validates and answers every request as before; its `execute` step asks the lane first
+  (`graphQLByteLane`, packages/graphql/src/utilities/byteLane.ts). A served request's `execute`
+  returns a stand-in result without errors (`{ data: null }`), so graphql-http's own
+  `makeResponse` gives the status (200), status text and content type (the accepted media type),
+  and its body is replaced with the lane's bytes (`bytesBody`, RUST_HTTP_LANES.md section 7). Not
+  with `payload.extensions` set (it receives graphql-js' result).
+- **Eligibility**, decided once per (schema, document, operation name) and cached on the document
+  (the document cache keeps one object per query string):
+  - a `query` without directives anywhere (`@include` / `@skip` depend on the variables; v1);
+  - root selection: `__typename` entries and exactly one field, whose `resolve` is one of
+    Payload's root read resolvers (`find`, `findByID`, a global's `findOne`), recognised by
+    identity in a registry the resolvers register themselves in (`payloadResolvers`): a custom
+    query, a wrapped or replaced resolver is not served;
+  - every selected field: graphql-js' default resolver or Payload's own renaming resolver
+    (`parent[field.name]`, `formatName`d fields) or group / named tab resolver
+    (`{ ...parent[name], _id }`), registered the same way. Relationships, uploads, joins, rich
+    text (their resolvers load, populate or call the editor), blocks (a union), unions and
+    interfaces, objects with `isTypeOf`, and keys `Object.prototype` has are not served;
+  - output types: `String`, `Int`, `Float`, `Boolean`, `ID`, Payload's `JSON` and `DateTime`
+    scalars (by identity), enums whose values are strings (`EmailAddress` and other scalars: not
+    served), lists, non-null, object types; fragments (named, inline) only on the object type
+    itself, a named fragment spread once per selection set (graphql-js' `collectFields`).
+  The plan (`gql`, JSON) is the response prefix and suffix around the root field's value and its
+  type tree; reasons for ineligible documents count as `ineligible['graphql:<reason>']`.
+- **Per request** (`bails['graphql:<reason>']`, nothing observable ran): variables coerced with
+  graphql-js' `getVariableValues` (any error: `variables`), the root field's arguments with
+  `getArgumentValues` (a throw: `arguments`), the `select: true` argument (`select`: its select
+  reads the resolve info). Then the resolver's own code builds the operation's arguments
+  (`operationArgs`, registered with the resolver; it runs on a copy of the GraphQL context, and
+  its changes to `req` are the ones the resolver makes again when graphql-js runs it after a
+  bail: `isolateObjectProperty`, `req.query.draft`, idempotent).
+- **Access.** For a collection read, payload's REST byte lane rules decide the collection's read
+  access without user code (`isAccessFusable` / `isAccessGranted`, RUST_HTTP_LANES.md section 4
+  and 7): when nothing else of `overrideAccess: false` has an effect (no field read access, `where`
+  and sort on plain top-level fields) and the collection has no join field (`sanitizeJoinQuery`
+  evaluates the joined collections' access), the read runs with `overrideAccess: true` and its
+  body is kept only when the access is `true` (Payload's `defaultAccess`, or a compiled function's
+  IR result outside guard mode's sampled calls; else `bails['graphql:access']`). Taken for
+  Payload's default access (decided without the compiler) and where the fused lane's own access
+  path would not serve the read (a `where` path other than `id`, a sort); otherwise the fused
+  lane's own compiled access applies (section 2), which costs less per request than the REST
+  rules' IR evaluation (about 26 against 32 µs, profiled). Globals: section 10.
+- **The native call** is the text lane's request (`fusedGraphQLBytes`, src/fuse/index.ts: the
+  same builders and guards, no population: GraphQL reads with `depth: 0`) with `"canonical": true`
+  and `"gql": <plan>`. The core (`crates/payload-fuse/src/graphql.rs`) runs the read and its
+  `afterRead` as for any fused read, then writes the plan's prefix, the root field's value
+  completed like graphql-js' `completeValue`, and the suffix:
+  - field order of the selection, response keys (aliases), `__typename` as the type's name;
+  - missing or `null` values as `null`; a non-null field without a value bails (graphql-js
+    reports an error);
+  - `String` (strings, booleans as `"true"` / `"false"`, finite numbers as `Number::toString`),
+    `Int` (integers in the 32-bit range, booleans as `1` / `0`), `Float` (finite numbers, booleans),
+    `Boolean` (booleans, finite numbers as `!== 0`), `ID` (strings, integer numbers as strings);
+    numbers written as `JSON.stringify` does (`-0` as `0`); anything else bails;
+  - `JSON`: the value as `JSON.stringify` writes it (canonical text);
+  - `DateTime`: graphql-scalars parses the string and `JSON.stringify` writes the `Date`'s
+    `toISOString()`: a string already in that form (`YYYY-MM-DDTHH:MM:SS.sssZ`, valid date and
+    time) is written as is, any other value bails;
+  - enums: the name of the value (`GraphQLEnumType`'s value lookup, the last of equal values);
+    a value without a name bails;
+  - a group or named tab: an object whatever the value; its fields read the value's own keys when
+    it is a plain object.
+  A served request counts `hits['<op>:graphql']` (the native call) and `hits['graphql:served']`
+  (its body answered the request).
+- **Shadow** (`PAYLOAD_RS_GRAPHQL_BYTES=shadow`): the lane runs and its body is kept aside,
+  graphql-js answers, and the handler compares the body graphql-http built (and its status 200)
+  with the lane's byte for byte (`hits['graphql:shadow']`; a difference is a lane difference,
+  `diffs` with `kind: graphql-bytes`). With `PAYLOAD_RS_FUSE=shadow` or `off` the lane serves
+  nothing.
+- **Proof**: test/\_\_rs/graphql-lane `should answer from the byte lane like upstream` (36 requests,
+  each through the lane, the fast path without it and upstream's path; status, header list and
+  body equal; per request whether the lane served it).

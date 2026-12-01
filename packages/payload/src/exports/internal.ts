@@ -15,6 +15,7 @@ export {
   bytesBody,
   isAccessFusable,
   isAccessGranted,
+  isDefaultReadAccess,
 } from '../collections/endpoints/fusedResponse.js'
 export { createSchemaBuildContext } from '../database/createSchemaBuildContext.js'
 export type { SchemaBuildContext } from '../database/createSchemaBuildContext.js'

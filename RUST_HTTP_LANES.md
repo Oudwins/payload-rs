@@ -423,3 +423,16 @@ collection with the default access and one with a compiled `() => true`: body eq
 type, `*:text` hits; the anonymous read gets upstream's 403), and the HTTP shadow over twelve
 REST-heavy upstream files on MongoDB (`bytes:hit:write` 236, `bytes:hit:findByID` 8,
 `bytes:hit:count` 3, 0 divergences).
+
+## 8. The GraphQL byte lane (WP-BG, 2026-12-01)
+
+Section 3.5's GraphQL plans, implemented on MongoDB (and SQLite, whose fused reads return text)
+as packages/engine-rs/FUSE_CONTRACT.md section 13 describes: one root field that is Payload's
+`find` / `findByID` / global `findOne` resolver, a selection graphql-js completes without user code
+(no relationships, joins, uploads, rich text, blocks, directives), variables and arguments coerced
+by graphql-js' own functions. It plugs into graphql-http's `execute` option instead of answering
+before graphql-http: request parsing, validation, the accepted media type, the status and the
+headers stay graphql-http's, and only the body is the core's. The collection's read access is
+decided like the REST byte lanes' (`isAccessFusable` / `isAccessGranted`, section 4), so `where`
+and `sort` on plain fields are served as on REST. `PAYLOAD_RS_GRAPHQL_BYTES=off` turns it off
+(perf variant `rs-graphql-bytes-off`), `shadow` compares its bodies with graphql-http's.

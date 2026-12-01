@@ -171,7 +171,14 @@ const executeWithByteLane = async (args: ExecutionArgs) => {
     return execute(args)
   }
 
-  const body = await graphQLByteLane({ args, context: state.context })
+  let body: Awaited<ReturnType<typeof graphQLByteLane>>
+
+  try {
+    body = await graphQLByteLane({ args, context: state.context })
+  } catch {
+    // a defect of the lane must not change the response: graphql-js answers
+    body = undefined
+  }
 
   if (body === undefined) {
     return execute(args)

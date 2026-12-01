@@ -29,7 +29,7 @@ import {
   OperationTypeNode,
 } from 'graphql'
 import { DateTimeResolver } from 'graphql-scalars'
-import { isAccessFusable, isAccessGranted } from 'payload/internal'
+import { isAccessFusable, isAccessGranted, isDefaultReadAccess } from 'payload/internal'
 
 import type { Context } from '../resolvers/types.js'
 import type { PayloadResolver } from './payloadResolvers.js'
@@ -189,9 +189,17 @@ export const graphQLByteLane = ({
   // the collection's read access decided here, without user code, as the REST byte lanes do
   // (payload's `isAccessFusable` / `isAccessGranted`): the read runs with `overrideAccess` when
   // that changes nothing else, and its body is dropped unless the access is `true`. A collection
-  // with joins is left out (`sanitizeJoinQuery` evaluates the joined collections' access).
+  // with joins is left out (`sanitizeJoinQuery` evaluates the joined collections' access). Taken
+  // where the fused lane's own access path would not serve the read (a `where` path other than
+  // `id`, a sort) or costs more (Payload's default access, decided without the compiler).
+  const { config } = operationArgs.collection
   const isFusable =
-    hasNoJoins(operationArgs.collection.config) && isAccessFusable({ operation, operationArgs })
+    (isDefaultReadAccess({ collection: operationArgs.collection, req: operationArgs.req }) ||
+      operationArgs.sort ||
+      config.defaultSort ||
+      !isIDWhere(operationArgs.where)) &&
+    hasNoJoins(config) &&
+    isAccessFusable({ operation, operationArgs })
 
   if (!isFusable) {
     return served({ engine, pending: engine.bytes({ gql, operation, operationArgs }) })
@@ -237,6 +245,15 @@ const served = ({
 
   return typeof pending === 'object' && 'then' in pending ? pending.then(decide) : decide(pending)
 }
+
+/** No `where`, or one whose paths are all `id` (through `and` / `or`). */
+const isIDWhere = (where: unknown): boolean =>
+  where === undefined ||
+  where === null ||
+  (typeof where === 'object' &&
+    Object.entries(where).every(([key, value]) =>
+      key === 'and' || key === 'or' ? Array.isArray(value) && value.every(isIDWhere) : key === 'id',
+    ))
 
 const hasNoJoins = (config: SanitizedCollectionConfig) =>
   Object.keys(config.joins).length === 0 && config.polymorphicJoins.length === 0

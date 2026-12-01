@@ -594,6 +594,7 @@ const seedMeasures = async (payload: Payload) => {
     })
   }
   await payload.create({ collection: 'secrets', data: { title: 'secret' }, overrideAccess: true })
+  await payload.create({ collection: 'plain', data: { title: 'plain' }, overrideAccess: true })
   return { emptyID: empty.id, fullID: full.id }
 }
 
@@ -728,6 +729,12 @@ const byteLaneCases = ({
     },
     {
       body: { query: `{ Secrets { totalDocs docs { title } } }` },
+      isAuthenticated: true,
+      isServed: true,
+    },
+    // Payload's default access (decided without the compiler)
+    {
+      body: { query: `{ Plains { totalDocs docs { title } } }` },
       isAuthenticated: true,
       isServed: true,
     },
