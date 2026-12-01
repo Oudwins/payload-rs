@@ -333,7 +333,8 @@ export const bytesWriteResponse = ({
  *   `overrideAccess` evaluates this collection's permissions, i.e. `defaultAccess` again, runs the
  *   related collection's read access for paths through a relationship and rejects credential
  *   paths of auth collections);
- * - no `joins` argument (join sanitization reads the joined collections' access).
+ * - no `joins` argument, and for find / findByID no join fields (`sanitizeJoinQuery` calls the
+ *   joined collections' read access).
  */
 const isAccessFusable = ({
   operation,
@@ -351,6 +352,13 @@ const isAccessFusable = ({
   const config = collection?.config
 
   if (!config || !hasNoFieldAccess(config)) {
+    return false
+  }
+
+  if (
+    operation !== 'count' &&
+    (Object.keys(config.joins).length > 0 || config.polymorphicJoins.length > 0)
+  ) {
     return false
   }
 

@@ -3,6 +3,7 @@ import { expect } from 'vitest'
 
 import { fuseStats } from '../../../packages/engine-rs/src/fuse/index.js'
 import { test } from '../../__helpers/int/vitest.js'
+import { cardReadCalls } from './config.js'
 
 /** Whether the byte lanes serve in this process (the Rust engine, its fused lanes not in shadow). */
 const isServing = () =>
@@ -98,6 +99,69 @@ test.suite('REST byte lanes', { config: './config.ts' }, () => {
         expect((after[operation] ?? 0) - (before[operation] ?? 0)).toBeGreaterThan(rounds)
       }
     }
+  })
+
+  // `sanitizeJoinQuery` calls the joined collection's read access without overrideAccess
+  test("should call the joined collections' read access like the Local API", async ({
+    payload,
+    restClient,
+  }) => {
+    const user = await payload.create({
+      overrideAccess: true,
+      collection: 'users',
+      data: { email: 'joins@payloadcms.com', password: 'test' },
+    })
+    const board = await payload.create({
+      collection: 'boards',
+      data: { title: 'board' },
+      overrideAccess: true,
+    })
+    await payload.create({
+      collection: 'cards',
+      data: { board: board.id, title: 'card' },
+      overrideAccess: true,
+    })
+    await restClient.login({
+      slug: 'users',
+      credentials: { email: 'joins@payloadcms.com', password: 'test' },
+    })
+
+    for (let i = 0; i < rounds; i++) {
+      cardReadCalls.length = 0
+      const local = await payload.find({
+        collection: 'boards',
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      const localCalls = [...cardReadCalls]
+
+      cardReadCalls.length = 0
+      const response = await restClient.GET('/boards', { query: { depth: 0 } })
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe(JSON.stringify(local))
+      expect(cardReadCalls).toEqual(localCalls)
+
+      cardReadCalls.length = 0
+      const localByID = await payload.findByID({
+        id: board.id,
+        collection: 'boards',
+        depth: 0,
+        overrideAccess: false,
+        user,
+      })
+      const localByIDCalls = [...cardReadCalls]
+
+      cardReadCalls.length = 0
+      const byID = await restClient.GET(`/boards/${board.id}`, { query: { depth: 0 } })
+
+      expect(byID.status).toBe(200)
+      expect(await byID.text()).toBe(JSON.stringify(localByID))
+      expect(cardReadCalls).toEqual(localByIDCalls)
+    }
+
+    expect(cardReadCalls).toEqual(['joins@payloadcms.com'])
   })
 
   // the lane reads first and its text is dropped: the exact path answers

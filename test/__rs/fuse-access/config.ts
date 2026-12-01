@@ -8,6 +8,9 @@ const dirname = path.dirname(fileURLToPath(import.meta.url))
 export const isSignedIn = ({ req }: any) => Boolean(req.user)
 export const isReader = ({ req: { user } }: any) => user?.email === 'reader@payloadcms.com'
 
+/** The calls of `cards`' read access (user code the compiler never compiles). */
+export const cardReadCalls: (string | undefined)[] = []
+
 /**
  * Compiled access on the fused read lanes (packages/engine-rs/FUSE_CONTRACT.md section 2): a
  * where-returning collection read access and field `access.read` functions that only read `req`
@@ -104,6 +107,31 @@ export default buildConfigWithDefaults({
         slug: 'memos',
         authorship: false,
         fields: [{ name: 'title', type: 'text' }],
+      },
+      {
+        // Payload's default read access with a join to `cards`, whose read access is user code
+        // `sanitizeJoinQuery` calls without overrideAccess (./rest.int.spec.ts)
+        slug: 'boards',
+        authorship: false,
+        fields: [
+          { name: 'title', type: 'text' },
+          { name: 'cards', type: 'join', collection: 'cards', on: 'board' },
+        ],
+      },
+      {
+        slug: 'cards',
+        access: {
+          read: ({ req, skipCompilation }) => {
+            skipCompilation()
+            cardReadCalls.push(req.user?.email)
+            return true
+          },
+        },
+        authorship: false,
+        fields: [
+          { name: 'title', type: 'text' },
+          { name: 'board', type: 'relationship', relationTo: 'boards' },
+        ],
       },
       {
         // field write access without overrideAccess (the fused writes' `fieldAccess`)
