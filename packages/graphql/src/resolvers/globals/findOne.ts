@@ -5,6 +5,7 @@ import { findOneOperation, isolateObjectProperty } from 'payload'
 
 import type { Context } from '../types.js'
 
+import { registerReadProjection } from '../../utilities/readProjection.js'
 import { buildSelectForCollection } from '../../utilities/select.js'
 
 export type Resolver = (
@@ -44,6 +45,8 @@ export function findOne(globalConfig: SanitizedGlobalConfig): Resolver {
       req,
       select,
     }
+
+    registerReadProjection({ info, isPaginated: false, operationArgs: options, resolver })
 
     const result = await findOneOperation(options)
     return result

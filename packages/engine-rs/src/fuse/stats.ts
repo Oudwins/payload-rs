@@ -18,6 +18,8 @@ export type FuseStats = {
   ineligible: Record<string, number>
   /** Fused results that populated relationships (a subset of `hits`), per operation. */
   populated: Record<string, number>
+  /** Fused results written with a GraphQL read projection (a subset of `hits`), per operation. */
+  projected: Record<string, number>
 }
 
 /**
@@ -32,6 +34,7 @@ const created: FuseStats = {
   hits: {},
   ineligible: {},
   populated: {},
+  projected: {},
 }
 export const stats: FuseStats = Reflect.get(globalThis, statsKey) ?? created
 Reflect.set(globalThis, statsKey, stats)

@@ -569,3 +569,50 @@ hook runs where upstream runs it.
   the results with a golden recorded on the TS engine (`PAYLOAD_ENGINE=ts RECORD_GOLDEN=1`); it
   passes on `ts`, the default, `PAYLOAD_RS_FUSE=shadow` and `off`, and an extra `await` in the
   traversal fails it.
+
+## 12. GraphQL read projections (WP-BD, 2026-12-01)
+
+GraphQL's read resolvers (`packages/graphql`: `Posts` / `Post` find and findByID, a global's
+`findOne`) call the operation with `depth: 0` and, without the `select` argument, no `select`:
+upstream returns every field of every document, and graphql-js reads only the selected ones. The
+fused lanes write only the top-level keys GraphQL reads; JS parses nothing else.
+
+- **What GraphQL reads** (`packages/graphql/src/utilities/readProjection.ts`): per document, each
+  selected field's GraphQL name and its config field's name (`extensions.field.name`: a name
+  `formatName` changes), through aliases, named and inline fragments (on the paginated type too:
+  the `docs` fields' selections), `@include` / `@skip` ignored (a superset), and always `id` and
+  `_id` (the group, named tab and join resolvers read them). A selected field keeps its whole
+  value: nested resolvers (groups, tabs, arrays, blocks' `resolveType` on `blockType`,
+  relationships, joins) read it as upstream returns it. A selected rich text field keeps the whole
+  document (its editor's `graphQLPopulationPromises`, feature code, receive it as `siblingDoc`).
+  Kept per (cached) field node of the root field and schema.
+- **Only where nothing else sees the result.** The resolver registers the projection for its
+  operation argument object (a `WeakMap` on `globalThis`,
+  `Symbol.for('payload.graphql.readProjections')`) only when it runs as the root field it is
+  installed on (`info.path.prev` undefined and `info.parentType.getFields()[info.fieldName].resolve`
+  is the resolver itself: a custom query calling it, or a field overriding it, gets the whole
+  documents), with the Rust engine, `PAYLOAD_RS_GRAPHQL` not `off` and
+  `PAYLOAD_RS_GRAPHQL_PROJECT` not `off` (perf variant `rs-graphql-project-off`). The result goes
+  to graphql-js only: no dataloader entry (the relationship resolvers' loads are separate
+  operations, never projected), no `req` state. `fuseFind` / `fuseFindByID` / `fuseFindGlobal`
+  apply it (`withProjection`); the text lanes, the hooked read lane (user hooks see the whole
+  document: section 11), the fused writes' result reads and populated results (`depth` > 0, the
+  documents are dataloader entries) never do.
+- **Unchanged operation.** The request carries `"project": [keys]`; the core applies it after
+  `afterRead` (compiled field access evaluated on the whole document, defaults, hidden fields,
+  rich text) and population, right before writing the result JSON (`find`: each page document,
+  `findByID` / `findGlobal`: the document; key order kept), so every observable step of the
+  operation (access calls and their sampling, database reads, `req` mutations) is the one it is
+  without projection. A value the writer would bail on in an unselected field no longer bails
+  (graphql-js never reads it). The SQLite fast path (`find_json`) writes whole documents (a
+  superset).
+- **Shadow mode** compares the fused result and the exact lane's restricted to the same keys
+  (`projectResult`): a difference in any selected key is a lane difference, a key the core kept
+  beyond the projection is not (the exact lane's whole result is returned).
+- **Counters**: `projected[op]` (a subset of `hits`).
+- **Proof**: test/\_\_rs/graphql-lane (`should project GraphQL reads like upstream`: 17 selection
+  shapes through the projected path and upstream's, bodies and the user code's observations equal:
+  the related collection's access calls, the read hooks' document keys, a custom query reading the
+  built-in resolver's whole result; `should write only the projected keys of fused documents`).
+  Dropping `id`, the resolver identity check or a selected key in the core fails it; the last one
+  also in shadow mode (lane differences).

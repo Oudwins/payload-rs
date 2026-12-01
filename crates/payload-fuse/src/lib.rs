@@ -88,6 +88,9 @@ struct Request {
   /// find / findByID run the collection's `beforeRead` hook (`beforeRead`; a write operation's
   /// result read does not): the plan's [`CollectionPlan::legacy_file`]
   before_read: bool,
+  /// `project`: the top-level keys of each result document to write (a GraphQL read,
+  /// FUSE_CONTRACT.md section 12); applied after `afterRead`, to results without population
+  project: Option<Vec<String>>,
 }
 
 /// A `fallbackLocale` of the request (`req.fallbackLocale` as the operation passes it).
@@ -177,7 +180,35 @@ fn decode_request_value(request: &JsVal, db: Option<JsVal>) -> FuseResult<Reques
     original_fallback: fallback_of(request.get("originalFallbackLocale"))?,
     drop_global_type: flag("dropGlobalType"),
     before_read: flag("beforeRead"),
+    project: decode_project(request.get("project"))?,
   })
+}
+
+/// `project`: the document keys to write, or absent.
+fn decode_project(value: &JsVal) -> FuseResult<Option<Vec<String>>> {
+  match value {
+    JsVal::Undefined | JsVal::Null => Ok(None),
+    JsVal::Arr(items) => items
+      .iter()
+      .map(|item| item.as_str().map(str::to_string).ok_or_else(|| Bail::new("request:project")))
+      .collect::<FuseResult<Vec<_>>>()
+      .map(Some),
+    _ => Err(Bail::new("request:project")),
+  }
+}
+
+/// Keeps only the projected keys of a result document (a GraphQL read: graphql-js reads no other
+/// key of it). Without population only: a populated result's documents are dataloader entries.
+fn project(request: &Request, run: Option<&PopRun<'_>>, docs: &mut [JsVal]) {
+  let Some(keys) = &request.project else { return };
+  if run.is_some_and(|run| !run.is_empty()) {
+    return;
+  }
+  for doc in docs {
+    if let Some(props) = obj_mut(doc) {
+      props.retain(|key, _| keys.iter().any(|kept| kept == key));
+    }
+  }
 }
 
 /// `fieldAccess`: the `FnId`s of the plan's field `access.read` functions, or absent.
@@ -359,6 +390,7 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, docs, loads)?;
       }
+      project(request, run.as_ref(), docs);
       write_result(&result, run.as_ref())
     }
     Op::FindByID => {
@@ -377,6 +409,7 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
       }
+      project(request, run.as_ref(), std::slice::from_mut(&mut doc));
       write_result(&doc, run.as_ref())
     }
     Op::Count => write::to_json(&session.count(&request.db)?),
@@ -396,6 +429,7 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
       if let Some(run) = run.as_mut() {
         resolve_level(run, session, &args, std::slice::from_mut(&mut doc), loads)?;
       }
+      project(request, run.as_ref(), std::slice::from_mut(&mut doc));
       write_result(&doc, run.as_ref())
     }
   }

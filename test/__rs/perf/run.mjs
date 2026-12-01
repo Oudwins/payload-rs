@@ -144,7 +144,8 @@ for (const category of options.categories) {
  * `rs-wpal-off` (the fused restores, the draft reads without `overrideAccess`, both: off,
  * `PAYLOAD_RS_FUSE_RESTORE=off`, `PAYLOAD_RS_FUSE_DRAFT_ACCESS=off`), `rs-graphql-off` (upstream's
  * GraphQL request path, `PAYLOAD_RS_GRAPHQL=off`, packages/next/src/routes/graphql/handler.ts),
- * `rs-threads-<n>` (the default
+ * `rs-graphql-project-off` (GraphQL reads without the projection of the fused results,
+ * `PAYLOAD_RS_GRAPHQL_PROJECT=off`, FUSE_CONTRACT.md section 12), `rs-threads-<n>` (the default
  * selection with `PAYLOAD_MONGO_DRIVER_THREADS=<n>`, the MongoDB driver runtime's workers). Only ts
  * and rs cells are paired for the fingerprint checks and the report.
  */
@@ -181,6 +182,7 @@ const engineVariants = {
   'rs-draft-access-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off' },
   'rs-wpal-off': { PAYLOAD_RS_FUSE_DRAFT_ACCESS: 'off', PAYLOAD_RS_FUSE_RESTORE: 'off' },
   'rs-graphql-off': { PAYLOAD_RS_GRAPHQL: 'off' },
+  'rs-graphql-project-off': { PAYLOAD_RS_GRAPHQL_PROJECT: 'off' },
   rs: {},
   ts: { PAYLOAD_ENGINE: 'ts' },
 }

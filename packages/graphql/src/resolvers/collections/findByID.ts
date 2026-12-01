@@ -5,6 +5,7 @@ import { findByIDOperation, isolateObjectProperty } from 'payload'
 
 import type { Context } from '../types.js'
 
+import { registerReadProjection } from '../../utilities/readProjection.js'
 import { buildSelectForCollection } from '../../utilities/select.js'
 
 export type Resolver<TData> = (
@@ -57,6 +58,8 @@ export function findByIDResolver<TSlug extends CollectionSlug>(
       select,
       trash: args.trash,
     }
+
+    registerReadProjection({ info, isPaginated: false, operationArgs: options, resolver })
 
     const result = await findByIDOperation(options)
     return result

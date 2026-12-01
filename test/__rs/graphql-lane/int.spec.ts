@@ -3,12 +3,14 @@ import type { Payload } from 'payload'
 
 import { GRAPHQL_POST } from '@payloadcms/next/routes'
 import { GraphQLError } from 'graphql'
-import { getPayload } from 'payload'
+import { createPayloadRequest, findByIDOperation, findOperation, getPayload } from 'payload'
 import { expect } from 'vitest'
 
+import { fuseStats } from '../../../packages/engine-rs/src/fuse/index.js'
 import { payloadRulesCacheStats } from '../../../packages/graphql/src/utilities/payloadRulesCache.js'
 import { test } from '../../__helpers/int/vitest.js'
 import { devUser } from '../../credentials.js'
+import { observed } from './config.js'
 
 /**
  * The Rust engine's GraphQL request path (packages/next/src/routes/graphql/handler.ts: Payload's
@@ -89,6 +91,29 @@ const send = async ({
   }
 }
 
+const richText = (text: string) => ({
+  root: {
+    type: 'root',
+    children: [
+      {
+        type: 'paragraph',
+        children: [
+          { type: 'text', detail: 0, format: 0, mode: 'normal', style: '', text, version: 1 },
+        ],
+        direction: 'ltr',
+        format: '',
+        indent: 0,
+        textFormat: 0,
+        version: 1,
+      },
+    ],
+    direction: 'ltr',
+    format: '',
+    indent: 0,
+    version: 1,
+  },
+})
+
 const seed = async (payload: Payload) => {
   const author = await payload.create({
     collection: 'authors',
@@ -117,14 +142,45 @@ const seed = async (payload: Payload) => {
           stage: index % 2 ? 'live' : 'draft',
           title,
           views: index * 10,
+          'sub-title': `sub ${title}`,
+          content: richText(`text of ${title}`),
+          details: { inner: { depth: index }, summary: `summary ${title}` },
+          extra: { note: `note ${title}` },
+          flat: `flat ${title}`,
+          layout: [
+            { blockType: 'quote', text: `quote ${title}` },
+            { blockType: 'figure', caption: `caption ${title}` },
+          ],
+          rowed: index,
+          tags: [{ label: 'one' }, { label: `two ${title}` }],
         },
         overrideAccess: true,
       }),
     )
   }
+  await payload.update({
+    id: author.id,
+    collection: 'authors',
+    data: { bestPost: posts[1]!.id },
+    overrideAccess: true,
+  })
+  for (const post of posts) {
+    await payload.create({
+      collection: 'comments',
+      data: { post: post.id, text: `on ${post.title}` },
+      overrideAccess: true,
+    })
+  }
+  for (const title of ['x', 'y']) {
+    await payload.create({
+      collection: 'notes',
+      data: { body: `body ${title}`, title },
+      overrideAccess: true,
+    })
+  }
   await payload.updateGlobal({
     slug: 'settings',
-    data: { postsPerPage: 5, siteName: 'site' },
+    data: { footer: { line: 'line' }, postsPerPage: 5, siteName: 'site' },
     overrideAccess: true,
   })
   await payload.create({ collection: 'users', data: devUser, overrideAccess: true })
@@ -372,6 +428,101 @@ const variants: {
   },
 ]
 
+/** Whether the fused read lanes write GraphQL projections in this process. */
+const isProjecting = () =>
+  isFastPathOn() &&
+  process.env.PAYLOAD_RS_FUSE !== 'off' &&
+  process.env.PAYLOAD_RS_GRAPHQL_PROJECT !== 'off'
+
+const total = (counts: Record<string, number> | undefined) =>
+  Object.values(counts ?? {}).reduce((sum, n) => sum + n, 0)
+
+/** The registry @payloadcms/graphql's resolvers write the projections to. */
+const readProjections = (): WeakMap<object, readonly string[]> =>
+  Reflect.get(globalThis, Symbol.for('payload.graphql.readProjections'))
+
+/**
+ * Selection shapes of the read projections (FUSE_CONTRACT.md section 12). `isProjected`: some read
+ * of the request is written projected (with the fused lanes on). No `sort`: without
+ * `overrideAccess` a sort keeps a read off the fused lanes (its field permission checks).
+ */
+const projectionCases = ({
+  idType,
+  postID,
+}: {
+  idType: string
+  postID: number | string
+}): ({ isProjected: boolean } & Case)[] => [
+  { body: { query: `{ Posts { totalDocs docs { id title views } } }` }, isProjected: true },
+  // aliases, the GraphQL name of `sub-title`, __typename
+  {
+    body: { query: `{ p: Posts { docs { t: title v: views s: sub_title __typename } } }` },
+    isProjected: true,
+  },
+  // nested groups, a named tab, unnamed tab / collapsible / row fields, through named fragments
+  {
+    body: {
+      query: `fragment D on Post { details { summary inner { depth } } ...E } fragment E on Post { extra { note } flat rowed } { Posts { docs { ...D } } }`,
+    },
+    isProjected: true,
+  },
+  // inline fragments on the paginated type and the document, arrays, blocks
+  {
+    body: {
+      query: `{ Posts { ... on Posts { docs { ... on Post { tags { label } layout { __typename ... on Quote { text blockType } ... on Figure { caption } } } } } } }`,
+    },
+    isProjected: true,
+  },
+  // relationships at depths (the nested loads see the related collections' access)
+  {
+    body: {
+      query: `{ Posts { docs { title author { name bestPost { title author { name } } } categories { name } } } }`,
+    },
+    isProjected: true,
+  },
+  // unselected relationships: no nested loads on either path
+  { body: { query: `{ Posts { docs { stage } } }` }, isProjected: true },
+  // a join (its resolver reads the document's id)
+  {
+    body: { query: `{ Posts { docs { title comments { docs { text post { title } } } } } }` },
+    isProjected: true,
+  },
+  // rich text: its editor's GraphQL population sees the whole document
+  { body: { query: `{ Posts { docs { title content } } }` }, isProjected: false },
+  // no document read at all
+  { body: { query: `{ Posts { totalDocs } }` }, isProjected: true },
+  // the select argument
+  {
+    body: { query: `{ Posts(select: true) { docs { title details { summary } } } }` },
+    isProjected: true,
+  },
+  // one response key from two fields: the union of their selections
+  {
+    body: { query: `{ Posts { docs { title } } Posts { docs { views meta } } }` },
+    isProjected: true,
+  },
+  // directives with variables
+  ...[true, false].map((isShown) => ({
+    body: {
+      query: `query ($s: Boolean!) { Posts { docs { title views @skip(if: $s) meta @include(if: $s) } } }`,
+      variables: { s: isShown },
+    },
+    isProjected: true,
+  })),
+  {
+    body: {
+      query: `query ($id: ${idType}!) { Post(id: $id) { id title details { summary } author { name } } }`,
+      variables: { id: postID },
+    },
+    isProjected: true,
+  },
+  { body: { query: `{ Setting { siteName footer { line } } }` }, isProjected: true },
+  // read hooks: the hooked lane, the hooks see the whole document
+  { body: { query: `{ Notes { docs { title } } }` }, isProjected: false },
+  // a custom query reading the built-in resolver's whole result
+  { body: { query: `{ PostsSeen { docs { title } } }` }, isProjected: false },
+]
+
 test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.ts' }, () => {
   for (const variant of variants) {
     test(`should respond like upstream (${variant.name})`, async ({ payload }) => {
@@ -438,6 +589,100 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
     if (isFastPathOn()) {
       expect(payloadRulesCacheStats.miss - missBefore).toBeLessThanOrEqual(1)
       expect(payloadRulesCacheStats.hit - hitBefore).toBeGreaterThanOrEqual(2)
+    }
+  })
+
+  test('should project GraphQL reads like upstream', async ({ payload }) => {
+    const { posts, token } = await seed(payload)
+    const handler = GRAPHQL_POST(payload.config)
+    const idType = typeof posts[0]!.id === 'number' ? 'Int' : 'String'
+    const cases = projectionCases({ idType, postID: posts[0]!.id })
+    const diffsBefore = fuseStats.diffs
+    const projectedBy = cases.map(() => 0)
+
+    // past guard mode's verified calls of the compiled read access (FUSE_CONTRACT.md section 2)
+    for (let index = 0; index < 40; index++) {
+      for (const testCase of cases) {
+        await withPath(true, () => send({ handler, testCase, token }))
+      }
+    }
+
+    for (let round = 0; round < 8; round++) {
+      for (const [index, testCase] of cases.entries()) {
+        const label = `round ${round}: ${JSON.stringify(testCase.body)}`
+        observed.length = 0
+        const projectedBefore = total(fuseStats.projected)
+        const fast = await withPath(true, () => send({ handler, testCase, token }))
+        projectedBy[index]! += total(fuseStats.projected) - projectedBefore
+        const fastObserved = observed.splice(0)
+        const upstream = await withPath(false, () => send({ handler, testCase, token }))
+        const upstreamObserved = observed.splice(0)
+
+        expect({ label, response: fast }).toStrictEqual({ label, response: upstream })
+        expect({ label, observed: fastObserved }).toStrictEqual({
+          label,
+          observed: upstreamObserved,
+        })
+        expect(JSON.parse((fast as { body: string }).body).errors).toBeUndefined()
+      }
+    }
+
+    expect(fuseStats.diffs - diffsBefore).toBe(0)
+    if (isProjecting()) {
+      expect(
+        cases.map(({ body }, index) => ({
+          isProjected: projectedBy[index]! > 0,
+          query: body.query,
+        })),
+      ).toStrictEqual(cases.map(({ body, isProjected }) => ({ isProjected, query: body.query })))
+    }
+  })
+
+  test('should write only the projected keys of fused documents', async ({ payload }) => {
+    const { posts } = await seed(payload)
+    const project = Object.freeze(['id', 'title', 'details', 'sub-title', 'nope'])
+    const pick = (doc: Record<string, unknown>) =>
+      Object.fromEntries(Object.entries(doc).filter(([key]) => project.includes(key)))
+    const read = async ({ id, isProjected }: { id?: number | string; isProjected: boolean }) => {
+      const req = await createPayloadRequest({ payload })
+      const args = {
+        collection: payload.collections.posts,
+        depth: 0,
+        overrideAccess: true,
+        req,
+        ...(id === undefined ? { sort: 'title' } : { id }),
+      }
+      if (isProjected) {
+        readProjections().set(args, project)
+      }
+      const projectedBefore = total(fuseStats.projected)
+      const result = id === undefined ? await findOperation(args) : await findByIDOperation(args)
+      return { projected: total(fuseStats.projected) - projectedBefore, result }
+    }
+
+    const wholePage = await read({ isProjected: false })
+    const projectedPage = await read({ isProjected: true })
+    const wholeDoc = await read({ id: posts[1]!.id, isProjected: false })
+    const projectedDoc = await read({ id: posts[1]!.id, isProjected: true })
+
+    // the registry is written directly: the engine projects whenever the fused lanes serve the
+    // reads; shadow mode returns the exact lane's whole result
+    const isFused = isFastPathOn() && process.env.PAYLOAD_RS_FUSE !== 'off'
+
+    expect(wholePage.projected + wholeDoc.projected).toBe(0)
+    expect(projectedPage.projected + projectedDoc.projected).toBe(isFused ? 2 : 0)
+    if (isFused && process.env.PAYLOAD_RS_FUSE !== 'shadow') {
+      expect(projectedPage.result).toStrictEqual({
+        ...wholePage.result,
+        docs: wholePage.result.docs.map(pick),
+      })
+      expect(projectedDoc.result).toStrictEqual(pick(wholeDoc.result))
+      expect(Object.keys(projectedDoc.result)).toStrictEqual(
+        Object.keys(wholeDoc.result).filter((key) => project.includes(key)),
+      )
+    } else {
+      expect(projectedPage.result).toStrictEqual(wholePage.result)
+      expect(projectedDoc.result).toStrictEqual(wholeDoc.result)
     }
   })
 })

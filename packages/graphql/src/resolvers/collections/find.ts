@@ -5,6 +5,7 @@ import { findOperation, isolateObjectProperty } from 'payload'
 
 import type { Context } from '../types.js'
 
+import { registerReadProjection } from '../../utilities/readProjection.js'
 import { buildSelectForCollectionMany } from '../../utilities/select.js'
 
 export type Resolver = (
@@ -67,6 +68,8 @@ export function findResolver(collection: Collection): Resolver {
       trash: args.trash,
       where: args.where,
     }
+
+    registerReadProjection({ info, isPaginated: true, operationArgs: options, resolver })
 
     const result = await findOperation(options)
     return result

@@ -86,6 +86,8 @@ type Fused = {
   payload: unknown
   /** set when the operation populates relationships */
   population?: PopulationContext
+  /** the result documents' keys the request writes (a GraphQL read, section 12) */
+  project?: readonly string[]
   /** upstream's changes to the caller's `joins` (`sanitizeJoinQuery`), applied after success */
   replayJoins?: (joins: unknown) => void
   request: string
@@ -728,7 +730,7 @@ export const fuseFind = (args: Any, exact: Exact): Promise<Any> | undefined => {
     return undefined
   }
   const fused = buildFindRequest(args)
-  return fused && runFused(fused, args, exact)
+  return fused && runFused(withProjection(fused, args), args, exact)
 }
 
 /**
@@ -932,7 +934,7 @@ export const fuseFindByID = (args: Any, exact: Exact): Promise<Any> | undefined 
     return undefined
   }
   const fused = buildFindByIDRequest(args)
-  return fused && runFused(fused, args, exact)
+  return fused && runFused(withProjection(fused, args), args, exact)
 }
 
 const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
@@ -1183,7 +1185,55 @@ export const fuseFindGlobal = (args: Any, exact: Exact): Promise<Any> | undefine
     return undefined
   }
   const fused = buildFindGlobalRequest(args)
-  return fused && runFused(fused, args, exact, args.globalConfig)
+  return fused && runFused(withProjection(fused, args), args, exact, args.globalConfig)
+}
+
+/**
+ * GraphQL read projections (FUSE_CONTRACT.md section 12): the top-level keys GraphQL reads of
+ * each result document, registered by @payloadcms/graphql's read resolvers for the operation's
+ * argument object (a `WeakMap` on `globalThis`, shared with every copy of that module).
+ */
+const readProjectionsKey = Symbol.for('payload.graphql.readProjections')
+const readProjections: WeakMap<object, readonly string[]> =
+  Reflect.get(globalThis, readProjectionsKey) ?? new WeakMap()
+Reflect.set(globalThis, readProjectionsKey, readProjections)
+
+const projectionTexts = new WeakMap<readonly string[], string>()
+
+/** `fused` writing only the projected keys of its documents (not with population). */
+const withProjection = (fused: Fused, args: Any): Fused => {
+  const project = readProjections.get(args)
+  if (!project || fused.population) {
+    return fused
+  }
+  let text = projectionTexts.get(project)
+  if (!text) {
+    text = JSON.stringify(project)
+    projectionTexts.set(project, text)
+  }
+  return { ...fused, project, request: `${fused.request.slice(0, -1)},"project":${text}}` }
+}
+
+/** An operation result restricted to the projected keys of its documents (shadow comparisons). */
+const projectResult = (op: Op, result: Any, project: readonly string[]) => {
+  const pick = (doc: Any) => {
+    if (!isPlainObject(doc)) {
+      return doc
+    }
+    const picked: Record<string, unknown> = {}
+    for (const key of Object.keys(doc)) {
+      if (project.includes(key)) {
+        picked[key] = doc[key]
+      }
+    }
+    return picked
+  }
+  if (op !== 'find') {
+    return pick(result)
+  }
+  return isPlainObject(result) && Array.isArray(result.docs)
+    ? { ...result, docs: result.docs.map(pick) }
+    : result
 }
 
 const runNative = ({
@@ -1276,7 +1326,7 @@ const notePopulated = (collection: object, key: string, text: string) => {
 }
 
 const settle = (
-  { op, population, replayJoins }: Fused,
+  { op, population, project, replayJoins }: Fused,
   text: string,
   args: Any,
 ): Promise<Any> | undefined => {
@@ -1286,6 +1336,9 @@ const settle = (
     return undefined
   }
   count(stats.hits, op)
+  if (project) {
+    count(stats.projected, op)
+  }
   replayJoins?.(args.joins)
   if (text.charCodeAt(0) === 35 /* # */) {
     count(stats.populated, op)
@@ -1303,8 +1356,10 @@ const argsSnapshot = (args: Any) =>
   canonical([args.where, args.sort, args.select, args.joins, args.populate, args.id])
 
 const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
-  const { op, replayJoins, request } = fused
+  const { op, project, replayJoins, request } = fused
   const before = argsSnapshot(args)
+  // a projected read is compared on what GraphQL reads: both results restricted to the projection
+  const comparable = (value: Any) => (project ? projectResult(op, value, project) : value)
   // the caller's `joins` with the changes the fused lane replays (compared with the exact lane's)
   const replayed = replayJoins && structuredClone(args.joins)
   const text = await runNative(fused)
@@ -1314,6 +1369,9 @@ const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
     noteAccessWhereBail(fused.population?.payload, text)
   } else {
     count(stats.hits, op)
+    if (project) {
+      count(stats.projected, op)
+    }
   }
   let result: Any
   try {
@@ -1330,8 +1388,8 @@ const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
     throw error
   }
   if (!isBail) {
-    const exactText = canonical(result)
-    const fusedText = canonical(parseResult(text))
+    const exactText = canonical(comparable(result))
+    const fusedText = canonical(comparable(parseResult(text)))
     if (text.charCodeAt(0) === 35 /* # */) {
       count(stats.populated, op)
       const difference = await comparePopulated(text, fused.population!, result)
@@ -1342,7 +1400,7 @@ const shadow = async (fused: Fused, args: Any, exact: Exact): Promise<Any> => {
     if (exactText !== fusedText) {
       // a concurrent write between the two reads: compare with a fused read made now
       const again = await runNative(fused)
-      if (again.charCodeAt(0) === 33 || canonical(parseResult(again)) !== exactText) {
+      if (again.charCodeAt(0) === 33 || canonical(comparable(parseResult(again))) !== exactText) {
         recordDiff({ kind: 'result', op, request, ...firstDifference(exactText, fusedText) })
       } else {
         count(stats.bails, 'shadow:unstable')
