@@ -151,7 +151,10 @@ for (const category of options.categories) {
  * every hook's path segments split, the document locks' `deleteMany` on mongoose:
  * `PAYLOAD_RS_FUSE_HOOKED_TRIM=off`, `PAYLOAD_MONGO_DRIVER_LOCKS=off`), `rs-txn-reads-off` (WP-BJ's
  * fused reads inside Rust-owned transactions off: such reads run on the exact lane,
- * `PAYLOAD_RS_FUSE_TXN=off`), `rs-threads-<n>` (the default
+ * `PAYLOAD_RS_FUSE_TXN=off`), `rs-hooked-traversals-off` (WP-BI's cuts off: the hooked write lane
+ * on the core runtime's field traversals, the merge elision's checks without their per-call cache,
+ * payload's own deep copy: `PAYLOAD_RS_FUSE_HOOKED_TRAVERSALS=core`, `PAYLOAD_RS_INERT_CALL_CACHE=off`,
+ * `PAYLOAD_RS_DEEP_COPY=upstream`), `rs-threads-<n>` (the default
  * selection with `PAYLOAD_MONGO_DRIVER_THREADS=<n>`, the MongoDB driver runtime's workers). Only ts
  * and rs cells are paired for the fingerprint checks and the report.
  */
@@ -202,6 +205,11 @@ const engineVariants = {
   'rs-graphql-bytes-off': { PAYLOAD_RS_GRAPHQL_BYTES: 'off' },
   'rs-hooked-trim-off': { PAYLOAD_MONGO_DRIVER_LOCKS: 'off', PAYLOAD_RS_FUSE_HOOKED_TRIM: 'off' },
   'rs-txn-reads-off': { PAYLOAD_RS_FUSE_TXN: 'off' },
+  'rs-hooked-traversals-off': {
+    PAYLOAD_RS_DEEP_COPY: 'upstream',
+    PAYLOAD_RS_FUSE_HOOKED_TRAVERSALS: 'core',
+    PAYLOAD_RS_INERT_CALL_CACHE: 'off',
+  },
   rs: {},
   ts: { PAYLOAD_ENGINE: 'ts' },
 }
