@@ -148,6 +148,20 @@ const mergeCaptureSpecs = (a: CaptureSpec, b: CaptureSpec): CaptureSpec => {
 /** A function that reads nothing of `req`. */
 export const emptyCaptureSpec = internCaptureSpec({})
 
+/**
+ * What a function reads of one argument (the compiler's `argReads`, `compile::arg_capture`):
+ * `true` when it may read any of it, else a capture spec below a captured leaf (a spec object is
+ * a partial snapshot of a plain object's own data properties, any other value is copied whole).
+ * The argument's `req` member is captured by its `reqReads` instead.
+ */
+export type ArgSpec = CaptureSpec | true
+
+/**
+ * `PAYLOAD_RS_FN_ARG_READS=off`: snapshots copy every argument whole (`argReads` ignored), the
+ * call-site guard also `req` (measurements; perf variant `rs-arg-reads-off`).
+ */
+export const isArgReadsOff = process.env.PAYLOAD_RS_FN_ARG_READS === 'off'
+
 const maxNodes = 20_000
 
 type SnapshotOptions = {
@@ -352,12 +366,16 @@ const capture = (
 /**
  * Snapshots of call arguments: for an args object (`{ req, data, ... }`), only `keys` when the
  * function destructures exactly those, and `req` as a partial snapshot (of `reqReads[i]`, the
- * compiler's report of what the function reads of argument `i`'s `req`, when given).
+ * compiler's report of what the function reads of argument `i`'s `req`, when given). With
+ * `argReads` (the compiler's report of what it reads of each argument) every other member holds
+ * only what the function reads of it, and an args object the function does not destructure only
+ * the members it reads (a partial snapshot: reading anything left out bails).
  */
 export const snapshotArgs = (
   args: unknown[],
   argKeys: (null | string[])[],
   reqReads?: CaptureSpec[],
+  argReads?: ArgSpec[],
 ): unknown[] =>
   args.map((arg, i) => {
     // `argKeys` has one entry per parameter; a compiled function has no rest parameter and never
@@ -372,10 +390,17 @@ export const snapshotArgs = (
     if (proto !== Object.prototype && proto !== null) {
       return opaqueObject
     }
-    const keys = argKeys[i] ?? Object.keys(arg)
+    const spec = argSpec(argReads, i)
+    const keys = argKeys[i] ?? (spec === true ? Object.keys(arg) : Object.keys(spec))
     const out: Record<string, unknown> = {}
-    let complete = true
+    let complete = argKeys[i] !== null || spec === true
     for (const key of keys) {
+      const sub = specMember(spec, key)
+      if (sub === undefined) {
+        // not read (the compiler lists every key a function destructures)
+        complete = false
+        continue
+      }
       const read = readDataProperty(arg, key)
       if (!read) {
         complete = false
@@ -386,11 +411,24 @@ export const snapshotArgs = (
         out[key] = undefined
         continue
       }
-      out[key] = key === 'req' ? snapshotRequest(read.value, reqReads?.[i]) : snapshot(read.value)
+      out[key] =
+        key === 'req'
+          ? snapshotRequest(read.value, reqReads?.[i])
+          : sub === true
+            ? snapshot(read.value)
+            : capture(read.value, sub, true)
     }
     // With an explicit key list the function reads nothing else, so the object is closed.
     return complete ? out : new Partial(out)
   })
+
+/** What `spec` reads of member `key` (`undefined`: nothing). */
+const specMember = (spec: ArgSpec, key: string) =>
+  spec === true ? true : Object.hasOwn(spec, key) ? spec[key] : undefined
+
+/** What the function reads of argument `i` (`true`: any of it). */
+const argSpec = (argReads: ArgSpec[] | undefined, i: number) =>
+  isArgReadsOff ? true : (argReads?.[i] ?? true)
 
 /**
  * A snapshot (`snapshot` / `snapshotRequest`) as JSON for a lane that evaluates compiled functions
@@ -463,8 +501,8 @@ export const requestSnapshotText = (req: unknown, spec: CaptureSpec = capturedRe
 export type RequestText = (req: unknown, spec?: CaptureSpec) => string
 
 /**
- * `JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys, reqReads)))` in one pass (as
- * `requestSnapshotText`), with `req` as `requestText(req, spec)`'s text (the caller's memo of
+ * `JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys, reqReads, argReads)))` in one pass
+ * (as `requestSnapshotText`), with `req` as `requestText(req, spec)`'s text (the caller's memo of
  * `requestSnapshotText` for a request nothing mutated since).
  */
 export const argsSnapshotText = (
@@ -472,12 +510,13 @@ export const argsSnapshotText = (
   argKeys: (null | string[])[],
   requestText: RequestText = requestSnapshotText,
   reqReads?: CaptureSpec[],
+  argReads?: ArgSpec[],
 ): string => {
   try {
-    return `["a",[${args.map((arg, i) => argText(arg, i, argKeys, requestText, reqReads?.[i])).join(',')}]]`
+    return `["a",[${args.map((arg, i) => argText(arg, i, argKeys, requestText, reqReads?.[i], argSpec(argReads, i))).join(',')}]]`
   } catch (error) {
     if (error instanceof TwoStep) {
-      return JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys, reqReads)))
+      return JSON.stringify(encodeSnapshot(snapshotArgs(args, argKeys, reqReads, argReads)))
     }
     throw error
   }
@@ -601,7 +640,8 @@ const argText = (
   i: number,
   argKeys: (null | string[])[],
   requestText: RequestText,
-  spec: CaptureSpec | undefined,
+  requestSpec: CaptureSpec | undefined,
+  spec: ArgSpec,
 ): string => {
   if (i >= argKeys.length) {
     return opaqueObjectText
@@ -613,11 +653,16 @@ const argText = (
   if (proto !== Object.prototype && proto !== null) {
     return opaqueObjectText
   }
-  const keys = argKeys[i] ?? Object.keys(arg)
+  const keys = argKeys[i] ?? (spec === true ? Object.keys(arg) : Object.keys(spec))
   const written = new Set<string>()
   let out = ''
-  let complete = true
+  let complete = argKeys[i] !== null || spec === true
   for (const key of keys) {
+    const sub = specMember(spec, key)
+    if (sub === undefined) {
+      complete = false
+      continue
+    }
     if (key === '__proto__' || arrayIndexKey.test(key) || written.has(key)) {
       // `snapshotArgs`' `out` would order, merge or drop these keys
       throw new TwoStep()
@@ -631,8 +676,10 @@ const argText = (
     const text = !read.found
       ? '["u"]'
       : key === 'req'
-        ? requestText(read.value, spec)
-        : copyText(read.value, { nodes: 0, options: {}, seen: new Set() })
+        ? requestText(read.value, requestSpec)
+        : sub === true
+          ? copyText(read.value, { nodes: 0, options: {}, seen: new Set() })
+          : captureText(read.value, sub, true)
     const entry = `[${JSON.stringify(key)},${text}]`
     out += out === '' ? entry : `,${entry}`
   }

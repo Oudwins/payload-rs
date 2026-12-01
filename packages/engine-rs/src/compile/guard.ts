@@ -4,13 +4,13 @@ import { setTimeout as setTimeoutReal } from 'node:timers'
 import { inspect, types } from 'node:util'
 
 import type { CompiledResult } from './native.js'
-import type { AnyFunction } from './snapshot.js'
+import type { AnyFunction, ArgSpec, CaptureSpec } from './snapshot.js'
 
 import { setUserFunctionGuard } from '../../../payload/src/utilities/callUserFunction.js'
 import { compileFunction, setCompileOnFirstUse } from './compileFunction.js'
 import { configFunctions } from './configFunctions.js'
 import { getFnIr } from './native.js'
-import { snapshot, snapshotArgs } from './snapshot.js'
+import { isArgReadsOff, snapshot, snapshotArgs } from './snapshot.js'
 
 /**
  * Guard mode: verification of compiled functions at their call sites. The config is not touched:
@@ -48,7 +48,14 @@ type Tracked = {
   reason?: string
 }
 
-type Guarded = { argKeys: (null | string[])[]; id: number; record: Tracked }
+type Guarded = {
+  argKeys: (null | string[])[]
+  /** What the function reads of each argument (`undefined`: all of it). */
+  argReads?: ArgSpec[]
+  id: number
+  record: Tracked
+  reqReads?: CaptureSpec[]
+}
 
 const tracked: Tracked[] = []
 const trackedByFunction = new WeakMap<AnyFunction, Tracked>()
@@ -134,7 +141,14 @@ const compilePending = (fn: AnyFunction): Guarded | undefined => {
     return undefined
   }
   record.id = result.id
-  const entry = { id: result.id, argKeys: result.argKeys, record }
+  // the snapshot of a verified call's arguments holds what the function reads of them (as on the
+  // lanes): a read of anything else bails
+  const entry = {
+    id: result.id,
+    argKeys: result.argKeys,
+    record,
+    ...(isArgReadsOff ? {} : { argReads: result.argReads, reqReads: result.reqReads }),
+  }
   guarded.set(fn, entry)
   return entry
 }
@@ -204,7 +218,7 @@ const guardCall = (fn: AnyFunction, thisArg: unknown, args: unknown[]): unknown 
     (verifyPolicy.sampleEvery > 0 && calls % verifyPolicy.sampleEvery === 0) ||
     ((dueFlags === null || id >= dueFlags.length || dueFlags[id] !== 0) && fnIr.fnIrTakeVerify(id))
   if (shouldVerify && fnIr.fnIrIsActive(id)) {
-    snapArgs = snapshotArgs(args, entry.argKeys)
+    snapArgs = snapshotArgs(args, entry.argKeys, entry.reqReads, entry.argReads)
     const evaluated = fnIr.fnIrEvaluate(id, snapArgs)
     if (typeof evaluated === 'string') {
       fnIr.fnIrRecord(id, 2)

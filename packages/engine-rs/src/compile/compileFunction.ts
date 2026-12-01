@@ -1,7 +1,7 @@
 import { types } from 'node:util'
 
 import type { PathTrie, Resolution } from './native.js'
-import type { AnyFunction, CaptureSpec } from './snapshot.js'
+import type { AnyFunction, ArgSpec, CaptureSpec } from './snapshot.js'
 
 import { getFnIr } from './native.js'
 import { functionScopes, releaseScopes } from './scopes.js'
@@ -12,6 +12,11 @@ export type CompiledFunction =
   | {
       /** Top-level keys of each argument the function reads (`null`: any). */
       argKeys: (null | string[])[]
+      /**
+       * Per parameter, what the function can read of the argument (the compiler's report): a
+       * snapshot of the argument for this function needs only this part.
+       */
+      argReads: ArgSpec[]
       /**
        * Whether its IR calls a compiled helper (a captured function, also inside a captured
        * object): its evaluation then depends on the helpers' activity, not only its own.
@@ -200,6 +205,7 @@ const compileInner = (fn: AnyFunction, label: string, depth: number): CompiledFu
       return {
         id: existing.pending,
         argKeys: [],
+        argReads: [],
         callsHelpers: true,
         isAsync: false,
         ok: true,
@@ -272,6 +278,7 @@ const compileUncached = (fn: AnyFunction, label: string, depth: number): Compile
   return {
     id,
     argKeys: analysis.argKeys,
+    argReads: analysis.argReads,
     callsHelpers: helperReferences !== helpersBefore,
     isAsync: analysis.isAsync,
     ok: true,

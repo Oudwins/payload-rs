@@ -162,6 +162,9 @@ pub struct Analysis {
   /// [`req_capture`]: a snapshot holding the captured part of these paths is enough, and since a
   /// partial snapshot bails on any other read, it stays exact even if this were incomplete.
   pub req_reads: Vec<Option<ReadTrie>>,
+  /// Per parameter, what the function reads of the argument (see [`arg_capture`]): the same
+  /// paths as `req_reads`, for every member of the argument, not only `req`.
+  pub arg_reads: Vec<ReadTrie>,
 }
 
 /// Paths read of a value. A node is a member that is read (it must be present); `whole`: the
@@ -241,6 +244,21 @@ pub fn req_capture(reads: &Option<ReadTrie>) -> serde_json::Value {
   }
 }
 
+/// What a function reads of one argument (`Analysis::arg_reads`), as the JS snapshot's capture
+/// spec for it (`compile/snapshot.ts` `snapshotArgs`): `true` when it may read any of it (a use as
+/// a whole value), else an object of the members read, each `true` or the spec of its own reads
+/// (`{}`: only its presence is tested). A spec object is a partial snapshot of a plain object's
+/// own data properties (any other value is copied whole); `__proto__` is left out (reading it
+/// bails). The argument's `req` member is captured by `req_capture` of `req_reads` instead.
+pub fn arg_capture(reads: &ReadTrie) -> serde_json::Value {
+  if reads.whole {
+    return serde_json::Value::Bool(true);
+  }
+  serde_json::Value::Object(
+    reads.members.iter().filter(|(k, _)| k.as_str() != "__proto__").map(|(k, r)| (k.clone(), arg_capture(r))).collect(),
+  )
+}
+
 /// How the JS side resolved a free identifier (or a member of a resolved namespace).
 #[derive(Clone, Debug)]
 pub enum Resolution {
@@ -267,6 +285,7 @@ pub fn analyze(source: &str) -> R<Analysis> {
       params: func.params().items.len(),
       arg_keys,
       req_reads: walker.reads.iter().map(ReadTrie::req).collect(),
+      arg_reads: walker.reads,
     })
   })
 }

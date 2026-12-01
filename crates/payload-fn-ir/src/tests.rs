@@ -263,3 +263,37 @@ fn req_reads() {
     assert_eq!(serde_json::to_string(&reads).unwrap(), expected, "{src}");
   }
 }
+
+#[test]
+fn arg_reads() {
+  for (src, expected) in [
+    ("() => true", "[]"),
+    ("({ collection }) => !collection", r#"[{"collection":{}}]"#),
+    ("({ collection }) => collection.config.slug", r#"[{"collection":{"config":{"slug":true}}}]"#),
+    (
+      "({ collection, context, operation }) => operation === 'create' || (!collection && context.x === true)",
+      r#"[{"collection":{},"context":{"x":true},"operation":true}]"#,
+    ),
+    ("({ field: { name, admin } }) => admin?.hidden ? name : null", r#"[{"field":{"admin":{"hidden":{}},"name":true}}]"#),
+    ("({ data }) => data.group.inner.value > 1", r#"[{"data":{"group":{"inner":{"value":true}}}}]"#),
+    ("(args) => args.data.title", r#"[{"data":{"title":true}}]"#),
+    ("(args) => { const { data: { title } } = args; return title }", r#"[{"data":{"title":true}}]"#),
+    ("({ data }) => { const d = data; return d.a.b }", r#"[{"data":{"a":{"b":true}}}]"#),
+    ("({ data }) => helper(data)", r#"[{"data":true}]"#),
+    ("({ data }) => helper(data.a)", r#"[{"data":{"a":true}}]"#),
+    ("({ context }) => context", r#"[{"context":true}]"#),
+    ("(value, { siblingData }) => siblingData.x ? value : 1", r#"[true,{"siblingData":{"x":{}}}]"#),
+    ("(value) => value.length", r#"[{"length":true}]"#),
+    ("({ data }) => data['a'].b", r#"[{"data":{"a":{"b":true}}}]"#),
+    ("({ data }) => data[k]", r#"[{"data":true}]"#),
+    ("({ data, ...rest }) => data.a", r#"[true]"#),
+    ("({ data = {} }) => data.a", r#"[true]"#),
+    ("({ data }) => data.__proto__", r#"[{"data":{}}]"#),
+    ("({ data }) => Object.keys(data.a)", r#"[{"data":{"a":true}}]"#),
+    ("({ data: [first] }) => first", r#"[{"data":true}]"#),
+  ] {
+    let analysis = crate::compile::analyze(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let reads: Vec<_> = analysis.arg_reads.iter().map(crate::compile::arg_capture).collect();
+    assert_eq!(serde_json::to_string(&reads).unwrap(), expected, "{src}");
+  }
+}

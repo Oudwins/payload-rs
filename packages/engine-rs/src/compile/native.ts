@@ -1,4 +1,4 @@
-import type { CaptureSpec } from './snapshot.js'
+import type { ArgSpec, CaptureSpec } from './snapshot.js'
 
 import { getNativeEngine } from '../native.js'
 import {
@@ -17,6 +17,11 @@ export type PathTrie = { members: Record<string, PathTrie>; value: boolean }
 export type Analysis =
   | {
       argKeys: (null | string[])[]
+      /**
+       * Per parameter, what the function can read of the argument (`compile::arg_capture`): a
+       * capture spec for `snapshotArgs`.
+       */
+      argReads: ArgSpec[]
       free: Record<string, PathTrie>
       isAsync: boolean
       params: number

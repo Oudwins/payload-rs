@@ -23,6 +23,7 @@
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 
+import type { CaptureSpec, RequestText } from '../compile/snapshot.js'
 import type { Template } from '../fuse/idTemplate.js'
 import type { DriverLane } from '../mongo-driver/lane.js'
 import type { AuthHash, DuplicateSource, FusedWriteTarget, WriteResult } from './targets.js'
@@ -705,14 +706,15 @@ const fieldAccessRequest = (
 }
 
 /**
- * `req` as the plan's compiled user functions read it (`requestSnapshotText`, compile/snapshot.ts),
- * only when one of them reads it: the prepare request's `"req"` member (or nothing).
+ * `req` as the plan's compiled user functions read it (`requestSnapshotText` of the part they read,
+ * compile/snapshot.ts), only when one of them reads it: the prepare request's `"req"` member (or
+ * nothing).
  */
 const requestMember = (
-  plan: { readsReq: boolean },
+  plan: { requestSpec: CaptureSpec | undefined },
   req: Any,
-  requestText: (req: unknown) => string = requestSnapshotText,
-) => (plan.readsReq ? `,"req":${requestText(req)}` : '')
+  requestText: RequestText = requestSnapshotText,
+) => (plan.requestSpec ? `,"req":${requestText(req, plan.requestSpec)}` : '')
 
 const prepareCreateRust = (
   lane: DriverLane,

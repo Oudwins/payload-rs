@@ -7,6 +7,9 @@
  */
 import { expect } from 'vitest'
 
+import type { CompiledResult } from '../../../packages/engine-rs/src/compile/native.js'
+import type { ArgSpec, CaptureSpec } from '../../../packages/engine-rs/src/compile/snapshot.js'
+
 import {
   compileFunction,
   evaluateCompiled,
@@ -94,6 +97,44 @@ const factory =
   (field: string) =>
   ({ req: { user } }: any) =>
     user ? { [field]: { equals: user.id } } : false
+
+/** Payload's authorship hook helpers (fields/baseFields/authorship): their arguments passed whole. */
+const isNewDoc = (context: any) => context._isNewDoc === true
+const wasSubmitted = (name: string, context: any) => context._submitted?.[name] === true
+const userToRelation = (r: any) =>
+  r.user?.collection && r.user.id !== undefined && r.user.id !== null
+    ? { relationTo: r.user.collection, value: r.user.id }
+    : undefined
+const hasTitle = (data: any) => typeof data?.title === 'string'
+
+/** A large value the functions do not read (left out of their partial snapshots). */
+const big = Array.from({ length: 200 }, (_, i) => ({ i, nested: { s: `v${i}` } }))
+
+/** A sanitized collection config's shape: functions, arrays of fields, nested objects. */
+const sanitizedCollection = {
+  config: {
+    access: { read: () => true, update: ({ req: r }: any) => Boolean(r.user) },
+    fields: Array.from({ length: 40 }, (_, i) => ({
+      name: `f${i}`,
+      admin: { position: 'main' },
+      hooks: { beforeChange: [({ value }: any) => value] },
+      type: 'text',
+    })),
+    hooks: { afterRead: [], beforeChange: [() => undefined] },
+    labels: { plural: 'Posts', singular: 'Post' },
+    slug: 'posts',
+    versions: { drafts: { autosave: false } },
+  },
+  customIDType: undefined,
+}
+
+/** A collection whose config has an accessor: the whole snapshot of it is opaque. */
+const collectionWithGetter = {
+  config: Object.defineProperty({ ...sanitizedCollection.config }, 'computed', {
+    enumerable: true,
+    get: () => 1,
+  }),
+}
 
 /** Captured once, never mutated: an argument-free function reading it is a constant. */
 const constantOptions = { isOpen: true, stages: ['draft', 'published'] }
@@ -374,6 +415,153 @@ const cases: Case[] = [
       [{ req: req(null) }],
     ],
   },
+  // What a function reads of its other arguments (`argReads`): a sanitized collection config, a
+  // field, deep data paths, destructured or non-destructured parameters, whole values passed on.
+  {
+    name: 'authorship hook (setCreatedBy shape)',
+    fn: ({ collection, context, data, operation, overrideAccess, previousValue, req }: any) => {
+      const isFirstWrite =
+        operation === 'create' || ((operation === 'validate' || !collection) && isNewDoc(context))
+      if (!isFirstWrite) {
+        return previousValue
+      }
+      if (overrideAccess && wasSubmitted('createdBy', context)) {
+        return data?.createdBy
+      }
+      return userToRelation(req) ?? previousValue
+    },
+    args: [
+      ['create', 'update', 'validate'].flatMap((operation) =>
+        [sanitizedCollection, undefined, collectionWithGetter].flatMap((collection) =>
+          [null, admin].map((user) => [
+            {
+              collection,
+              context: { _isNewDoc: operation === 'validate' },
+              data: { createdBy: { relationTo: 'users', value: 9 }, title: 'x' },
+              operation,
+              overrideAccess: false,
+              previousValue: { relationTo: 'users', value: 2 },
+              req: req(user),
+            },
+          ]),
+        ),
+      ),
+      [
+        [
+          {
+            collection: null,
+            context: { _isNewDoc: true, _submitted: { createdBy: true } },
+            data: { createdBy: { relationTo: 'users', value: 9 } },
+            operation: 'update',
+            overrideAccess: true,
+            previousValue: undefined,
+            req: req(admin),
+          },
+        ],
+      ],
+    ].flat(),
+  },
+  {
+    name: 'deep collection config read',
+    fn: ({ collection }: any) =>
+      collection.config.versions?.drafts ? collection.config.slug : collection.config.labels.plural,
+    args: [
+      [{ collection: sanitizedCollection }],
+      [{ collection: { config: { ...sanitizedCollection.config, versions: undefined } } }],
+      [{ collection: collectionWithGetter }],
+      [
+        {
+          collection: new (class Collection {
+            config = sanitizedCollection.config
+          })(),
+        },
+      ],
+      [{ collection: { config: Object.create(null) } }],
+    ],
+  },
+  {
+    name: 'field config read (destructured)',
+    fn: ({ field: { admin: fieldAdmin, name }, value }: any) =>
+      fieldAdmin?.readOnly ? `${name}:${value}` : (fieldAdmin?.position ?? 'main'),
+    args: [
+      [{ field: { admin: { readOnly: true }, hooks: { a: [() => 1] }, name: 'title' }, value: 1 }],
+      [{ field: { admin: { position: 'sidebar' }, name: 'title', type: 'text' }, value: 2 }],
+      [{ field: { name: 'x' }, value: undefined }],
+      [{ field: { admin: [true], name: 'y' }, value: 3 }],
+    ],
+  },
+  {
+    name: 'deep data paths',
+    fn: ({ data, siblingData }: any) =>
+      data?.group?.inner?.value > 1 ? data.group.inner.label : (siblingData?.title ?? null),
+    args: [
+      [{ data: { group: { inner: { label: 'L', value: 2 } }, other: big }, siblingData: {} }],
+      [{ data: { group: { inner: { value: 0 } } }, siblingData: { title: 't' } }],
+      [{ data: { group: null }, siblingData: undefined }],
+      [{ data: { group: { inner: [1] } }, siblingData: { title: 'arr' } }],
+      [{ data: undefined, siblingData: { title: 'no data' } }],
+    ],
+  },
+  {
+    name: 'nested destructuring',
+    fn: ({
+      data: {
+        meta: { title },
+      },
+      req: {
+        user: { roles },
+      },
+    }: any) => (roles?.includes('admin') ? (title ?? 'untitled') : null),
+    args: [
+      [{ data: { meta: { title: 't', other: big } }, req: req(admin) }],
+      [{ data: { meta: {} }, req: req(admin) }],
+      [{ data: { meta: { title: 't' } }, req: req(editor) }],
+      [{ data: { meta: null }, req: req(admin) }],
+    ],
+  },
+  {
+    name: 'parameter not destructured',
+    fn: (args: any) => args.operation === 'update' && Boolean(args.data?.meta?.title),
+    args: [
+      [{ data: { meta: { title: 'm' }, other: big }, operation: 'update', req: req(null) }],
+      [{ data: { meta: {} }, operation: 'update' }],
+      [{ data: undefined, operation: 'create' }],
+    ],
+  },
+  {
+    name: 'destructured through a local',
+    fn: (args: any) => {
+      const {
+        data: { meta },
+      } = args
+      const doc = args.originalDoc
+      return meta?.title?.trim() ?? doc?.meta?.title ?? null
+    },
+    args: [
+      [{ data: { meta: { title: ' t ' } }, originalDoc: { meta: { title: 'o' } } }],
+      [{ data: { meta: {} }, originalDoc: { meta: { title: 'o' }, other: big } }],
+      [{ data: {}, originalDoc: undefined }],
+    ],
+  },
+  {
+    name: 'parameter passed whole to a helper',
+    fn: ({ data, req: _req, siblingData }: any) => hasTitle(data) && Boolean(siblingData?.x?.y),
+    args: [
+      [{ data: { title: 'a', other: big }, req: req(admin), siblingData: { x: { y: 1 } } }],
+      [{ data: {}, siblingData: { x: { y: 1 } } }],
+      [{ data: { title: 'a' }, siblingData: { x: null } }],
+    ],
+  },
+  {
+    name: 'validator options read deep',
+    fn: (value: any, { data, siblingData }: any) =>
+      value === data?.a?.b ? true : (siblingData?.c?.message ?? value),
+    args: [
+      [1, { data: { a: { b: 1 } }, req: req(null), siblingData: {} }],
+      [2, { data: { a: { b: 1 } }, siblingData: { c: { message: 'no' } } }],
+      [{ x: 1 }, { data: { a: {} }, siblingData: { c: {} } }],
+    ],
+  },
   // Rejected shapes.
   {
     name: 'req.payload call',
@@ -461,7 +649,70 @@ const strictEqual = (a: unknown, b: unknown): boolean => {
   )
 }
 
-const runJs = async (fn: Function, args: unknown[]) => {
+type JsOutcome = { error: unknown; ok: false } | { ok: true; value: unknown }
+
+/**
+ * Why evaluating `compiled` on the part of `args` that `reqReads` / `argReads` report is not
+ * exact, or `undefined`: where the whole snapshot evaluates, the part must too, to the same value
+ * (the analysis may not leave out a read), and wherever the part evaluates (also where the whole
+ * snapshot bails: an accessor it would make opaque), the JS result. The lanes' JSON text
+ * (`argsSnapshotText`) evaluates like the snapshot objects.
+ */
+const partFailure = (
+  compiled: { argKeys: (null | string[])[]; id: number },
+  args: unknown[],
+  js: JsOutcome,
+  reqReads: CaptureSpec[],
+  argReads: ArgSpec[],
+) => {
+  const fnIr = getFnIr()
+  const value = (result: CompiledResult | null | string) =>
+    typeof result === 'string' || result === null
+      ? { bail: String(result) }
+      : { value: fnIr.fnIrResultToJs(result) }
+  const whole = value(fnIr.fnIrEvaluate(compiled.id, snapshotArgs(args, compiled.argKeys)))
+  const part = value(
+    fnIr.fnIrEvaluate(compiled.id, snapshotArgs(args, compiled.argKeys, reqReads, argReads)),
+  )
+  const partText = value(
+    fnIr.fnIrEvaluateText(
+      compiled.id,
+      argsSnapshotText(args, compiled.argKeys, undefined, reqReads, argReads),
+    ),
+  )
+  if ('bail' in part !== 'bail' in partText || !strictEqual(part.value, partText.value)) {
+    return `text ${JSON.stringify(partText)} / snapshot ${JSON.stringify(part)}`
+  }
+  if ('value' in whole && !('value' in part && strictEqual(part.value, whole.value))) {
+    return `part ${JSON.stringify(part)} / whole ${JSON.stringify(whole)}`
+  }
+  if ('value' in part && !(js.ok && strictEqual(part.value, js.value))) {
+    return `part ${JSON.stringify(part)} / js ${js.ok ? JSON.stringify(js.value) : 'threw'}`
+  }
+  return undefined
+}
+
+/**
+ * Specs that each drop one read of `spec` (a member and what is below it, or a whole use made a
+ * test of presence), for the mutant check.
+ */
+const specMutants = (spec: ArgSpec): { mutant: ArgSpec; what: string }[] => {
+  if (spec === true) {
+    return [{ mutant: {}, what: 'whole -> presence' }]
+  }
+  return Object.entries(spec).flatMap(([key, sub]) => [
+    { mutant: omitKey(spec, key), what: `drops ${key}` },
+    ...specMutants(sub).map(({ mutant, what }) => ({
+      mutant: { ...spec, [key]: mutant },
+      what: `${key}: ${what}`,
+    })),
+  ])
+}
+
+const omitKey = (spec: CaptureSpec, key: string): CaptureSpec =>
+  Object.fromEntries(Object.entries(spec).filter(([k]) => k !== key))
+
+const runJs = async (fn: Function, args: unknown[]): Promise<JsOutcome> => {
   try {
     return { ok: true as const, value: await fn(...args) }
   } catch (error) {
@@ -572,33 +823,88 @@ test.suite('fn-compile corpus', {}, () => {
     }
   })
 
-  test('should evaluate on the part of req the compiler reports as on the whole snapshot', () => {
-    const fnIr = getFnIr()
-    let reduced = 0
+  test('should evaluate on the part of the arguments the compiler reports as on the whole snapshot', async () => {
+    let reducedReq = 0
+    let reducedArgs = 0
     for (const c of cases) {
       const compiled = compileFunction(c.fn, c.name)
       if (!compiled.ok) {
         continue
       }
       for (const args of c.args) {
-        const whole = fnIr.fnIrEvaluate(compiled.id, snapshotArgs(args, compiled.argKeys))
-        const part = fnIr.fnIrEvaluate(
-          compiled.id,
-          snapshotArgs(args, compiled.argKeys, compiled.reqReads),
+        const failure = partFailure(
+          compiled,
+          args,
+          await runJs(c.fn, args),
+          compiled.reqReads,
+          compiled.argReads,
         )
-        const describe = (result: unknown) => (typeof result === 'string' ? result : 'a value')
-        expect(typeof part, `${c.name}: ${describe(part)} / ${describe(whole)}`).toBe(typeof whole)
-        if (typeof whole !== 'string' && typeof part !== 'string') {
-          expect(strictEqual(fnIr.fnIrResultToJs(part), fnIr.fnIrResultToJs(whole)), c.name).toBe(
-            true,
-          )
-        }
+        expect(failure, c.name).toBeUndefined()
       }
       if (compiled.reqReads.some((spec) => spec !== capturedRequest)) {
-        reduced++
+        reducedReq++
+      }
+      if (compiled.argReads.some((spec) => spec !== true)) {
+        reducedArgs++
       }
     }
-    expect(reduced).toBeGreaterThan(10)
+    expect(reducedReq).toBeGreaterThan(10)
+    expect(reducedArgs).toBeGreaterThan(20)
+  })
+
+  test('should catch an analysis that drops a read (mutants of the reported parts)', async () => {
+    let mutants = 0
+    const survivors: string[] = []
+    for (const c of cases) {
+      const compiled = compileFunction(c.fn, c.name)
+      if (!compiled.ok) {
+        continue
+      }
+      const js = await Promise.all(c.args.map((args) => runJs(c.fn, args)))
+      const text = (args: unknown[], reqReads: CaptureSpec[], argReads: ArgSpec[]) =>
+        argsSnapshotText(args, compiled.argKeys, undefined, reqReads, argReads)
+      const variants = [
+        ...compiled.argReads.flatMap((spec, i) =>
+          specMutants(spec).map(({ mutant, what }) => ({
+            argReads: compiled.argReads.map((s, j) => (j === i ? mutant : s)),
+            reqReads: compiled.reqReads,
+            what: `argument ${i}: ${what}`,
+          })),
+        ),
+        ...compiled.reqReads.flatMap((spec, i) =>
+          // the whole capture is no report of reads (a use of `req` as a whole value)
+          (spec === capturedRequest ? [] : specMutants(spec)).map(({ mutant, what }) => ({
+            argReads: compiled.argReads,
+            reqReads: compiled.reqReads.map((s, j) =>
+              j === i ? (mutant === true ? capturedRequest : mutant) : s,
+            ),
+            what: `req of argument ${i}: ${what}`,
+          })),
+        ),
+      ]
+      for (const variant of variants) {
+        // equivalent on these arguments: the mutant snapshots the same
+        if (
+          c.args.every(
+            (args) =>
+              text(args, variant.reqReads, variant.argReads) ===
+              text(args, compiled.reqReads, compiled.argReads),
+          )
+        ) {
+          continue
+        }
+        mutants++
+        const isKilled = c.args.some(
+          (args, k) =>
+            partFailure(compiled, args, js[k]!, variant.reqReads, variant.argReads) !== undefined,
+        )
+        if (!isKilled) {
+          survivors.push(`${c.name}: ${variant.what}`)
+        }
+      }
+    }
+    expect(survivors).toEqual([])
+    expect(mutants).toBeGreaterThan(40)
   })
 
   test('should de-optimise a function whose captured binding was reassigned (guard mode)', async () => {
@@ -728,6 +1034,18 @@ test.suite('fn-compile corpus', {}, () => {
       [new Proxy({ req: requests[3] }, {})],
       [{ 1: 'one', a: 'a', __proto__: { b: 'inherited' } }],
     ]
+    const argSpecs: ArgSpec[][] = [
+      [true, true],
+      [{}, {}],
+      [
+        { data: true, req: {} },
+        { data: { title: true, n: {} }, req: true },
+      ],
+      [{ data: { title: {}, missing: { deep: true } }, id: {}, slug: true }],
+      [{ a: true, b: { x: true }, 1: true }, { data: { a: { b: true } } }],
+      [JSON.parse('{"__proto__":true,"a":{}}')],
+      [{ data: { deep: { 0: true } }, req: { user: true } }],
+    ]
     for (const keys of argKeys) {
       for (const list of args) {
         expect(argsSnapshotText(list, keys)).toBe(
@@ -737,6 +1055,11 @@ test.suite('fn-compile corpus', {}, () => {
         expect(argsSnapshotText(list, keys, undefined, reqReads)).toBe(
           JSON.stringify(encodeSnapshot(snapshotArgs(list, keys, reqReads))),
         )
+        for (const argReads of argSpecs) {
+          expect(argsSnapshotText(list, keys, undefined, reqReads, argReads)).toBe(
+            JSON.stringify(encodeSnapshot(snapshotArgs(list, keys, reqReads, argReads))),
+          )
+        }
       }
     }
   })

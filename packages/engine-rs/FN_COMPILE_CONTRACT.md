@@ -44,6 +44,21 @@ const compiled = compileFunction(collection.config.access.read, 'collections.pos
   plus its access function's part). Exactness does not rest on the analysis: the snapshot is
   partial, so a read of anything it leaves out bails (the corpus checks every case evaluates on
   its part exactly as on the whole snapshot).
+- `argReads[i]` (WP-BL): what the function reads of argument `i` itself, by the same rules and from
+  the same read paths (`Analysis::arg_reads`, `compile::arg_capture`): `true` when it may read any
+  of it, else the members it reads, each `true` or its own spec (`{}`: only its presence is
+  tested). `[{ collection: {}, context: true, data: { createdBy: true }, operation: true, ... }]`
+  for Payload's `setCreatedBy`, which tests `collection` and passes `context` / `req` to helpers.
+  Every snapshot of arguments (`snapshotArgs` / `argsSnapshotText`: the call-site guard's
+  verification, `evaluateOnLane`, `evaluateCompiled`) holds only that part: a member the function
+  does not read is left out, a destructured or non-destructured args object becomes partial when
+  something is left out, and below a member a spec object is a partial snapshot of a plain
+  object's own data properties (any other value copied whole), as for `req`. The fused writes'
+  prepare request carries the union of its functions' `reqReads` (`WritePlanResult.requestSpec`).
+  As for `req`, exactness does not rest on the analysis: a read outside the snapshot bails (the
+  corpus evaluates every case on its reported part and on the whole snapshot, and requires that
+  dropping any one read of a report fails it). `PAYLOAD_RS_FN_ARG_READS=off` copies every argument
+  whole (the guard also `req`; perf variant `rs-arg-reads-off`).
 - Collection / global access in a sanitized config is Payload's `withBaseAccess` wrapper (async,
   reads `req.payload.config.baseAccess`); it compiles together with the user's function it wraps.
   Inherited `readVersions` wrappers (`createInheritedReadVersionsAccess`) do not compile (`delete`

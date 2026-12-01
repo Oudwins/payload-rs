@@ -82,7 +82,10 @@ export const evaluateCompiled = (
     return { ok: false, reason: entry ? entry.reason : 'not compiled' }
   }
   const fnIr = getFnIr()
-  const result = fnIr.fnIrEvaluate(entry.id, snapshotArgs(args, entry.argKeys))
+  const result = fnIr.fnIrEvaluate(
+    entry.id,
+    snapshotArgs(args, entry.argKeys, entry.reqReads, entry.argReads),
+  )
   if (typeof result === 'string') {
     return { ok: false, reason: result }
   }
@@ -135,7 +138,13 @@ export const evaluateOnLane = (
   const outcome = fnIr.fnIrLaneEvaluateText(
     entry.id,
     target.entry.id,
-    argsSnapshotText(target.args, target.entry.argKeys, requestText, target.reqReads),
+    argsSnapshotText(
+      target.args,
+      target.entry.argKeys,
+      requestText,
+      target.reqReads,
+      target.entry.argReads,
+    ),
   )
   if (outcome === null) {
     return { ok: false, reason: 'deoptimized' }
@@ -149,7 +158,7 @@ export const evaluateOnLane = (
   if (outcome === true) {
     const result = fnIr.fnIrEvaluate(
       target.entry.id,
-      snapshotArgs(target.args, target.entry.argKeys, target.reqReads),
+      snapshotArgs(target.args, target.entry.argKeys, target.reqReads, target.entry.argReads),
     )
     return typeof result === 'string'
       ? { ok: false, reason: `bail:${result}` }

@@ -1,3 +1,5 @@
+import type { CaptureSpec } from '../compile/snapshot.js'
+
 import { defaultFieldValidators } from '../../../payload/src/fields/config/defaultFieldValidators.js'
 import { payloadOwnFunctions } from '../../../payload/src/fields/config/payloadOwnFunctions.js'
 import { slug, validations } from '../../../payload/src/fields/validations.js'
@@ -5,7 +7,14 @@ import { getVersionsMax } from '../../../payload/src/utilities/getVersionsConfig
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
 import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlobalFields.js'
 import { compileFunction } from '../compile/compileFunction.js'
-import { encodeSnapshot, snapshot } from '../compile/snapshot.js'
+import {
+  capturedRequest,
+  encodeSnapshot,
+  internCaptureSpec,
+  isArgReadsOff,
+  snapshot,
+  unionCaptureSpecs,
+} from '../compile/snapshot.js'
 import { isInertTree } from '../fuse/inert.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- sanitized config and mongoose schema shapes */
@@ -29,9 +38,13 @@ export type WritePlanResult =
       duplicateCopy?: boolean
       fieldAccess: FieldAccess[]
       json: string
-      /** A compiled user function of the plan reads `req`: the prepare request carries it. */
-      readsReq: boolean
       reason?: undefined
+      /**
+       * What the plan's compiled user functions read of `req` (the union of their `reqReads`,
+       * conditions' `user`): the prepare request carries that part of it. `undefined`: none reads
+       * it.
+       */
+      requestSpec: CaptureSpec | undefined
       volatile: Volatile[]
       /**
        * The compiled user functions every prepare call uses (fields outside array / block rows):
@@ -131,8 +144,8 @@ type Builder = {
   /** A storage plan (`isStorageOnly`): no hooks, access, defaults or validators. */
   isStorageOnly: boolean
   payload: Any
-  readsReq: boolean
   relations: Set<string>
+  requestSpec: CaptureSpec | undefined
   slug: string
   /**
    * The upload URL hooks' `generateFilePathOrURL` results around the encoded filename, per hook
@@ -183,8 +196,8 @@ export const buildWritePlan = ({
     isStatementsOnly,
     isStorageOnly,
     payload,
-    readsReq: false,
     relations: new Set(),
+    requestSpec: undefined,
     uploadURL: {},
     volatile: [],
     warmup: { hooks: [], validators: [] },
@@ -313,7 +326,7 @@ export const buildWritePlan = ({
       duplicateCopy: builder.duplicateCopy,
       fieldAccess: builder.fieldAccess,
       json,
-      readsReq: builder.readsReq,
+      requestSpec: builder.requestSpec,
       volatile: builder.volatile,
       warmup: builder.warmup,
     }
@@ -805,9 +818,20 @@ const conditionPlan = (builder: Builder, fn: Any) => {
     return ineligible('field:condition:key')
   }
   if (keys.includes('user')) {
-    builder.readsReq = true
+    // the options' `user` is `req.user`
+    const optionReads = compiled.argReads[2]
+    const userReads =
+      optionReads === undefined || optionReads === true ? true : (optionReads.user ?? true)
+    addRequestReads(builder, internCaptureSpec({ user: userReads }))
   }
   return { fn: compiled.id, keys }
+}
+
+/** A compiled user function of the plan reads `spec` of `req`. */
+const addRequestReads = (builder: Builder, spec: CaptureSpec) => {
+  builder.requestSpec = isArgReadsOff
+    ? capturedRequest
+    : unionCaptureSpecs(builder.requestSpec ?? spec, spec)
 }
 
 /** `plan()` with the builder planning the fields of array / block rows. */
@@ -872,7 +896,7 @@ const userFunctionPlan = (
   const props: [string, unknown][] = []
   for (const key of keys) {
     if (key === 'req') {
-      builder.readsReq = true
+      addRequestReads(builder, compiled.reqReads[argIndex] ?? capturedRequest)
     }
     if (operationKeys.has(key)) {
       continue

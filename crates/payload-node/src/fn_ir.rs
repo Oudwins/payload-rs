@@ -109,7 +109,8 @@ pub fn fn_ir_analyze(source: String) -> serde_json::Value {
         free.insert(k.clone(), trie_json(v));
       }
       let req_reads: Vec<_> = a.req_reads.iter().map(compile::req_capture).collect();
-      serde_json::json!({ "free": free, "isAsync": a.is_async, "params": a.params, "argKeys": a.arg_keys, "reqReads": req_reads })
+      let arg_reads: Vec<_> = a.arg_reads.iter().map(compile::arg_capture).collect();
+      serde_json::json!({ "free": free, "isAsync": a.is_async, "params": a.params, "argKeys": a.arg_keys, "reqReads": req_reads, "argReads": arg_reads })
     }
     Err(r) => serde_json::json!({ "reject": r.0 }),
   }
