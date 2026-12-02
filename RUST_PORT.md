@@ -1780,6 +1780,21 @@ per compiled function, on both engines), cores 16-31 (`/tmp/rs-perf-r37`). Value
 - Open levers: the GraphQL execution path (WP-BG, a GraphQL byte lane), the per-read JS around the
   fused call (WP-BE), the hooks shape's non-hook JS (WP-BF).
 
+Measured state (2026-12-02, `eaa186e5`), the same matrix and settings as above (`/tmp/rs-perf-r45`):
+
+| throughput (ts/rs)   | typical      | complex      | hooks       |
+| -------------------- | ------------ | ------------ | ----------- |
+| Local API            | 12.4 (12.3)  | 12.2 (11.1)  | 4.2 (3.1)   |
+| REST                 | 7.7 (8.0)    | 7.1 (6.9)    | 3.8 (2.5)   |
+| GraphQL              | 5.4 (4.3)    | 5.5 (4.5)    | 3.2 (2.9)   |
+
+(in parentheses: `34b5a4ea`). All 54 throughput scenarios: 6.58 (5.71); single requests, all 419
+scenarios: 2.16 (2.07). Single requests still at or below 1.0: `unlock` (0.82-0.99),
+`restoreGlobalVersion` (0.92), `forgotPassword` (0.97-1.00), the hooks shape's bulk update /
+delete, duplicate and `updateGlobal` (0.96-1.03; all on the exact lane), and the pbkdf2-bound
+login / resetPassword (1.00). Open levers: those (WP-BN), the hooks shape's page reads (WP-BO; WP-BF's
+bound 9-11x, now 2.8-3.5x).
+
 ## Layout
 
 ```
