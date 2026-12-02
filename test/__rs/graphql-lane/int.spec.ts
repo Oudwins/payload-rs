@@ -440,6 +440,12 @@ const isProjecting = () =>
   process.env.PAYLOAD_RS_FUSE !== 'off' &&
   process.env.PAYLOAD_RS_GRAPHQL_PROJECT !== 'off'
 
+/**
+ * SQLite's fused target serves no collection with a join field (`posts`: ineligible `joins`), no
+ * global (`global:backend`) and no read of drafts (`draft`): those reads take the exact lane.
+ */
+const isSqlite = (payload: Payload) => payload.db.name === 'sqlite'
+
 const total = (counts: Record<string, number> | undefined) =>
   Object.values(counts ?? {}).reduce((sum, n) => sum + n, 0)
 
@@ -531,6 +537,9 @@ const projectionCases = ({
 
 /** Documents of the byte lane cases: every scalar kind, nulls, nested groups and arrays, locales. */
 const seedMeasures = async (payload: Payload) => {
+  // libsql reads no integer beyond 2^53 - 1 (upstream's create throws its RangeError)
+  const largeInteger = isSqlite(payload) ? 2 ** 53 - 1 : 2 ** 53 + 2
+
   const full = await payload.create({
     collection: 'measures',
     data: {
@@ -543,7 +552,7 @@ const seedMeasures = async (payload: Payload) => {
         deep: { text: 'deep' },
         items: [
           { n: -2147483648, when: '2001-02-03T04:05:06.007Z' },
-          { n: 2 ** 53 + 2, when: null },
+          { n: largeInteger, when: null },
         ],
         level: 2147483647,
       },
@@ -606,10 +615,12 @@ const byteLaneCases = ({
   emptyID,
   fullID,
   idType,
+  isSqlite,
 }: {
   emptyID: number | string
   fullID: number | string
   idType: string
+  isSqlite: boolean
 }): ({ isError?: true; isServed: boolean } & Case)[] => {
   const scalars = `id title count ratio big neg when flag kind kinds labels scores loc data note code localNote createdAt updatedAt`
   const nested = `info { level deep { text } items { n when } } rows { label sub { v } } tab { x }`
@@ -667,7 +678,13 @@ const byteLaneCases = ({
     {
       body: {
         query: `query ($w: Measure_where) { Measures(where: $w) { totalDocs docs { title } } }`,
-        variables: { w: { id: { in: [fullID, emptyID] } } },
+        // numeric ids have no `in` operator in Payload's GraphQL schema
+        variables: {
+          w:
+            typeof fullID === 'number'
+              ? { id: { greater_than_equal: fullID } }
+              : { id: { in: [fullID, emptyID] } },
+        },
       },
       isServed: true,
     },
@@ -710,16 +727,16 @@ const byteLaneCases = ({
     { body: { query: `{ DraftedDocs { docs { title _status } } }` }, isServed: true },
     {
       body: { query: `{ DraftedDocs(draft: true) { totalDocs docs { title _status } } }` },
-      isServed: true,
+      isServed: !isSqlite,
     },
     // a global
     {
       body: { query: `{ Setting { __typename siteName postsPerPage footer { line } } }` },
-      isServed: true,
+      isServed: !isSqlite,
     },
     {
       body: { query: `{ Posts { totalDocs docs { id title views stage meta } } }` },
-      isServed: true,
+      isServed: !isSqlite,
     },
     // access denied, then granted
     {
@@ -873,7 +890,12 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
           isProjected: projectedBy[index]! > 0,
           query: body.query,
         })),
-      ).toStrictEqual(cases.map(({ body, isProjected }) => ({ isProjected, query: body.query })))
+      ).toStrictEqual(
+        cases.map(({ body, isProjected }) => ({
+          isProjected: isProjected && !isSqlite(payload),
+          query: body.query,
+        })),
+      )
     }
   })
 
@@ -906,7 +928,7 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
 
     // the registry is written directly: the engine projects whenever the fused lanes serve the
     // reads; shadow mode returns the exact lane's whole result
-    const isFused = isFastPathOn() && process.env.PAYLOAD_RS_FUSE !== 'off'
+    const isFused = isFastPathOn() && process.env.PAYLOAD_RS_FUSE !== 'off' && !isSqlite(payload)
 
     expect(wholePage.projected + wholeDoc.projected).toBe(0)
     expect(projectedPage.projected + projectedDoc.projected).toBe(isFused ? 2 : 0)
@@ -930,7 +952,7 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
     const { emptyID, fullID } = await seedMeasures(payload)
     const handler = GRAPHQL_POST(payload.config)
     const idType = typeof fullID === 'number' ? 'Int' : 'String'
-    const cases = byteLaneCases({ emptyID, fullID, idType })
+    const cases = byteLaneCases({ emptyID, fullID, idType, isSqlite: isSqlite(payload) })
     const servedBy = cases.map(() => 0)
     const diffsBefore = fuseStats.diffs
     const errorLog = console.error
