@@ -792,8 +792,11 @@ each relationship field resolves itself.
   one locale (every `locale` argument equal to the request's: the nested finds read at it), and
   each related collection one the population lane serves without `overrideAccess` (`relatedEntry`:
   fused plan, no hooks, no `defaultSort`, compiled or default read access, compiled field access,
-  compiled read access of its join fields' collections; the keys' `select` is `undefined`, never
-  `defaultPopulate`).
+  compiled read access of its join fields' collections, the config passing the join query checks
+  of section 8; the keys' `select` is `undefined`, never `defaultPopulate`). The joined
+  collections' access is not predicted (`fusedJoinQuery({ predict: 'unused' })`): the nested finds
+  pass `joins: false` to the database, so its result changes nothing the read returns; the core
+  evaluates it where each nested find runs (guard sampling) with any result accepted.
 - **The request** adds `"gpop"` (section 9's `related` entries with `drafts`, the nested finds'
   `req` / `locale`, `joins: false`, and an `accessReq` snapshot for the related access functions)
   and `"grel"`: `{ s: [[draft, fallbackLocale argument (JSON) | null], ...] (per field node), f:
@@ -812,7 +815,9 @@ each relationship field resolves itself.
   nested finds, the text is `#[fallbackLocale, ...]\n` + body: JS replays each nested find
   (`req.transactionID = null`, `createPayloadRequest({ depth: 0, fallbackLocale, locale, req })`)
   on the dataloader's request and sends the body. The dataloader is not primed: nothing reads it
-  after the response.
+  after the response. In shadow mode (`PAYLOAD_RS_GRAPHQL_BYTES=shadow`) nothing is replayed:
+  graphql-js then runs the request from the request as it was (a replayed `fallbackLocale` would
+  reach its root read through the root resolver's proxy).
 - **Proof**: test/\_\_rs/graphql-lane `should answer relationship selections from the byte lane
   like upstream` (30 requests through the lane, the fast path without it and upstream's path:
   status, headers and body equal; the related collections' recorded access calls equal; per
@@ -820,4 +825,4 @@ each relationship field resolves itself.
   `off`, `PAYLOAD_RS_FUSE=shadow` / `off`, `PAYLOAD_ENGINE=ts`). Mutants fail it: hasMany in item
   order, cache hits dropped, a missing document as its id, the union's first member for every
   value, the read access ignored, the nested finds' `afterRead` with the operation's fallback, the
-  loads' `draft` without `req.query.draft`.
+  loads' `draft` without `req.query.draft`, the replay in shadow mode.
