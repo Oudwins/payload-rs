@@ -1658,6 +1658,102 @@ Scenarios whose interval lay below 1 (typical `count where` 0.87 [0.78-0.97], co
     once under load and was identical on its rerun alone), 0 lane differences. PostgreSQL 131/135
     (test/cli by path, the three absent emulators). Packaging: OK.
 
+WP-BK (2026-12-02), the GraphQL byte lane's relationship and upload fields (MongoDB, 1k posts,
+cores 16-31, `--warmup 40`, runs in `/tmp/rs-heavy.sh` slots, on `7eb9289d`):
+
+- **Landed** (FUSE_CONTRACT.md section 14, RUST_HTTP_LANES.md section 8;
+  `PAYLOAD_RS_GRAPHQL_RELATIONS=off`, perf variant `rs-graphql-relations-off`):
+  - packages/graphql: the relationship and upload resolvers (and a polymorphic field's union
+    `resolveType`) register themselves in `payloadResolvers`; `byteLane.ts` plans them (`"r"`
+    entries, `"u"` unions completed per member type, fragments on the union or a member) and
+    coerces their arguments per request with graphql-js' `getArgumentValues`.
+  - src/fuse/graphqlRelations.ts: the related collections (`relatedEntry` without
+    `overrideAccess`, keys without `select`), the per-request key inputs (`draft`, the
+    `fallbackLocale` arguments, their sanitized values) and the replay of the nested finds'
+    request mutations on the dataloader's request (the root resolver's `isolateObjectProperty`
+    target); hook in src/fuse/index.ts: `fusedGraphQLBytes` takes `relations`, appends the request
+    parts and settles the body (about 15 lines); `noteAccessWhereBail` on its bails.
+  - crates/payload-fuse `graphql.rs`: the response with a hole per relationship, a dataloader of
+    the call, one batch per level run like `batchAndLoadDocs` (section 9's nested finds without
+    population, `afterRead` with the sanitized fallback), hasMany in the order the loads settle
+    (fresh keys of the batch in item order, then cache hits), polymorphic `{ relationTo, value }`.
+  - Join fields of related collections: their access is not predicted in TS for these loads
+    (`fusedJoinQuery({ predict: 'unused' })`, `JoinAccess.expected` optional in the core): the
+    loads pass `joins: false`, the core evaluates the function where each nested find runs. A
+    first measurement predicted it per request (about 150 µs of JS: complex `Post by id` x64 was
+    0.87x of `off`); without the prediction it is 1.15x.
+  - Found while proving it: the resolvers' keys read the root resolver's proxy, the nested finds
+    change the proxy's target, so the keys never see the nested finds' `fallbackLocale`; and in
+    shadow mode a replay would reach graphql-js' root read, so it is skipped there. Both have
+    cases in the spec that fail without the fix.
+- **Not served** (graphql-js runs, nothing observable before): related collections with hooks,
+  uncompiled access (recorded user access), `defaultSort`, custom ID types (MongoDB), drafts read
+  with `draft`, a load at another locale, a hasMany past the first level sharing a key new to its
+  batch with another field (`graphql:rel:order`), a join field selected on the related type, a
+  `relationTo` outside the union, ids of the wrong type, and section 13's exclusions.
+- **Proof**: test/\_\_rs/graphql-lane, 13 tests (1 new: 30 requests through the lane, the fast
+  path without it and upstream's path; status, headers and body equal; the recorded access calls
+  equal; per request whether the lane served it): single and hasMany (duplicates, a deleted id,
+  none), four levels, a cycle, a group's relationship, a global's, aliases, the same field twice,
+  named and inline fragments, polymorphic single and hasMany with `__typename` and fragments on
+  members and the union, read access as a where / denied / default (anonymous and authenticated)
+  / denied in German, compiled field access, recorded access (bails), locales (the request's, an
+  equal argument, another locale, `fallbackLocale: none` at the root and per field, through
+  variables), uploads, drafts (`draft: true` and the root's `draft: true` read as `draft` by the
+  loads), a related collection with a join field. All 13 pass on the default engine,
+  `PAYLOAD_RS_GRAPHQL_BYTES=shadow` / `off`, `PAYLOAD_RS_FUSE=shadow` / `off` and
+  `PAYLOAD_ENGINE=ts`. Mutants fail it: hasMany in item order, cache hits dropped, a missing
+  document as its id, the union's first member for every value, the read access ignored, the
+  nested finds' `afterRead` with the operation's fallback, the loads' `draft` without
+  `req.query.draft`, the replay in shadow mode.
+- **Upstream GraphQL files in shadow** (`PAYLOAD_RS_GRAPHQL_BYTES=shadow`, the 23 files that use
+  GraphQL incl. test/graphql, collections-graphql, fields / select graphql-select, dataloader;
+  test/relationships uses none): 22/23 clean (plugin-import-export: the absent emulator), 13
+  requests served and compared, 0 divergences. Most of their queries stay ineligible for other
+  reasons (several root fields 102, mutations 61, other root resolvers 25, join resolvers,
+  blocks, rich text); relationship bails: `graphql:rel:draft` 2, `graphql:rel:unserved` 1.
+- **Profiles** (inspector at 100 µs, `GraphQL Post by id` x64, µs of JS thread per request,
+  `rs-graphql-relations-off` -> rs): typical 434 -> 347, complex 541 -> 462. Gone: graphql-js
+  execution (56 / 123 µs), the dataloader's nested `payload.find` through the fused lane (38 / 56)
+  and `findLocal`; added: `graphQLRelationsRequest` (21 / 31). Left on complex: the root read's
+  MongoDB encoding (71).
+- **Measured** (3 interleaved rounds of ts / rs / rs-graphql-relations-off in one perf run,
+  `.rs-runs/perf/wpbk2`, ratio with the 95% interval over rounds; `rs-graphql-relations-off` is
+  `7eb9289d`'s behaviour: relationship fields ineligible when the plan is built):
+
+| scenario                       | typical rs / off | complex rs / off | typical ts / rs | complex ts / rs |
+| ------------------------------ | ---------------- | ---------------- | --------------- | --------------- |
+| GraphQL Post by id x8          | 1.22 [1.16-1.28] | 1.16 [1.11-1.22] | 4.99 (off 4.10) | 4.23 (off 3.64) |
+| GraphQL Post by id x64         | 1.20 [1.10-1.32] | 1.15 [1.08-1.23] | 5.77 (off 4.80) | 4.84 (off 4.20) |
+| query Posts with author        | 1.10 [1.08-1.11] | 1.10 [1.05-1.15] | 2.33 (off 2.13) | 2.40 (off 2.19) |
+| query Post by id               | 1.02 [0.99-1.05] | 0.98 [0.92-1.05] | 2.30 (off 2.25) | 1.99 (off 2.02) |
+| throughput geomean (4)         | 1.10 [1.06-1.14] | 1.08 [1.03-1.11] | 6.20 (off 5.62) | 6.36 (off 5.93) |
+| GraphQL geomean (13 / 15)      | 1.00 [0.95-1.04] | 1.02 [1.00-1.03] | 2.21 (off 2.22) | 2.04 (off 2.01) |
+
+The hooks shape is unchanged (rs / off throughput 1.00 [0.94-1.06], GraphQL 0.99 [0.97-1.02]):
+its posts have read hooks, so the root read is not served. A single `Post by id` stays where it
+was: its two reads are sequential either way, and the JS saved per request is about a tenth of
+its latency.
+
+- **Next lever**: the complex shape's root read encodes its MongoDB request for 71 µs of the 462
+  (WP-BE's area); a single `Post by id` waits for two sequential reads, which only a combined
+  read (the root and its relationships in one round trip) would shorten.
+- **Verification** (final tree, my mongod with a 256M cache, `--jobs 2`, cores 16-31):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch / corpus: 33/33, 6/6, 19/19, 47/47,
+    9/9, 49/49. Parity 503/503 in 3 of 3 runs. Lane suites (fuse-writes-lane, fuse-access,
+    fuse-populate, fuse-globals, fuse-hooks, fuse-auth, fuse-hooked-writes, graphql-lane):
+    208/208, with and without `--fuse shadow --fuse-writes shadow`. Default-path check: OK. tsc:
+    only the known errors in src/.
+  - MongoDB `--engine default`: 130/135 clean: test/cli (the worktree path), hmr and the absent
+    emulators (import-export, azure, gcs); create-payload-app clean on its solo rerun; 10,153 fused
+    read hits.
+  - The same with `--fuse shadow --fuse-writes shadow`: 130/135, the same five, 0 lane
+    differences.
+  - SQLite `--engine default` and `--fuse shadow`: 133/135 identical by repo-relative path each
+    (test/cli by the path, create-payload-app failed -> passed), 0 lane differences. PostgreSQL:
+    131/135 clean (test/cli and the absent emulators).
+  - Shadow 8/8 files, 22,519 calls, 0 divergences. Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
