@@ -545,7 +545,7 @@ pub(crate) fn nested_join_access(
   let result = payload_fn_ir::evaluate(join.id, &[args])
     .map_err(|bail| Bail::new(format!("populate:joins:access:bail:{}", bail.reason())))?;
   let value = result.to_js_val().ok_or_else(|| Bail::new("populate:joins:access:result"))?;
-  if write::to_json(&value)? != join.expected {
+  if join.expected.as_ref().is_some_and(|expected| write::to_json(&value).as_ref() != Ok(expected)) {
     return Err(Bail::new("populate:joins:access:changed"));
   }
   Ok(())

@@ -25,7 +25,7 @@ import { isAcceptedWhere } from './where.js'
 type Any = any
 
 /** A joined collection's read access the sanitization evaluated, in its order. */
-export type JoinAccess = { fn: unknown; result: unknown; slug: string }
+export type JoinAccess = { fn: unknown; result?: unknown; slug: string }
 
 /** Whether `sanitizeJoinQuery` has join fields to sanitize (polymorphic joins are ineligible). */
 export const hasJoins = (collectionConfig: Any) =>
@@ -54,8 +54,12 @@ export const fusedJoinQuery = ({
   joins: unknown
   overrideAccess: boolean
   payload: Any
-  /** population's nested finds: evaluated again natively where each one runs */
-  predict: boolean
+  /**
+   * population's nested finds: evaluated again natively where each one runs; `'unused'`: the
+   * GraphQL relationship loads' nested finds, which pass `joins: false` to the database (the
+   * results change nothing but the join query, so only the core evaluates them)
+   */
+  predict: 'unused' | boolean
   req: Any
 }) => {
   if (joins === false) {
@@ -66,6 +70,10 @@ export const fusedJoinQuery = ({
   try {
     sanitize({
       accessResult: (joinCollectionConfig) => {
+        if (predict === 'unused') {
+          access.push({ slug: joinCollectionConfig.slug, fn: joinCollectionConfig.access?.read })
+          return true
+        }
         const result = evaluateAccess(joinCollectionConfig, req, predict)
         access.push({
           slug: joinCollectionConfig.slug,

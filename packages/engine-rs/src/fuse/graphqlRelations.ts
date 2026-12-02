@@ -225,8 +225,15 @@ export const settleGraphQLRelations = (
   return result.subarray(end + 1)
 }
 
-/** The nested finds' request mutations, from their keys' `fallbackLocale`s (`head`, JSON). */
+/**
+ * The nested finds' request mutations, from their keys' `fallbackLocale`s (`head`, JSON). Not in
+ * the byte lane's shadow mode (`PAYLOAD_RS_GRAPHQL_BYTES=shadow`): graphql-js then runs the request
+ * and its own loads make them, from the request as it was.
+ */
 const replayNestedFinds = (head: string, { locale, payload, req }: RelationsContext) => {
+  if (process.env.PAYLOAD_RS_GRAPHQL_BYTES === 'shadow') {
+    return
+  }
   const fallbacks: Any[] = JSON.parse(head)
   for (const fallbackLocale of fallbacks) {
     req.transactionID = null

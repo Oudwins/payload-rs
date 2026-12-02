@@ -834,6 +834,7 @@ const seedRelations = async (payload: Payload) => {
     payload.create({ collection: 'reviews', data, overrideAccess: true })
   const first = await review({
     title: 'first',
+    summary: 'english summary',
     author: await firstOf('authors'),
     // the document with a newer draft
     draftedDoc: await firstOf('drafted'),
@@ -872,6 +873,11 @@ const seedRelations = async (payload: Payload) => {
   // relationships to a document deleted afterwards (the ids stay)
   await review({ title: 'fourth', people: [gone.id, ann.id], person: gone.id })
   await payload.delete({ id: gone.id, collection: 'people', overrideAccess: true })
+  await payload.updateGlobal({
+    slug: 'settings',
+    data: { featured: [cy.id, ann.id, cy.id] },
+    overrideAccess: true,
+  })
   return { annID: ann.id, firstID: first.id }
 }
 
@@ -972,6 +978,14 @@ const relationCases = ({
     body: { query: `{ Reviews { docs { person(locale: en) { bio } } } }` },
     isServed: true,
   },
+  // the root's own localized field next to the loads, whose nested finds change the request's
+  // `fallbackLocale` (in shadow mode graphql-js then answers from the request as it was)
+  {
+    body: {
+      query: `{ Reviews(locale: de) { docs { summary person(fallbackLocale: none) { name } } } }`,
+    },
+    isServed: true,
+  },
   // the loads' nested finds sanitize the request's `fallbackLocale` (none: the default locale)
   {
     body: { query: `{ Reviews(locale: de) { docs { people { name bio } } } }` },
@@ -1029,6 +1043,11 @@ const relationCases = ({
   {
     body: { query: `{ Reviews(draft: true) { docs { draftedDoc { title } } } }` },
     isServed: false,
+  },
+  // a global's relationship
+  {
+    body: { query: `{ Setting { siteName featured { name friend { name } } } }` },
+    isServed: true,
   },
 ]
 

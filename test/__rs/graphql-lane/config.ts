@@ -224,6 +224,7 @@ export const collections: CollectionConfig[] = [
     access: { read: () => true },
     fields: [
       { name: 'title', type: 'text' },
+      { name: 'summary', type: 'text', localized: true },
       { name: 'person', type: 'relationship', relationTo: 'people' },
       { name: 'people', type: 'relationship', hasMany: true, relationTo: 'people' },
       { name: 'subject', type: 'relationship', relationTo: ['people', 'labels'] },
@@ -276,6 +277,7 @@ export const globals: GlobalConfig[] = [
       { name: 'siteName', type: 'text' },
       { name: 'postsPerPage', type: 'number' },
       { name: 'footer', type: 'group', fields: [{ name: 'line', type: 'text' }] },
+      { name: 'featured', type: 'relationship', hasMany: true, relationTo: 'people' },
     ],
   },
 ]

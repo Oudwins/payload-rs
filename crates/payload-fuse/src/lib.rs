@@ -324,7 +324,11 @@ fn decode_join_access(value: &JsVal) -> FuseResult<Vec<backend::JoinAccess>> {
     .map(|item| {
       let id = item.get("id").as_num().filter(|n| *n >= 0.0 && n.fract() == 0.0).ok_or_else(bad)? as u32;
       let slug = item.get("slug").as_str().ok_or_else(bad)?.to_string();
-      Ok(backend::JoinAccess { id, slug, expected: write::to_json(item.get("result"))? })
+      let expected = match item.get("result") {
+        JsVal::Undefined => None,
+        result => Some(write::to_json(result)?),
+      };
+      Ok(backend::JoinAccess { id, slug, expected })
     })
     .collect()
 }

@@ -130,8 +130,9 @@ pub struct JoinAccess {
   pub id: payload_fn_ir::FnId,
   /// the joined collection (`executeAccess`'s `slug`)
   pub slug: String,
-  /// the result the join stages hold, as the core writes it (`write::to_json`)
-  pub expected: String,
+  /// the result the join stages hold, as the core writes it (`write::to_json`); `None`: no join
+  /// stages read it (the GraphQL relationship loads pass `joins: false`), any result reads
+  pub expected: Option<String>,
 }
 
 /// A job of one fused operation: everything after the request was decoded, run with the

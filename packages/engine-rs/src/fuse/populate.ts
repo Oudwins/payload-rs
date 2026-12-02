@@ -339,7 +339,7 @@ export const relatedEntry = ({
       joins: undefined,
       overrideAccess,
       payload,
-      predict: true,
+      predict: isGraphQL ? 'unused' : true,
       req,
     })
     if (typeof joinQuery === 'string') {
