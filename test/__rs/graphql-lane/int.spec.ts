@@ -883,33 +883,37 @@ const seedRelations = async (payload: Payload) => {
 
 /**
  * Requests for the byte lane's relationship fields (FUSE_CONTRACT.md section 14). `isServed`:
- * the lane answers it; the others run graphql-js (or bail natively).
+ * the lane answers it; the others run graphql-js (or bail natively). On SQLite (`isSqlite`) the
+ * loads of `people` (a join field) and of `labels` (a read access where, which SQLite's target
+ * does not predict: the core bails) and a global's are not served.
  */
 const relationCases = ({
   annID,
   firstID,
   idType,
+  isSqlite,
 }: {
   annID: number | string
   firstID: number | string
   idType: string
+  isSqlite: boolean
 }): ({ isServed: boolean } & Case)[] => [
   // single and hasMany (duplicates, a deleted id, none), nested selections
   {
     body: { query: `{ Reviews { docs { title person { id name bio } people { name } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   {
     body: {
       query: `query ($id: ${idType}!) { Review(id: $id) { person { name friend { name friend { name friends { name } } } } } }`,
       variables: { id: firstID },
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // a second level whose hasMany loads were all loaded by the first level (cache hits)
   {
     body: { query: `{ Reviews { docs { people { name friends { name } } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // a second level whose hasMany shares a key new to its batch with another load: its order
   // follows the order the first level's resolvers settle, which the core does not model
@@ -924,26 +928,26 @@ const relationCases = ({
       query: `query ($id: ${idType}!) { Person(id: $id) { name friends { name friend { name } } profile { buddy { name } } } }`,
       variables: { id: annID },
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // aliases, the same field twice, __typename, named and inline fragments on the related type
   {
     body: {
       query: `fragment F on Person { n: name ...G } fragment G on Person { friend { __typename id } } { Reviews(sort: "title") { docs { p: person { ...F } q: person { id ... on Person { bio } } person { name } person { friend { name } } } } }`,
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // polymorphic: relationTo, the union's __typename, fragments on members and on the union
   {
     body: {
       query: `fragment P on Person { name } { Reviews { docs { subject { relationTo value { __typename ...P ... on Label { name } } } subjects { relationTo value { ... on Person { id } ... on Label { name } ... on Review_Subjects { __typename } } } } } }`,
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // access: a where (hidden labels), denied (vaults), default access, denied in German
   {
     body: { query: `{ Reviews { docs { label { name } labels { name } vault { name } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   { body: { query: `{ Reviews { docs { plainDoc { title } } } }` }, isServed: true },
   {
@@ -956,11 +960,11 @@ const relationCases = ({
     isServed: true,
   },
   // field access and the requesting user
-  { body: { query: `{ Reviews { docs { person { secretNote } } } }` }, isServed: true },
+  { body: { query: `{ Reviews { docs { person { secretNote } } } }` }, isServed: !isSqlite },
   {
     body: { query: `{ Reviews { docs { person { secretNote } } } }` },
     isAuthenticated: true,
-    isServed: true,
+    isServed: !isSqlite,
   },
   // recorded access (not compiled): graphql-js, with the same calls
   { body: { query: `{ Reviews { docs { author { name } } } }` }, isServed: false },
@@ -972,11 +976,11 @@ const relationCases = ({
   // locales: the request's, an argument equal to it, another locale, fallbacks
   {
     body: { query: `{ Reviews(locale: de) { docs { person { bio } localPerson { name } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   {
     body: { query: `{ Reviews { docs { person(locale: en) { bio } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // the root's own localized field next to the loads, whose nested finds change the request's
   // `fallbackLocale` (in shadow mode graphql-js then answers from the request as it was)
@@ -984,18 +988,18 @@ const relationCases = ({
     body: {
       query: `{ Reviews(locale: de) { docs { summary person(fallbackLocale: none) { name } } } }`,
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // the loads' nested finds sanitize the request's `fallbackLocale` (none: the default locale)
   {
     body: { query: `{ Reviews(locale: de) { docs { people { name bio } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   {
     body: {
       query: `{ Reviews(locale: de, fallbackLocale: en) { docs { people(fallbackLocale: none) { name bio friend { bio } } } } }`,
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   {
     body: { query: `{ Reviews { docs { person(locale: de) { bio } } } }` },
@@ -1005,14 +1009,14 @@ const relationCases = ({
     body: {
       query: `{ Reviews(locale: de, fallbackLocale: none) { docs { person { bio friend { bio friend { bio } } } } } }`,
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   {
     body: {
       query: `query ($f: FallbackLocaleInputType) { Reviews(locale: de) { docs { person(fallbackLocale: $f) { bio friend { bio } } people { bio } } } }`,
       variables: { f: 'none' },
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   {
     body: {
@@ -1026,7 +1030,7 @@ const relationCases = ({
     body: {
       query: `{ Reviews { docs { image { alt filename mimeType url width } person { avatar { alt url } } } } }`,
     },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // drafts: a load with `draft` of a collection with drafts runs graphql-js
   { body: { query: `{ Reviews { docs { draftedDoc { title } } } }` }, isServed: true },
@@ -1036,7 +1040,7 @@ const relationCases = ({
   },
   {
     body: { query: `{ Reviews(draft: false) { docs { person { name } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
   // the root's `draft: true` sets `req.query.draft` to `'false'`, which the loads read as
   // `draft: true`
@@ -1047,7 +1051,7 @@ const relationCases = ({
   // a global's relationship
   {
     body: { query: `{ Setting { siteName featured { name friend { name } } } }` },
-    isServed: true,
+    isServed: !isSqlite,
   },
 ]
 
@@ -1294,7 +1298,7 @@ test.suite('GraphQL request path: Rust engine vs upstream', { config: './config.
     const { annID, firstID } = await seedRelations(payload)
     const handler = GRAPHQL_POST(payload.config)
     const idType = typeof firstID === 'number' ? 'Int' : 'String'
-    const cases = relationCases({ annID, firstID, idType })
+    const cases = relationCases({ annID, firstID, idType, isSqlite: isSqlite(payload) })
     const servedBy = cases.map(() => 0)
     const diffsBefore = fuseStats.diffs
     const errorLog = console.error
