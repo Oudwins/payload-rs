@@ -1577,6 +1577,87 @@ limit 100` at 0.97 [0.94-1.00], a read these changes do not reach.
     0 lane differences. PostgreSQL: 131/135 (test/cli by path, the three absent emulators).
   - Shadow: 8/8 files, 22,516 calls, 0 divergences. Packaging: OK.
 
+WP-BL (2026-12-02), snapshots of what compiled functions read of every argument (MongoDB, 1k posts,
+cores 16-31, `--warmup 40`, `/tmp/rs-heavy.sh` slots, mongod cache 2G for perf, against `7eb9289d`):
+
+- **Landed** (FN_COMPILE_CONTRACT.md section 1, `argReads`):
+  - The compiler's per-parameter read tries, which WP-AM used only for `req`, are reported for every
+    argument (`Analysis::arg_reads`, `compile::arg_capture`): `true` for a whole-value use, the
+    members read otherwise (`{}`: presence only), through destructuring, locals and static member
+    chains. A parameter passed to a helper is a whole-value use.
+  - `snapshotArgs` / `argsSnapshotText` copy only that part, so the call-site guard's sampled
+    verification, `evaluateOnLane` and `evaluateCompiled` (the joins' predictions) no longer copy
+    and convert unread arguments. A member left out makes the args object partial, and below a
+    member a spec object is a partial snapshot of a plain object's own data properties. Reading
+    anything outside the snapshot bails, so the analysis only decides how much is copied.
+  - The fused writes' prepare request carries the union of its functions' `reqReads` (and a
+    condition's `user` reads) instead of the whole captured `req` (`WritePlanResult.requestSpec`).
+    The field-access requests already went through `evaluateOnLane` with WP-AM's `reqReads`.
+  - `PAYLOAD_RS_FN_ARG_READS=off` copies every argument whole, as before (perf variant
+    `rs-arg-reads-off`).
+- **Where the snapshots cost** (per-function probe: every compiled config function's JS calls during
+  40 creates and 40 updates, old and new snapshot plus `fnIrEvaluate` timed at the call, release
+  addon, medians in µs). Typical has no compiled function called in JS on its writes; the others:
+
+| function (shape)                 | guard check before | after   | lane text before | after   |
+| -------------------------------- | ------------------ | ------- | ---------------- | ------- |
+| `setCreatedBy` (hooks)           | 11,670             | 146     | 9,342            | 122     |
+| `setCreatedBy` (complex)         | 25,814             | 177     | 20,298           | 150     |
+| `setUpdatedBy` (hooks)           | 183                | 98      | 143              | 69      |
+| `setUpdatedBy` (complex)         | 283                | 108     | 219              | 73      |
+| the user validators (complex, 4) | 3.7-4.3            | 3.0-4.0 | 3.3-5.3          | 2.8-3.8 |
+
+`setCreatedBy`'s cost was its `collection` argument (the sanitized config, copied and converted
+whole only to be tested for presence); its snapshot alone went from 4,296 to 42 µs (hooks).
+`setUpdatedBy` still captures the whole `req`, which it passes to a helper (`userToRelation`).
+
+- **Proof:** the corpus evaluates every case on its reported part and on the whole snapshot (same
+  value, or a bail on the part only where the whole snapshot bails too; the part's value equals JS)
+  for every parameter, and checks the one-pass text against the two-step encoding for argument
+  specs. New cases: `setCreatedBy`'s shape with a sanitized collection config (also one with an
+  accessor, and class instances), deep `collection` / `field` / `data` paths, destructured,
+  nested-destructured and non-destructured parameters, a local bound through destructuring,
+  parameters passed whole to helpers, validator options. Spec mutants (each report with one read
+  dropped, or a whole use made presence-only) must fail a case: none survives. Analysis mutants in
+  `compile.rs` (a truthiness test recording nothing, a whole use recorded as presence, nested
+  patterns not tracked, specs cut below the first level, destructured locals not tracked) each fail
+  the corpus.
+- **Measured** (`/tmp/bl-perf/all`, ts / `rs-arg-reads-off` / rs, 3 interleaved rounds, every
+  surface; rs vs off, 95% interval over rounds):
+
+| shape   | all              | local            | REST             | GraphQL          | throughput       |
+| ------- | ---------------- | ---------------- | ---------------- | ---------------- | ---------------- |
+| hooks   | 0.99 [0.95-1.03] | 0.98 [0.93-1.03] | 1.00 [0.96-1.04] | 1.00 [0.91-1.09] | 1.02 [0.98-1.06] |
+| typical | 1.01 [0.98-1.03] | 1.01 [0.99-1.03] | 1.00 [0.96-1.05] | 1.00 [0.99-1.01] | 1.00 [1.00-1.01] |
+| complex | 1.00 [0.98-1.02] | 1.01 [0.98-1.04] | 1.00 [0.97-1.02] | 1.00 [0.97-1.03] | 1.00 [0.98-1.03] |
+
+Hooks writes, rs vs off req/s and JS-thread µs per request off > rs: update scalar x64 1.06
+[1.04-1.07], 1325 > 1247; create x64 1.09 [0.83-1.44], 1005 > 925; REST POST x64 1.04
+[1.00-1.07], 1602 > 1567; REST PATCH x64 1.02 [1.01-1.04], 1768 > 1733; at x8 create 1325 > 1237,
+update 1775 > 1693. Typical and complex writes do not move (their writes call no compiled
+function with a large argument in JS). ts / rs throughput: hooks 3.72, typical 9.30, complex 9.23.
+Scenarios whose interval lay below 1 (typical `count where` 0.87 [0.78-0.97], complex
+`countVersions` 0.92 [0.85-0.99], three others at 0.95-0.99) are reads this change does not reach.
+
+- **Not done:** the prepare's own argument objects (crates/payload-fuse-write `user_fn.rs`) still
+  export whole `data` / `siblingData` / `originalDoc` for a compiled hook or validator that reads
+  them. No function of the perf shapes reads them, so it was not measured. `setUpdatedBy`'s `req`
+  (whole, through a helper) would need the helpers' reads followed across calls: about 0.3 µs per
+  write at 1 in 256.
+- **Verification** (final tree, mongod 27068, cache 256M, `--jobs 2`):
+  - Glue / driver lane / HTTP lanes / fn-compile / switch / corpus: 33/33, 6/6, 19/19, 57/57, 9/9,
+    49/49. Parity 503/503 in 3 of 3 runs. Lane suites 207/207, with and without
+    `--fuse shadow --fuse-writes shadow`. Default-path check: OK. tsc: no new errors in src/.
+  - MongoDB `--engine default`: 3330 / 164 / 422 (= baseline), 130/135 clean, the same five as WP-BI
+    (test/cli by path, hmr, import-export, azure, gcs). With `--fuse shadow --fuse-writes shadow`:
+    the same, 0 read lane differences, 0 fused-write differences (4,776 creates, 580 updateByID,
+    355 deleteByID, 216 deleteMany, 17 updateGlobal; hooked lanes 12 creates, 35 updateByID, 3
+    deleteByID, 11 hooked steps, 0 differences).
+  - Shadow: 8/8 files, 22,519 calls, 0 divergences. SQLite `--fuse shadow`: 134/135 identical by
+    repo-relative path (create-payload-app failed -> passed, as before; file-versioning timed out
+    once under load and was identical on its rerun alone), 0 lane differences. PostgreSQL 131/135
+    (test/cli by path, the three absent emulators). Packaging: OK.
+
 Remaining: making the engine faster than upstream (above); Postgres SQL engine; prebuilt addons for
 the other platforms (needs the CI workflow to run); the upstream JS helpers the Rust core still
 calls (`RUST_OPS_DESIGN.md` section 7).
