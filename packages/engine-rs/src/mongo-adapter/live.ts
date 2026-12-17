@@ -122,6 +122,14 @@ const isLiveDepsRust = () =>
   process.env.PAYLOAD_RS_MONGO_LIVE_UPSTREAM_DEPS !== 'true'
 
 /**
+ * Whether the read methods' `transform` runs its port in either mode (unless
+ * `PAYLOAD_RS_MONGO_LIVE_UPSTREAM_DEPS=true`): fast.js plans the config once per fields array and
+ * runs upstream's data operations in V8, instead of upstream walking the config per document.
+ * Writes keep the mode's transform.
+ */
+const isReadTransformPort = () => process.env.PAYLOAD_RS_MONGO_LIVE_UPSTREAM_DEPS !== 'true'
+
+/**
  * Once per process, before the first data method: the live ports the data methods call through
  * `payload_mongo_live::deps` are initialized (each registers itself): transform / handleError
  * (`mongoLiveTransformBinding().init` with the values db-mongodb imports: payload's `APIError`,
@@ -134,7 +142,7 @@ const initializeLiveDeps = () => {
     return
   }
   areDepsInitialized = true
-  getMongoLive().useUpstreamDeps(!isLiveDepsRust())
+  getMongoLive().useUpstreamDeps(!isLiveDepsRust(), isReadTransformPort())
   const { addon } = requireEngineAddon()
   if (typeof addon.mongoLiveTransformBinding === 'function') {
     addon.mongoLiveTransformBinding().init({

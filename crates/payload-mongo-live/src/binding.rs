@@ -71,10 +71,12 @@ export!(init, 2, |[host_obj, options]| {
   Ok(js::undefined())
 });
 
-// useUpstreamDeps(force): whether the data methods call upstream's TS query / transform / joins
-// functions instead of the registered ports (set by the production glue after `init`)
-export!(use_upstream_deps_export, 1, |[force]| {
+// useUpstreamDeps(force, readTransformPort): whether the data methods call upstream's TS query /
+// transform / joins functions instead of the registered ports, and whether the read methods'
+// transform runs its port regardless (set by the production glue after `init`)
+export!(use_upstream_deps_export, 2, |[force, read_transform_port]| {
   deps::set_force_upstream(truthy(force));
+  deps::set_read_transform_port(truthy(read_transform_port));
   Ok(js::undefined())
 });
 

@@ -106,7 +106,7 @@ fn apply_limit(pagination_options: Local, limit: Local) -> JsResult<()> {
 
 /// `transform({ adapter: this, data, fields, operation: 'read' })`
 fn transform_read(this: &Val, data: Local, fields: Local) -> JsResult<()> {
-  deps::transform(TransformArgs {
+  deps::transform_read(TransformArgs {
     add_to_set: Val::Undefined,
     inc: Val::Undefined,
     pull: Val::Undefined,

@@ -109,6 +109,9 @@ thread_local! {
   static RESOLVE_JOINS: Cell<Option<ResolveJoinsFn>> = const { Cell::new(None) };
   /// Set by `init({ upstreamDeps: true })`: ignore registered ports (differential isolation).
   static FORCE_UPSTREAM: Cell<bool> = const { Cell::new(false) };
+  /// `useUpstreamDeps(force, readTransformPort)`: the read methods' `transform` runs the registered
+  /// port even while `FORCE_UPSTREAM` sends the other entries to upstream's TS functions.
+  static READ_TRANSFORM_PORT: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn register_build_query(f: BuildQueryFn) {
@@ -133,6 +136,11 @@ pub fn register_resolve_joins(f: ResolveJoinsFn) {
 /// Use upstream's TS functions even where a port is registered (harness isolation).
 pub fn set_force_upstream(force: bool) {
   FORCE_UPSTREAM.with(|c| c.set(force));
+}
+
+/// Whether the read methods' `transform` runs the registered port regardless of `FORCE_UPSTREAM`.
+pub fn set_read_transform_port(on: bool) {
+  READ_TRANSFORM_PORT.with(|c| c.set(on));
 }
 
 /// Which entries run a registered Rust port (`[buildQuery, buildSortParam,
@@ -223,6 +231,17 @@ pub fn transform(a: TransformArgs) -> JsResult<Local> {
     ("validateRelationships", a.validate_relationships.get()),
   ])?;
   upstream("transform", args)
+}
+
+/// `transform(args)` of the read methods (`operation: 'read'`): the registered port when
+/// [`set_read_transform_port`] is on, else [`transform`].
+pub fn transform_read(a: TransformArgs) -> JsResult<Local> {
+  if READ_TRANSFORM_PORT.with(Cell::get)
+    && let Some(f) = TRANSFORM.with(Cell::get)
+  {
+    return f(a);
+  }
+  transform(a)
 }
 
 /// `buildJoinAggregation(args)`: its promise.
