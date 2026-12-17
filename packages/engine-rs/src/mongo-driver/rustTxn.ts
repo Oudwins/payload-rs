@@ -32,7 +32,7 @@ import {
   isAdapterTransactionEnabled,
   registerTransactionLane,
 } from '../ops-write/transactionLanes.js'
-import { type DriverLane } from './lane.js'
+import { type DriverLane, isPrimaryTransaction } from './lane.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- mongoose / driver objects are untyped here */
 type Any = any
@@ -142,7 +142,12 @@ export const installRustTransactions = (
   }
   registerTransactionLane(adapter, (operation, args, run) => {
     const lane = laneOf(adapter)
-    if (!lane?.replicaSet || adapter.transactionOptions === false || !isOwnable(operation, args)) {
+    if (
+      !lane?.replicaSet ||
+      adapter.transactionOptions === false ||
+      !isPrimaryTransaction({ adapter, lane }) ||
+      !isOwnable(operation, args)
+    ) {
       return undefined
     }
     patchCollections(lane)

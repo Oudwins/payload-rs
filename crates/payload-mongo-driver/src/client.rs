@@ -15,7 +15,7 @@ use std::time::Duration;
 use mongodb::bson::{Document, RawArrayBuf, RawDocumentBuf, doc};
 use mongodb::options::{
   AggregateOptions, ClientOptions, Collation, CountOptions, EstimatedDocumentCountOptions, FindOneOptions, FindOptions,
-  Hint,
+  Hint, ReadPreference, SelectionCriteria,
 };
 use mongodb::{Client, ClientSession, Collection};
 use tokio::runtime::Runtime;
@@ -103,18 +103,43 @@ pub struct ConnectSpec {
   pub min_pool_size: Option<u32>,
   pub replica_set: Option<String>,
   pub server_selection_timeout_ms: Option<u64>,
+  /// The Node driver's `readPreference` mode (`primary`, `primaryPreferred`, `secondary`,
+  /// `secondaryPreferred`, `nearest`).
+  pub read_preference: Option<String>,
+  pub retry_reads: Option<bool>,
+  pub local_threshold_ms: Option<u64>,
+  /// `0`: connections are never closed for being idle (the Node driver's default).
+  pub max_idle_time_ms: Option<u64>,
 }
 
 pub struct ConnectInfo {
   pub id: u32,
   pub default_database: String,
   pub replica_set: Option<String>,
+  /// The client's read preference mode, Node driver spelling (`primary` when none is set).
+  pub read_preference: &'static str,
 }
 
 /// Parses `url`, creates the client and waits for a server (`ping`), like the mongoose connection's
 /// `openUri`.
 pub async fn connect(url: &str, spec: ConnectSpec) -> Result<ConnectInfo> {
   let mut options = ClientOptions::parse(url).await?;
+  let db_name = apply_connect_spec(&mut options, spec)?;
+  // mongoose: `dbName` option, else the URL's database, else `test`
+  let default_database = db_name.or_else(|| options.default_database.clone()).unwrap_or_else(|| "test".to_string());
+  let replica_set = options.repl_set_name.clone();
+  let read_preference = read_preference_mode(options.selection_criteria.as_ref());
+  let client = Client::with_options(options)?;
+  client.database(&default_database).run_command(doc! { "ping": 1 }).await?;
+  let state = Arc::new(DriverClient { client, default_database: default_database.clone(), replica_set: replica_set.clone() });
+  let mut clients = CLIENTS.lock().expect("clients");
+  clients.push(Some(state));
+  Ok(ConnectInfo { id: (clients.len() - 1) as u32, default_database, replica_set, read_preference })
+}
+
+/// Applies `spec` over the URL's options (`connectOptions` win, like in the Node driver); returns
+/// its `dbName`.
+fn apply_connect_spec(options: &mut ClientOptions, spec: ConnectSpec) -> Result<Option<String>> {
   if let Some(app_name) = spec.app_name {
     options.app_name = Some(app_name);
   }
@@ -130,16 +155,37 @@ pub async fn connect(url: &str, spec: ConnectSpec) -> Result<ConnectInfo> {
   if let Some(replica_set) = spec.replica_set {
     options.repl_set_name = Some(replica_set);
   }
-  // mongoose: `dbName` option, else the URL's database, else `test`
-  let default_database =
-    spec.db_name.or_else(|| options.default_database.clone()).unwrap_or_else(|| "test".to_string());
-  let replica_set = options.repl_set_name.clone();
-  let client = Client::with_options(options)?;
-  client.database(&default_database).run_command(doc! { "ping": 1 }).await?;
-  let state = Arc::new(DriverClient { client, default_database: default_database.clone(), replica_set: replica_set.clone() });
-  let mut clients = CLIENTS.lock().expect("clients");
-  clients.push(Some(state));
-  Ok(ConnectInfo { id: (clients.len() - 1) as u32, default_database, replica_set })
+  if let Some(mode) = spec.read_preference {
+    let read_preference = match mode.as_str() {
+      "primary" => ReadPreference::Primary,
+      "primaryPreferred" => ReadPreference::PrimaryPreferred { options: None },
+      "secondary" => ReadPreference::Secondary { options: None },
+      "secondaryPreferred" => ReadPreference::SecondaryPreferred { options: None },
+      "nearest" => ReadPreference::Nearest { options: None },
+      _ => return Err(LaneError::Driver(format!("unsupported readPreference {mode}"))),
+    };
+    options.selection_criteria = Some(SelectionCriteria::ReadPreference(read_preference));
+  }
+  if let Some(retry_reads) = spec.retry_reads {
+    options.retry_reads = Some(retry_reads);
+  }
+  if let Some(ms) = spec.local_threshold_ms {
+    options.local_threshold = Some(Duration::from_millis(ms));
+  }
+  if let Some(ms) = spec.max_idle_time_ms {
+    options.max_idle_time = (ms > 0).then(|| Duration::from_millis(ms));
+  }
+  Ok(spec.db_name)
+}
+
+fn read_preference_mode(criteria: Option<&SelectionCriteria>) -> &'static str {
+  match criteria {
+    Some(SelectionCriteria::ReadPreference(ReadPreference::PrimaryPreferred { .. })) => "primaryPreferred",
+    Some(SelectionCriteria::ReadPreference(ReadPreference::Secondary { .. })) => "secondary",
+    Some(SelectionCriteria::ReadPreference(ReadPreference::SecondaryPreferred { .. })) => "secondaryPreferred",
+    Some(SelectionCriteria::ReadPreference(ReadPreference::Nearest { .. })) => "nearest",
+    _ => "primary",
+  }
 }
 
 pub fn client(id: u32) -> Result<Arc<DriverClient>> {
@@ -529,7 +575,9 @@ pub async fn txn_session(id: u32) -> Result<TxnSession> {
   if guard.is_none() {
     let state = client(txn.client)?;
     let mut session = state.client.start_session().await?;
-    session.start_transaction().await?;
+    // transactions read from the primary (both drivers reject any other read preference in one);
+    // the JS glue owns a transaction only when upstream's would be primary too
+    session.start_transaction().selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary)).await?;
     *guard = Some(session);
   }
   Ok(TxnSession(guard))
@@ -835,4 +883,43 @@ fn hex(bytes: &[u8]) -> String {
     out.push(DIGITS[(byte & 15) as usize] as char);
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn applied(spec: ConnectSpec) -> ClientOptions {
+    let mut options = ClientOptions::default();
+    apply_connect_spec(&mut options, spec).expect("spec applies");
+    options
+  }
+
+  #[test]
+  fn maps_the_production_connect_options() {
+    let options = applied(ConnectSpec {
+      read_preference: Some("nearest".to_string()),
+      retry_reads: Some(true),
+      local_threshold_ms: Some(5_000),
+      max_idle_time_ms: Some(0),
+      ..Default::default()
+    });
+    assert_eq!(read_preference_mode(options.selection_criteria.as_ref()), "nearest");
+    assert_eq!(options.retry_reads, Some(true));
+    assert_eq!(options.local_threshold, Some(Duration::from_millis(5_000)));
+    // 0 is "never close idle connections", not a zero idle time
+    assert_eq!(options.max_idle_time, None);
+    assert_eq!(applied(ConnectSpec { max_idle_time_ms: Some(250), ..Default::default() }).max_idle_time, Some(Duration::from_millis(250)));
+  }
+
+  #[test]
+  fn maps_every_read_preference_mode() {
+    for mode in ["primary", "primaryPreferred", "secondary", "secondaryPreferred", "nearest"] {
+      let options = applied(ConnectSpec { read_preference: Some(mode.to_string()), ..Default::default() });
+      assert_eq!(read_preference_mode(options.selection_criteria.as_ref()), mode);
+    }
+    assert_eq!(read_preference_mode(applied(ConnectSpec::default()).selection_criteria.as_ref()), "primary");
+    let mut options = ClientOptions::default();
+    assert!(apply_connect_spec(&mut options, ConnectSpec { read_preference: Some("Nearest".to_string()), ..Default::default() }).is_err());
+  }
 }

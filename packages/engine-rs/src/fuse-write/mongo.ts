@@ -62,6 +62,7 @@ import {
   castQuery,
   findOptionKeys,
   findSpec,
+  isPrimaryTransaction,
   isPristineModel,
   mongooseBlocksLane,
   planFor,
@@ -207,6 +208,10 @@ export const registerFusedMongoWriteTarget = ({
     if (current.transactionOptions === false) {
       // upstream's writes run without a transaction (db-mongodb's no-op `beginTransaction`)
       return 'mongo:no-transactions'
+    }
+    if (!isPrimaryTransaction({ adapter: current, lane })) {
+      // the Rust-owned transaction reads from the primary; upstream's reads in it would throw
+      return 'mongo:transaction-read-preference'
     }
     if (isTracing()) {
       return 'mongo:trace'

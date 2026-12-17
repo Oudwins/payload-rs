@@ -55,6 +55,8 @@ export type DriverLane = {
   paginate: Any
   /** `entity key -> plan id | null`, per kind. */
   plans: Map<string, WeakMap<object, null | number>>
+  /** The client's read preference mode (Node driver spelling, `primary` when none is set). */
+  readPreference: string
   /** The replica set the client's topology names (`null`: none, transactions off). */
   replicaSet: null | string
   /**
@@ -66,6 +68,17 @@ export type DriverLane = {
   txn?: number
   /** The adapter for the lane's own calls of upstream helpers (lazy.ts `createAdapterView`). */
   view: Any
+}
+
+/**
+ * Whether upstream's transactions on `adapter` read from the primary, like the Rust-owned ones do:
+ * the Node driver's `startTransaction` takes the transaction options' read preference, else the
+ * client's (and rejects reads in a transaction with any other).
+ */
+export const isPrimaryTransaction = ({ adapter, lane }: { adapter: Any; lane: DriverLane }) => {
+  const readPreference = adapter.transactionOptions?.readPreference
+  const mode = typeof readPreference === 'string' ? readPreference : readPreference?.mode
+  return (mode ?? lane.readPreference) === 'primary'
 }
 
 export type LaneMethod =

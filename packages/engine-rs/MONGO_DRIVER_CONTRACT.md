@@ -126,14 +126,26 @@ rounds. Latency is the geometric mean over 47 Local API and 14 REST single-reque
 ## Clients
 
 - One Rust client (pool) per adapter, created by `connect` from `adapter.url` and the mapped
-  `connectOptions` (`appName`, `connectTimeoutMS`, `dbName`, `maxPoolSize` (default 100 like the
-  Node driver), `minPoolSize`, `replicaSet`, `serverSelectionTimeoutMS`; `autoCreate`, `autoIndex`,
-  `bufferCommands` only concern mongoose). The database is `dbName`, else the URL's, else `test`
-  (mongoose's default). `connect` waits for a `ping` (mongoose's `openUri` waits for the server).
+  `connectOptions` (`appName`, `connectTimeoutMS`, `dbName`, `localThresholdMS`, `maxIdleTimeMS`
+  (`0`: idle connections are never closed, like the Node driver), `maxPoolSize` (default 100 like
+  the Node driver), `minPoolSize`, `readPreference` (a mode string: `primary`, `primaryPreferred`,
+  `secondary`, `secondaryPreferred`, `nearest`), `replicaSet`, `retryReads`,
+  `serverSelectionTimeoutMS`; `autoCreate`, `autoIndex`, `bufferCommands` only concern mongoose).
+  The database is `dbName`, else the URL's, else `test` (mongoose's default). `connect` waits for
+  a `ping` (mongoose's `openUri` waits for the server).
+- `socketTimeoutMS` and `waitQueueTimeoutMS` (`index.ts` `nodeDriverOnlyConnectOptions`) have no
+  equivalent in the Rust driver: the Rust client ignores them, mongoose's connection still applies
+  them (the same as `socketTimeoutMS` in the URL). A read on the Rust client that the Node driver
+  would fail after these timeouts (a stalled socket, a pool wait) keeps waiting instead. OWNER
+  DECISION (pending): accept this, or keep such adapters on the mongoose lane.
+- Rust-owned transactions (fused writes, `rustTxn.ts`) read from the primary. Both drivers reject
+  any other read preference inside a transaction, so the glue owns a transaction only when
+  upstream's would read from the primary too: the adapter's `transactionOptions.readPreference`,
+  else the client's (`isPrimaryTransaction`, fused-write guard `mongo:transaction-read-preference`).
 - No Rust client (everything on mongoose, eager): a URL that is not `mongodb://` / `mongodb+srv://`,
   a URL option outside the list in `index.ts` `supportedUrlOptions` (compressors, TLS files, AWS /
   X.509 / Kerberos auth, ...), any other `connectOptions` key (`autoEncryption`, `tls*`,
-  `monitorCommands`, `driverInfo`, ...), or a failed Rust connect (mongoose then reports upstream's
+  `monitorCommands`, `driverInfo`, `readPreferenceTags`, a `readPreference` object, ...), or a failed Rust connect (mongoose then reports upstream's
   error).
 - `destroy` closes the client (and the mongoose connection, without opening it).
 
