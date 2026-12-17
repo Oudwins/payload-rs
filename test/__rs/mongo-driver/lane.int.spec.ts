@@ -29,6 +29,7 @@ import {
   dropDatabases,
   mongoUrlFor,
 } from '../../../packages/engine-rs/scripts/mongo/mongoDatabases.mjs'
+import { getFusedWriteTarget } from '../../../packages/engine-rs/src/fuse-write/targets.js'
 import {
   getDriverLane,
   getDriverLaneStats,
@@ -107,12 +108,12 @@ afterAll(async () => {
   await dropDatabases(createdDatabases)
 })
 
-const start = async () => {
+const start = async (adapterArgs: Partial<Parameters<typeof mongooseAdapter>[0]> = {}) => {
   const name = `${baseName}_ln${counter++}`
   createdDatabases.push(name)
   const config = await buildConfig({
     collections: [posts, authors],
-    db: mongooseAdapter({ ensureIndexes: true, url: mongoUrlFor(name) }),
+    db: mongooseAdapter({ ensureIndexes: true, url: mongoUrlFor(name), ...adapterArgs }),
     globals: [settings],
     localization: { defaultLocale: 'en', locales: ['en', 'es'] },
     secret: 'TEST_SECRET',
@@ -361,5 +362,42 @@ describe('driver lane', () => {
     await expect(
       payload.create({ collection: 'posts', data: { title: 'after touch' } }),
     ).rejects.toThrow()
+  })
+
+  it('connects the Rust client under production connectOptions, owning transactions only when upstream reads the primary', async () => {
+    // the settings of a production deployment: mapped onto the Rust client, or (socketTimeoutMS,
+    // waitQueueTimeoutMS) only applied by mongoose's connection
+    const connectOptions = {
+      localThresholdMS: 5_000,
+      maxIdleTimeMS: 0,
+      readPreference: 'nearest',
+      retryReads: true,
+      socketTimeoutMS: 30_000,
+      waitQueueTimeoutMS: 10_000,
+    }
+    const clientlessBefore = getDriverLaneStats().clientless
+    const payload = await start({
+      connectOptions,
+      transactionOptions: { readPreference: 'primary' },
+    })
+    expect(getDriverLaneStats().clientless).toEqual(clientlessBefore)
+    expect(getDriverLane(payload.db)?.readPreference).toBe('nearest')
+    expect(getFusedWriteTarget(payload.db)).toBeTypeOf('object')
+
+    await seed(payload)
+    const before = served()
+    const found = await payload.find({
+      collection: 'posts',
+      depth: 0,
+      sort: 'views',
+      where: { views: { greater_than: 9 } },
+    })
+    expect(found.docs.map((doc) => doc.views)).toEqual([10, 11, 99])
+    expect(delta(before, served())).toEqual({ find: 1 })
+
+    // upstream's transactions would read with the client's `nearest` (and throw): no Rust-owned ones
+    const nodeDefaults = await start({ connectOptions: { readPreference: 'nearest' } })
+    expect(getDriverLane(nodeDefaults.db)?.readPreference).toBe('nearest')
+    expect(getFusedWriteTarget(nodeDefaults.db)).toBe('mongo:transaction-read-preference')
   })
 })

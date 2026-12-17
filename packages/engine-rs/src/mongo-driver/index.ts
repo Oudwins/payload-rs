@@ -55,12 +55,29 @@ const mappedConnectOptions = new Set([
   'appName',
   'connectTimeoutMS',
   'dbName',
+  'localThresholdMS',
+  'maxIdleTimeMS',
   'maxPoolSize',
   'minPoolSize',
+  'readPreference',
   'replicaSet',
+  'retryReads',
   'serverSelectionTimeoutMS',
 ])
 const mongooseOnlyConnectOptions = new Set(['autoCreate', 'autoIndex', 'bufferCommands'])
+/**
+ * `connectOptions` the Rust driver has no equivalent for: the Rust client ignores them, mongoose's
+ * connection (the Node driver) still applies them, like `socketTimeoutMS` in the URL.
+ */
+const nodeDriverOnlyConnectOptions = new Set(['socketTimeoutMS', 'waitQueueTimeoutMS'])
+/** The `readPreference` modes the Rust client maps (a mode string; tags etc. are not mapped). */
+const readPreferenceModes = new Set([
+  'nearest',
+  'primary',
+  'primaryPreferred',
+  'secondary',
+  'secondaryPreferred',
+])
 
 /** Connection string options the Rust driver parses with the Node driver's meaning. */
 const supportedUrlOptions = new Set(
@@ -110,10 +127,13 @@ const clientSpec = (adapter: Any): { reason: string } | { spec: Record<string, u
   }
   const spec: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(adapter.connectOptions ?? {})) {
-    if (mongooseOnlyConnectOptions.has(key)) {
+    if (mongooseOnlyConnectOptions.has(key) || nodeDriverOnlyConnectOptions.has(key)) {
       continue
     }
-    if (!mappedConnectOptions.has(key)) {
+    if (
+      !mappedConnectOptions.has(key) ||
+      (key === 'readPreference' && (typeof value !== 'string' || !readPreferenceModes.has(value)))
+    ) {
       return { reason: `connect option ${key}` }
     }
     spec[key] = value
@@ -137,7 +157,7 @@ const createLane = async (adapter: Any) => {
     clientless[result.reason] = (clientless[result.reason] ?? 0) + 1
     return undefined
   }
-  let info: { id: number; replicaSet: null | string }
+  let info: { id: number; readPreference: string; replicaSet: null | string }
   try {
     info = JSON.parse(await binding.connect(adapter.url, JSON.stringify(result.spec)))
   } catch {
@@ -156,6 +176,7 @@ const createLane = async (adapter: Any) => {
     mongoose,
     paginate: requireFromDbMongodb('mongoose-paginate-v2').paginate,
     plans: new Map(),
+    readPreference: info.readPreference,
     replicaSet: info.replicaSet,
     view: createAdapterView(adapter),
   }

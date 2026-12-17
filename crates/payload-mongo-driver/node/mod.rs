@@ -64,7 +64,7 @@ fn target(client: u32, plan: u32, args: &payload_mongo_driver::ReadArgs) -> Read
   }
 }
 
-/// `connect(url, spec)`: resolves with `{ id, defaultDatabase, replicaSet }` (JSON), rejects with
+/// `connect(url, spec)`: resolves with `{ id, defaultDatabase, replicaSet, readPreference }` (JSON), rejects with
 /// the driver's error message.
 #[napi]
 pub fn mongo_driver_connect<'env>(env: &'env Env, url: String, spec_json: String) -> Result<Object<'env>> {
@@ -80,6 +80,10 @@ pub fn mongo_driver_connect<'env>(env: &'env Env, url: String, spec_json: String
     min_pool_size: number("minPoolSize").map(|n| n as u32),
     replica_set: string("replicaSet"),
     server_selection_timeout_ms: number("serverSelectionTimeoutMS"),
+    read_preference: string("readPreference"),
+    retry_reads: spec.get("retryReads").and_then(serde_json::Value::as_bool),
+    local_threshold_ms: number("localThresholdMS"),
+    max_idle_time_ms: number("maxIdleTimeMS"),
   };
   let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
@@ -89,6 +93,7 @@ pub fn mongo_driver_connect<'env>(env: &'env Env, url: String, spec_json: String
           "id": info.id,
           "defaultDatabase": info.default_database,
           "replicaSet": info.replica_set,
+          "readPreference": info.read_preference,
         })
         .to_string();
         deferred.resolve(Box::new(move |_| Ok(text)));
