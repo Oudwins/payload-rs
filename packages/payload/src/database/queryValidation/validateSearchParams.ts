@@ -1,7 +1,9 @@
+import type { CollectionPermission } from '../../auth/types.js'
 import type { SanitizedCollectionConfig } from '../../collections/config/types.js'
 import type { FlattenedField } from '../../fields/config/types.js'
 import type { SanitizedGlobalConfig } from '../../globals/config/types.js'
 import type { HasManyRelationshipOperator, PayloadRequest, WhereField } from '../../types/index.js'
+import type { BlockReferencesPermissions } from '../../utilities/getEntityPermissions/getEntityPermissions.js'
 import type { EntityPolicies, PathToQuery } from './types.js'
 
 import { fieldAffectsData } from '../../fields/config/types.js'
@@ -30,6 +32,41 @@ type Args = {
   showHiddenFields?: boolean
   val: unknown
   versionFields?: FlattenedField[]
+}
+
+const pendingCollectionPermissions = new WeakMap<
+  EntityPolicies,
+  Record<string, Promise<CollectionPermission>>
+>()
+
+/**
+ * A collection's read permissions, built once per `policies`: the paths of one query are validated
+ * concurrently and share the build instead of each starting their own.
+ */
+export const getCollectionReadPermissions = ({
+  blockReferencesPermissions,
+  collectionSlug,
+  policies,
+  req,
+}: {
+  blockReferencesPermissions: BlockReferencesPermissions
+  collectionSlug: string
+  policies: EntityPolicies
+  req: PayloadRequest
+}) => {
+  let pending = pendingCollectionPermissions.get(policies)
+  if (!pending) {
+    pending = {}
+    pendingCollectionPermissions.set(policies, pending)
+  }
+  return (pending[collectionSlug] ??= getEntityPermissions({
+    blockReferencesPermissions,
+    entity: req.payload.collections[collectionSlug]!.config,
+    entityType: 'collection',
+    fetchData: false,
+    operations: ['read'],
+    req: isolateObjectProperty(req, 'transactionID'),
+  }))
 }
 
 /**
@@ -177,13 +214,11 @@ export async function validateSearchParam({
       if (!overrideAccess && fieldAffectsData(field)) {
         if (collectionSlug) {
           if (!policies.collections![collectionSlug]) {
-            policies.collections![collectionSlug] = await getEntityPermissions({
+            policies.collections![collectionSlug] = await getCollectionReadPermissions({
               blockReferencesPermissions,
-              entity: req.payload.collections[collectionSlug]!.config,
-              entityType: 'collection',
-              fetchData: false,
-              operations: ['read'],
-              req: isolateObjectProperty(req, 'transactionID'),
+              collectionSlug,
+              policies,
+              req,
             })
           }
 

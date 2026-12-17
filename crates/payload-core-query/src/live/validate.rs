@@ -414,7 +414,7 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
           "collections",
           &collection_slug,
           h.await_collection_permissions.get(),
-          &[s.block_references_permissions.get(), a.req.get(), collection_slug.get()],
+          &[s.block_references_permissions.get(), a.req.get(), collection_slug.get(), a.policies.get()],
         )
         .await?;
       }
@@ -537,6 +537,8 @@ pub struct SortQueryArgs {
   pub collection_config: Val,
   pub global_config: Val,
   pub override_access: Val,
+  /// Forwarded to `validateQueryPaths` (`undefined`: its default).
+  pub policies: Val,
   pub req: Val,
   pub sort: Val,
   pub version_fields: Val,
@@ -552,6 +554,7 @@ impl SortQueryArgs {
       req: e(3)?,
       sort: e(4)?,
       version_fields: e(5)?,
+      policies: e(6)?,
     })
   }
 }
@@ -598,7 +601,7 @@ pub async fn validate_sort_query_body(a: SortQueryArgs) -> JsResult<Val> {
     errors: Val::Undefined,
     global_config: if collection { Val::Undefined } else { a.global_config.clone() },
     override_access: a.override_access.clone(),
-    policies: Val::Undefined,
+    policies: a.policies.clone(),
     polymorphic_join: Val::Undefined,
     req: a.req.clone(),
     show_hidden_fields: Val::Undefined,

@@ -59,6 +59,7 @@ async fn run_count(incoming_args: Val, after_before_operation: bool) -> JsResult
   let p = query::validate_query_paths(query::QueryPaths {
     collection_config: collection_config.clone(),
     override_access: override_access.clone(),
+    policies: Val::Undefined,
     req: req.clone(),
     show_hidden_fields: Val::Undefined,
     version_fields: Val::Undefined,
@@ -123,6 +124,7 @@ async fn run_count_versions(incoming_args: Val) -> JsResult<Val> {
   let p = query::validate_query_paths(query::QueryPaths {
     collection_config: collection_config.clone(),
     override_access: override_access.clone(),
+    policies: Val::Undefined,
     req: req.clone(),
     show_hidden_fields: Val::Undefined,
     version_fields: version_fields.clone(),

@@ -35,6 +35,7 @@ pub fn prefix_where_paths(prefix: Local, where_: Local) -> JsResult<Local> {
 pub struct QueryPaths {
   pub collection_config: Val,
   pub override_access: Val,
+  pub policies: Val,
   pub req: Val,
   pub show_hidden_fields: Val,
   pub version_fields: Val,
@@ -48,7 +49,7 @@ pub fn validate_query_paths(a: QueryPaths) -> JsResult<Local> {
     errors: Val::Undefined,
     global_config: Val::Undefined,
     override_access: a.override_access,
-    policies: Val::Undefined,
+    policies: a.policies,
     polymorphic_join: Val::Undefined,
     req: a.req,
     show_hidden_fields: a.show_hidden_fields,
@@ -57,11 +58,12 @@ pub fn validate_query_paths(a: QueryPaths) -> JsResult<Local> {
   })
 }
 
-/// `validateSortQuery({ collectionConfig, overrideAccess, req, sort, versionFields })`: returns
-/// its promise.
+/// `validateSortQuery({ collectionConfig, overrideAccess, policies, req, sort, versionFields })`:
+/// returns its promise.
 pub fn validate_sort_query(
   collection_config: Val,
   override_access: Val,
+  policies: Val,
   req: Val,
   sort: Val,
   version_fields: Val,
@@ -70,6 +72,7 @@ pub fn validate_sort_query(
     collection_config,
     global_config: Val::Undefined,
     override_access,
+    policies,
     req,
     sort,
     version_fields,

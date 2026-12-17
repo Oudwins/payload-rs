@@ -18,6 +18,7 @@
 import { executeAccess } from '../../../payload/src/auth/executeAccess.js'
 import { hasWhereAccessResult } from '../../../payload/src/auth/types.js'
 import { isNestedRelationshipQuery } from '../../../payload/src/database/isNestedRelationshipQuery.js'
+import { getCollectionReadPermissions } from '../../../payload/src/database/queryValidation/validateSearchParams.js'
 import { APIError } from '../../../payload/src/errors/APIError.js'
 import { QueryError } from '../../../payload/src/errors/QueryError.js'
 import {
@@ -26,7 +27,6 @@ import {
 } from '../../../payload/src/fields/config/types.js'
 import { deepCopyObjectSimple } from '../../../payload/src/utilities/deepCopyObject.js'
 import { getEntityPermissions } from '../../../payload/src/utilities/getEntityPermissions/getEntityPermissions.js'
-import { isolateObjectProperty } from '../../../payload/src/utilities/isolateObjectProperty.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
 import { getCoreRuntime } from '../runtime/index.js'
 
@@ -74,22 +74,16 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
 
   created.init({
     DONE,
-    // `policies.collections![collectionSlug] = await getEntityPermissions({...})` (validateSearchParams.ts)
+    // `policies.collections![collectionSlug] = await getCollectionReadPermissions({...})` (validateSearchParams.ts)
     awaitCollectionPermissions: (
       token: number,
-      blockReferencesPermissions: unknown,
+      blockReferencesPermissions: any,
       req: any,
       collectionSlug: string,
+      policies: any,
     ) => {
       awaitValue(
-        getEntityPermissions({
-          blockReferencesPermissions: blockReferencesPermissions as any,
-          entity: req.payload.collections[collectionSlug]!.config,
-          entityType: 'collection',
-          fetchData: false,
-          operations: ['read'],
-          req: isolateObjectProperty(req, 'transactionID'),
-        }),
+        getCollectionReadPermissions({ blockReferencesPermissions, collectionSlug, policies, req }),
         token,
       )
     },
@@ -398,10 +392,11 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
       collectionConfig,
       globalConfig,
       overrideAccess,
+      policies,
       req,
       sort,
       versionFields,
-    }: any) => [collectionConfig, globalConfig, overrideAccess, req, sort, versionFields],
+    }: any) => [collectionConfig, globalConfig, overrideAccess, req, sort, versionFields, policies],
   })
   binding = created
   return created
