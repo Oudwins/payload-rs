@@ -60,7 +60,7 @@ export type MongoLiveBinding = {
   nowISO: () => string
   objectIdIsValid: (value: unknown) => boolean
   ported: () => Record<string, boolean>
-  useUpstreamDeps: (force: boolean) => void
+  useUpstreamDeps: (force: boolean, readTransformPort?: boolean) => void
 } & Record<MongoLiveReadMethod, (adapter: unknown, args: unknown) => Promise<unknown>>
 
 /** The binding contract this host implements (crates/payload-mongo-live/src/binding.rs `API_VERSION`). */
