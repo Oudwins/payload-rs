@@ -1,10 +1,11 @@
+import type { CollectionPermission } from '../../auth/types.js'
 import type { SanitizedCollectionConfig } from '../../collections/config/types.js'
-import type { FlattenedField } from '../../fields/config/types.js'
+import type { Field, FlattenedField, Tab } from '../../fields/config/types.js'
 import type { SanitizedGlobalConfig } from '../../globals/config/types.js'
 import type { HasManyRelationshipOperator, PayloadRequest, WhereField } from '../../types/index.js'
 import type { EntityPolicies, PathToQuery } from './types.js'
 
-import { fieldAffectsData } from '../../fields/config/types.js'
+import { fieldAffectsData, tabHasName } from '../../fields/config/types.js'
 import { hasManyRelationshipOperatorSet, SAFE_FIELD_PATH_REGEX } from '../../types/constants.js'
 import { getEntityPermissions } from '../../utilities/getEntityPermissions/getEntityPermissions.js'
 import { isolateObjectProperty } from '../../utilities/isolateObjectProperty.js'
@@ -30,6 +31,120 @@ type Args = {
   showHiddenFields?: boolean
   val: unknown
   versionFields?: FlattenedField[]
+}
+
+const pendingCollectionPermissions = new WeakMap<
+  EntityPolicies,
+  Record<string, Promise<CollectionPermission>>
+>()
+
+/**
+ * A collection's read permissions for one query path, built once per `policies` and path: the
+ * paths of one query are validated concurrently and share the build. Only the fields the path can
+ * reach get permissions (see `pruneFieldsToPath`), so their field access functions are the only
+ * ones called.
+ */
+export const getCollectionReadPermissions = ({
+  collectionSlug,
+  path,
+  policies,
+  req,
+}: {
+  collectionSlug: string
+  path: string
+  policies: EntityPolicies
+  req: PayloadRequest
+}) => {
+  let pending = pendingCollectionPermissions.get(policies)
+  if (!pending) {
+    pending = {}
+    pendingCollectionPermissions.set(policies, pending)
+  }
+  const entity = req.payload.collections[collectionSlug]!.config
+  const segments = path.split('.')
+  return (pending[`${collectionSlug}:${path}`] ??= getEntityPermissions({
+    blockReferencesPermissions: {},
+    entity,
+    entityType: 'collection',
+    fetchData: false,
+    fields: pruneFieldsToPath({
+      depth: segments.length,
+      fields: entity.fields,
+      names: new Set(segments),
+      req,
+    }),
+    operations: ['read'],
+    req: isolateObjectProperty(req, 'transactionID'),
+  }))
+}
+
+/**
+ * The fields a query path can reach: those named by one of its segments, at most `depth` levels
+ * down, and the unnamed containers around them. The permissions walk of `validateSearchParam` only
+ * reads these, and their permissions are the ones of the whole tree (a field's permission depends
+ * on its own access function and its parents' permissions only). Blocks become pruned inline
+ * copies with their slugs; `depth` also bounds the recursion through self-referencing blocks.
+ */
+const pruneFieldsToPath = ({
+  depth,
+  fields,
+  names,
+  req,
+}: {
+  depth: number
+  fields: Field[]
+  names: Set<string>
+  req: PayloadRequest
+}): Field[] => {
+  if (depth <= 0) {
+    return []
+  }
+  const pruned: Field[] = []
+  for (const field of fields) {
+    if (field.type === 'tabs') {
+      const tabs: Tab[] = []
+      for (const tab of field.tabs) {
+        if (!tabHasName(tab)) {
+          tabs.push({
+            ...tab,
+            fields: pruneFieldsToPath({ depth, fields: tab.fields, names, req }),
+          })
+        } else if (names.has(tab.name)) {
+          tabs.push({
+            ...tab,
+            fields: pruneFieldsToPath({ depth: depth - 1, fields: tab.fields, names, req }),
+          })
+        }
+      }
+      pruned.push({ ...field, tabs })
+    } else if ('name' in field && field.name) {
+      if (!names.has(field.name)) {
+        continue
+      }
+      const copy = { ...field }
+      if ('fields' in copy && copy.fields) {
+        copy.fields = pruneFieldsToPath({ depth: depth - 1, fields: copy.fields, names, req })
+      }
+      if (copy.type === 'blocks') {
+        copy.blocks = copy.blocks.map((reference) => {
+          const block = typeof reference === 'string' ? req.payload.blocks[reference] : reference
+          return block
+            ? {
+                ...block,
+                fields: pruneFieldsToPath({ depth: depth - 1, fields: block.fields, names, req }),
+              }
+            : reference
+        })
+      }
+      pruned.push(copy)
+    } else if ('fields' in field && field.fields) {
+      pruned.push({
+        ...field,
+        fields: pruneFieldsToPath({ depth, fields: field.fields, names, req }),
+      })
+    }
+  }
+  return pruned
 }
 
 /**
@@ -175,17 +290,15 @@ export async function validateSearchParam({
       }
 
       if (!overrideAccess && fieldAffectsData(field)) {
+        let collectionPermissions: CollectionPermission | undefined
+
         if (collectionSlug) {
-          if (!policies.collections![collectionSlug]) {
-            policies.collections![collectionSlug] = await getEntityPermissions({
-              blockReferencesPermissions,
-              entity: req.payload.collections[collectionSlug]!.config,
-              entityType: 'collection',
-              fetchData: false,
-              operations: ['read'],
-              req: isolateObjectProperty(req, 'transactionID'),
-            })
-          }
+          collectionPermissions = await getCollectionReadPermissions({
+            collectionSlug,
+            path,
+            policies,
+            req,
+          })
 
           if (
             ['hash', 'salt'].includes(incomingPath) &&
@@ -195,7 +308,7 @@ export async function validateSearchParam({
             errors.push({ path: incomingPath })
           }
 
-          const relatedCollectionReadPermission = policies.collections![collectionSlug].read
+          const relatedCollectionReadPermission = collectionPermissions.read
           const previousSegment = paths[i - 1]
           const traversedField = previousSegment?.field
           const isRelationshipHop =
@@ -280,10 +393,16 @@ export async function validateSearchParam({
         const entitySlug = collectionSlug || globalConfig!.slug
         const segments = fieldPath.split('.')
 
+        // a collection's permissions are the ones built for this path
+        const entityPermissions =
+          collectionPermissions && !globalConfig
+            ? collectionPermissions
+            : policies[entityType]![entitySlug]!
+
         let fieldAccess: any
 
         if (versionFields) {
-          fieldAccess = policies[entityType]![entitySlug]!.fields
+          fieldAccess = entityPermissions.fields
 
           if (
             segments[0] === 'parent' ||
@@ -294,7 +413,7 @@ export async function validateSearchParam({
             segments.shift()
           }
         } else {
-          fieldAccess = policies[entityType]![entitySlug]!.fields
+          fieldAccess = entityPermissions.fields
         }
 
         if (segments.length) {

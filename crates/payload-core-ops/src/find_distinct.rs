@@ -69,6 +69,7 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
   let p = query::validate_query_paths(query::QueryPaths {
     collection_config: collection_config.clone(),
     override_access: override_access.clone(),
+    policies: Val::Undefined,
     req: req.clone(),
     show_hidden_fields: Val::Undefined,
     version_fields: Val::Undefined,
@@ -189,6 +190,7 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
     let p = query::validate_query_paths(query::QueryPaths {
       collection_config: collection_config.clone(),
       override_access: Val::Bool(false),
+      policies: Val::Undefined,
       req: req.clone(),
       show_hidden_fields: show_hidden_fields.clone(),
       version_fields: Val::Undefined,
@@ -197,7 +199,7 @@ async fn run(incoming_args: Val) -> JsResult<Val> {
     await_js(p).await?;
 
     let sort = get_val(args.get(), "sort")?;
-    let p = query::validate_sort_query(collection_config.clone(), Val::Bool(false), req.clone(), sort, Val::Undefined)?;
+    let p = query::validate_sort_query(collection_config.clone(), Val::Bool(false), Val::Undefined, req.clone(), sort, Val::Undefined)?;
     await_js(p).await?;
   }
 

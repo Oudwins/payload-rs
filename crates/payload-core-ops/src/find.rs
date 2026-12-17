@@ -108,9 +108,15 @@ async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> 
   let sort_value = or(incoming_sort.clone(), || get_val(collection_config.get(), "defaultSort"))?;
   let sort = val(sanitize_sort_query(sort_fields, sort_value.get())?)?;
 
+  // one read-permission build for the sort and the where paths
+  let policies = val(js::object())?;
+  host::set(policies.get(), "collections", js::object())?;
+  host::set(policies.get(), "globals", js::object())?;
+
   let p = query::validate_sort_query(
     collection_config.clone(),
     override_access.clone(),
+    policies.clone(),
     req.clone(),
     sort.clone(),
     Val::Undefined,
@@ -136,6 +142,7 @@ async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> 
     let p = query::validate_query_paths(query::QueryPaths {
       collection_config: collection_config_arg,
       override_access: override_access.clone(),
+      policies: policies.clone(),
       req: req.clone(),
       show_hidden_fields: Val::Undefined,
       version_fields,
@@ -171,6 +178,7 @@ async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> 
     let p = query::validate_query_paths(query::QueryPaths {
       collection_config: collection_config.clone(),
       override_access: override_access.clone(),
+      policies: policies.clone(),
       req: req.clone(),
       show_hidden_fields: Val::Undefined,
       version_fields: Val::Undefined,

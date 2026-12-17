@@ -92,6 +92,7 @@ async fn run(args: Val) -> JsResult<Val> {
   let p = query::validate_query_paths(query::QueryPaths {
     collection_config: collection_config.clone(),
     override_access: override_access.clone(),
+    policies: Val::Undefined,
     req: req.clone(),
     show_hidden_fields: Val::Undefined,
     version_fields: version_fields.clone(),
@@ -102,6 +103,7 @@ async fn run(args: Val) -> JsResult<Val> {
   let p = query::validate_sort_query(
     collection_config.clone(),
     override_access.clone(),
+    Val::Undefined,
     req.clone(),
     sort.clone(),
     version_fields.clone(),

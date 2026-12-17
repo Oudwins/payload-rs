@@ -137,6 +137,7 @@ async fn sanitize_join_field_query(s: Rc<JoinState>, collection_slug: Val, join:
     collection_config: join_collection_config.clone(),
     global_config: Val::Undefined,
     override_access: s.override_access.clone(),
+    policies: Val::Undefined,
     req: s.req.clone(),
     sort: val(sort)?,
     version_fields: Val::Undefined,
