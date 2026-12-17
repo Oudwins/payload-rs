@@ -344,7 +344,6 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
 
   let shared = Rc::new(Shared {
     args: a,
-    block_references_permissions,
     incoming_path,
     is_nested_has_many_query,
     paths,
@@ -364,7 +363,6 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
 /// What the `paths.map(async (...) => ...)` callbacks close over.
 struct Shared {
   args: SearchParamArgs,
-  block_references_permissions: Val,
   incoming_path: Units,
   is_nested_has_many_query: bool,
   paths: Vec<PathToQuery>,
@@ -406,18 +404,14 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
   }
 
   if !truthy(a.override_access.get()) && truthy(call(&h.field_affects_data, &[field.get()])?) {
+    let mut collection_permissions = None;
+
     if truthy(collection_slug.get()) {
-      let collections = get_named(a.policies.get(), "collections")?;
-      if !truthy(get(collections, collection_slug.get())?) {
-        assign_permissions(
-          &a.policies,
-          "collections",
-          &collection_slug,
-          h.await_collection_permissions.get(),
-          &[s.block_references_permissions.get(), a.req.get(), collection_slug.get(), a.policies.get()],
-        )
-        .await?;
-      }
+      let permissions = await_call(
+        h.await_collection_permissions.get(),
+        &[a.req.get(), collection_slug.get(), a.policies.get(), string(&path)],
+      )
+      .await?;
 
       if (eq(incoming_path, "hash") || eq(incoming_path, "salt"))
         && truthy(get_named(a.collection_config.get(), "auth")?)
@@ -426,10 +420,7 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
         push_path(errors.get(), incoming_path)?;
       }
 
-      let related_collection_read_permission = val(get_named(
-        get(get_named(a.policies.get(), "collections")?, collection_slug.get())?,
-        "read",
-      )?)?;
+      let related_collection_read_permission = val(get_named(permissions.get(), "read")?)?;
       let traversed_field = if i > 0 { s.paths[i - 1].field.get() } else { js::undefined() };
       let is_relationship_hop = truthy(traversed_field)
         && (str_eq(get_named(traversed_field, "type")?, "relationship")
@@ -472,6 +463,7 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
           set_named(mutable_where, "and", and)?;
         }
       }
+      collection_permissions = Some(permissions);
     }
 
     let mut field_path = units_of(call(&h.strip_locale, &[string(&path), a.req.get()])?).unwrap_or_default();
@@ -484,7 +476,12 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
       if truthy(collection_slug.get()) { collection_slug.get() } else { get_named(a.global_config.get(), "slug")? };
     let mut segments = split_dot(&field_path);
 
-    let mut field_access = get_named(get(get_named(a.policies.get(), entity_type)?, entity_slug)?, "fields")?;
+    // a collection's permissions are the ones built for this path
+    let entity_permissions = match &collection_permissions {
+      Some(permissions) if !truthy(a.global_config.get()) => permissions.get(),
+      _ => get(get_named(a.policies.get(), entity_type)?, entity_slug)?,
+    };
+    let mut field_access = get_named(entity_permissions, "fields")?;
     if truthy(a.version_fields.get())
       && ["parent", "version", "snapshot", "latest"].iter().any(|s| eq(&segments[0], s))
     {

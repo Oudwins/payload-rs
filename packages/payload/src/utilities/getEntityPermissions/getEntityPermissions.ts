@@ -8,6 +8,7 @@ import type {
   Permission,
 } from '../../auth/types.js'
 import type { SanitizedCollectionConfig, TypeWithID } from '../../collections/config/types.js'
+import type { Field } from '../../fields/config/types.js'
 import type { SanitizedGlobalConfig } from '../../globals/config/types.js'
 import type { BlockSlug, DefaultDocumentIDType } from '../../index.js'
 import type { AllOperations, JsonObject, PayloadRequest, Where } from '../../types/index.js'
@@ -39,6 +40,10 @@ type Args<TEntityType extends 'collection' | 'global'> = {
   data?: JsonObject
   entity: TEntityType extends 'collection' ? SanitizedCollectionConfig : SanitizedGlobalConfig
   entityType: TEntityType
+  /**
+   * The fields to build permissions for, `entity.fields` by default
+   */
+  fields?: Field[]
   /**
    * Operations to check access for
    */
@@ -97,6 +102,7 @@ export async function getEntityPermissions<TEntityType extends 'collection' | 'g
     entity,
     entityType,
     fetchData,
+    fields = entity.fields,
     operations,
     req,
   } = args
@@ -237,7 +243,7 @@ export async function getEntityPermissions<TEntityType extends 'collection' | 'g
     blockReferencesPermissions,
     collection: entityType === 'collection' ? (entity as SanitizedCollectionConfig) : null,
     data,
-    fields: entity.fields,
+    fields,
     global: entityType === 'global' ? (entity as SanitizedGlobalConfig) : null,
     operations,
     parentPermissionsObject: entityPermissions,

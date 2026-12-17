@@ -74,18 +74,15 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
 
   created.init({
     DONE,
-    // `policies.collections![collectionSlug] = await getCollectionReadPermissions({...})` (validateSearchParams.ts)
+    // `collectionPermissions = await getCollectionReadPermissions({...})` (validateSearchParams.ts)
     awaitCollectionPermissions: (
       token: number,
-      blockReferencesPermissions: any,
       req: any,
       collectionSlug: string,
       policies: any,
+      path: string,
     ) => {
-      awaitValue(
-        getCollectionReadPermissions({ blockReferencesPermissions, collectionSlug, policies, req }),
-        token,
-      )
+      awaitValue(getCollectionReadPermissions({ collectionSlug, path, policies, req }), token)
     },
     // `await executeAccess({ slug, disableErrors: true, req }, access.read)` (sanitizeJoinQuery.ts)
     awaitExecuteAccess: (token: number, joinCollectionConfig: any, req: any) => {
