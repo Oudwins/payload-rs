@@ -22,14 +22,17 @@
  * calls whose results the config decides. Every doc, select and request read, write, delete and
  * call happens as in upstream, and every field pushes one promise onto `fieldPromises`, created
  * where upstream's is and settled the same way (so `Promise.all` schedules the same reactions).
+ * A field's `promise()` runs as a plain function up to its first await (a field that completes
+ * without awaiting pushes a fresh fulfilled promise), and a relationship field with nothing to
+ * populate at this depth pushes a population promise that settles in upstream's jobs
+ * (`unpopulated`).
  *
  * Like the Rust port, a traversal iterates the decoded fields (RUST_CORE_DESIGN.md section 7:
  * config mutations after the first traversal are not seen).
  */
 
-import { tabHasName } from '../../../payload/src/fields/config/types.js'
+import { fieldHasMaxDepth, tabHasName } from '../../../payload/src/fields/config/types.js'
 import { getDefaultValue } from '../../../payload/src/fields/getDefaultValue.js'
-import { getFieldPaths } from '../../../payload/src/fields/getFieldPaths.js'
 import { relationshipPopulationPromise } from '../../../payload/src/fields/hooks/afterRead/relationshipPopulationPromise.js'
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
 import { getBlockSelect } from '../../../payload/src/utilities/getBlockSelect.js'
@@ -106,6 +109,87 @@ const TABS = 9
 /** bit on LEAF / GROUP / ARRAY / BLOCKS / TAB_NAMED: localized under a non-localized parent */
 const LOCALIZED = 16
 
+/** A fulfilled promise (reactions to it run in one job). */
+const FULFILLED: Promise<void> = Promise.resolve()
+
+/**
+ * The promise of a field whose `promise()` completed without awaiting: a fresh fulfilled promise,
+ * as an `async` function's (editor hooks see `fieldPromises`).
+ */
+const fulfilled: () => Promise<void> = Promise.resolve.bind(Promise)
+
+/** The promise of a field whose `promise()` threw before its first await. */
+// eslint-disable-next-line @typescript-eslint/require-await
+const rejected = async (error: unknown): Promise<void> => {
+  throw error
+}
+
+const reflectApply = Reflect.apply
+// eslint-disable-next-line @typescript-eslint/unbound-method -- called through `reflectApply`
+const promiseThen = Promise.prototype.then
+const noop = (): void => {}
+
+/** A promise settled by one reaction job of `promise`, queued now (as `await promise`). */
+const afterJob = (promise: Promise<unknown>, onFulfilled: () => void = noop): Promise<void> =>
+  reflectApply(promiseThen, promise, [onFulfilled])
+
+/**
+ * `relationshipPopulationPromise(...)` of a relationship or upload field (`fast_kind`
+ * RELATIONSHIP) whose value is not populated at this depth: no `hasMany`, one `relationTo`, not
+ * `locale: 'all'` with `localized`, and `populateDepth && currentDepth <= populateDepth` false.
+ * Upstream then reads the value; when it is truthy it reads it again as `populate()`'s `data`
+ * and `populate()` writes it back (as `id`, through `toString()` for other primitives) when
+ * `relationTo` is a collection. Its promise settles after one awaited job (`await
+ * Promise.all(rowPromises)` of no rows), or two with a value (`await populate(...)` first), and
+ * rejects as upstream's when a step throws. `undefined` (and no doc read) for other fields.
+ */
+const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | undefined => {
+  if (
+    field.type === 'join' ||
+    field.hasMany ||
+    Array.isArray(field.relationTo) ||
+    (field.localized && c[ARG_LOCALE] === 'all')
+  ) {
+    return undefined
+  }
+  const depth = c[ARG_DEPTH]
+  const populateDepth = fieldHasMaxDepth(field) && field.maxDepth < depth ? field.maxDepth : depth
+  if (populateDepth && c[ARG_CURRENT_DEPTH] <= populateDepth) {
+    return undefined
+  }
+  let data
+  try {
+    if (!siblingDoc[field.name]) {
+      return afterJob(FULFILLED)
+    }
+    data = siblingDoc[field.name]
+  } catch (error) {
+    return rejected(error)
+  }
+  try {
+    const relatedCollection = c[ARG_REQ].payload.collections[field.relationTo]
+    if (relatedCollection) {
+      let id = data
+      if (
+        typeof id !== 'string' &&
+        typeof id !== 'number' &&
+        typeof id?.toString === 'function' &&
+        typeof id !== 'object'
+      ) {
+        id = id.toString()
+      }
+      // `if (relatedCollection.config.trash && relationshipValue)`, `relationshipValue` unset
+      void relatedCollection.config.trash
+      siblingDoc[field.name] = id
+    }
+  } catch (error) {
+    return afterJob(FULFILLED, () => {
+      throw error
+    })
+  }
+  return afterJob(afterJob(FULFILLED))
+}
+
 /** A localized kind runs in the host only with these arguments (no hooks per locale). */
 const isLocalizedFast = (c: any[]): boolean =>
   Boolean(c[ARG_FLATTEN_LOCALES]) && c[ARG_LOCALE] !== 'all'
@@ -164,6 +248,46 @@ const hoistLocalizedValue = (c: any[], field: any, key: PropertyKey, siblingDoc:
   }
 
   siblingDoc[key] = hoistedValue
+}
+
+/**
+ * `getFieldPaths({ field, index, parentIndexPath, parentPath, parentSchemaPath })` of the
+ * traversal `t` (fields/getFieldPaths.ts), the same strings without its `split` segment arrays.
+ */
+const fieldPaths = (field: any, index: number, t: Trav) => {
+  const parentIndexPath = t.parentIndexPath
+  const parentPath = t.parentPath
+  const parentSchemaPath = t.parentSchemaPath
+  // the last `.` segment of `parentPath` starts with `_index-`: the path without it
+  const lastDot = parentPath.lastIndexOf('.')
+  const parentPathToUse = parentPath.startsWith('_index-', lastDot + 1)
+    ? lastDot < 0
+      ? ''
+      : parentPath.slice(0, lastDot)
+    : parentPath
+
+  if ('name' in field) {
+    return {
+      indexPath: '',
+      path: `${parentPathToUse ? parentPathToUse + '.' : ''}${field.name}`,
+      schemaPath: `${parentSchemaPath ? parentSchemaPath + '.' : ''}${field.name}`,
+    }
+  }
+
+  const indexSuffix = `_index-${`${parentIndexPath ? parentIndexPath + '-' : ''}${index}`}`
+
+  const parentSchemaPathIsUnnamed = parentSchemaPath.startsWith(
+    '_index-',
+    parentSchemaPath.lastIndexOf('.') + 1,
+  )
+
+  return {
+    indexPath: `${parentIndexPath ? parentIndexPath + '-' : ''}${index}`,
+    path: `${parentPathToUse ? parentPathToUse + '.' : ''}${indexSuffix}`,
+    schemaPath: parentSchemaPathIsUnnamed
+      ? `${parentSchemaPath}-${index}`
+      : `${parentSchemaPath ? parentSchemaPath + '.' : ''}${indexSuffix}`,
+  }
 }
 
 /** after_read.rs `parent_path_to_use_is_empty` */
@@ -232,7 +356,15 @@ export const createAfterReadTraverse = ({
           ),
         )
       } else {
-        fieldPromises.push(fastField(c, plan, i, t))
+        // `promise()` as an `async` function: a field that completes without awaiting yields a
+        // fulfilled promise, one that throws first a rejected one
+        let promise: Promise<void> | undefined
+        try {
+          promise = fastField(c, plan, i, t)
+        } catch (error) {
+          promise = rejected(error)
+        }
+        fieldPromises.push(promise ?? fulfilled())
       }
     }
   }
@@ -319,8 +451,17 @@ export const createAfterReadTraverse = ({
     siblingDoc,
   })
 
-  /** `promise()` of a field of a fast kind (see the module comment). */
-  const fastField = async (c: any[], plan: AfterReadPlan, i: number, t: Trav): Promise<void> => {
+  /**
+   * `promise()` of a field of a fast kind (see the module comment), synchronously up to its
+   * first await: returns the promise of the rest of `promise()` when it awaits (field hooks, a
+   * default value), else `undefined` (it completed). Throws what `promise()` throws before that.
+   */
+  const fastField = (
+    c: any[],
+    plan: AfterReadPlan,
+    i: number,
+    t: Trav,
+  ): Promise<void> | undefined => {
     const kind = plan.kinds[i]!
     const base = kind & ~LOCALIZED
     const flags = plan.flags[i]!
@@ -358,7 +499,7 @@ export const createAfterReadTraverse = ({
           }
         }
         if (!shouldContinue) {
-          return
+          return undefined
         }
       }
     }
@@ -394,104 +535,156 @@ export const createAfterReadTraverse = ({
     }
 
     if (flags & AFFECTS_DATA) {
-      // Execute hooks (`shouldRunHookOnAllLocales` is false for these kinds)
       if (flags & HAS_HOOKS) {
-        const field = plan.fields[i]
-        const { indexPath, path, schemaPath } = getFieldPaths({
-          field,
-          index: i,
-          parentIndexPath: t.parentIndexPath,
-          parentPath: t.parentPath,
-          parentSchemaPath: t.parentSchemaPath,
-        })
-        const pathSegments = path ? path.split('.') : []
-        const schemaPathSegments = schemaPath ? schemaPath.split('.') : []
-        const indexPathSegments = indexPath ? indexPath.split('-').filter(Boolean)?.map(Number) : []
-        for (const hook of field.hooks.afterRead) {
-          const hookedValue = await callUserFunction(
-            hook,
-            undefined,
-            [
-              {
-                blockData: t.blockData,
-                collection: c[ARG_COLLECTION],
-                context: c[ARG_CONTEXT],
-                currentDepth: c[ARG_CURRENT_DEPTH],
-                data: c[ARG_DOC],
-                depth: c[ARG_DEPTH],
-                draft: c[ARG_DRAFT],
-                field,
-                findMany: c[ARG_FIND_MANY],
-                global: c[ARG_GLOBAL],
-                indexPath: indexPathSegments,
-                operation: 'read',
-                originalDoc: c[ARG_DOC],
-                overrideAccess: c[ARG_OVERRIDE_ACCESS],
-                path: pathSegments,
-                req: c[ARG_REQ],
-                schemaPath: schemaPathSegments,
-                showHiddenFields: c[ARG_SHOW_HIDDEN_FIELDS],
-                siblingData: siblingDoc,
-                siblingFields: plan.fields,
-                skipCompilation,
-                value: siblingDoc[key],
-              },
-            ],
-            'hook',
-          )
-
-          if (hookedValue !== undefined) {
-            siblingDoc[key] = hookedValue
-          }
-        }
+        return hookedRest(c, plan, i, t, removedFieldValue, shouldHoistLocalizedValue)
       }
-
       // no virtual population; read access (if any) is skipped by `overrideAccess`
       if (
         !removedFieldValue &&
         typeof siblingDoc[key] === 'undefined' &&
         flags & HAS_DEFAULT_VALUE
       ) {
-        const field = plan.fields[i]
-        const req = c[ARG_REQ]
-        siblingDoc[key] = await getDefaultValue({
-          defaultValue: field.defaultValue,
-          locale: c[ARG_LOCALE],
-          req,
-          user: req.user,
-          value: siblingDoc[key],
-        })
+        return defaultValueRest(c, plan, i, t, shouldHoistLocalizedValue)
       }
-
       if (base === RELATIONSHIP) {
-        c[ARG_POPULATION_PROMISES].push(
-          relationshipPopulationPromise({
-            currentDepth: c[ARG_CURRENT_DEPTH],
-            depth: c[ARG_DEPTH],
-            draft: c[ARG_DRAFT],
-            fallbackLocale: c[ARG_FALLBACK_LOCALE],
-            field: plan.fields[i],
-            locale: c[ARG_LOCALE],
-            overrideAccess: c[ARG_OVERRIDE_ACCESS],
-            parentIsLocalized: t.parentIsLocalized as boolean,
-            populate: c[ARG_POPULATE],
-            req: c[ARG_REQ],
-            showHiddenFields: c[ARG_SHOW_HIDDEN_FIELDS],
-            siblingDoc,
-          }),
-        )
+        populate(c, plan, i, t)
       }
     }
 
+    containerRest(c, plan, i, t, shouldHoistLocalizedValue)
+    return undefined
+  }
+
+  /** The rest of `promise()` from its field hooks loop (`HAS_HOOKS` data fields). */
+  const hookedRest = async (
+    c: any[],
+    plan: AfterReadPlan,
+    i: number,
+    t: Trav,
+    removedFieldValue: boolean,
+    shouldHoistLocalizedValue: boolean,
+  ): Promise<void> => {
+    const flags = plan.flags[i]!
+    const key = plan.keys[i]!
+    const siblingDoc = t.siblingDoc
+    // Execute hooks (`shouldRunHookOnAllLocales` is false for these kinds)
+    const field = plan.fields[i]
+    const { indexPath, path, schemaPath } = fieldPaths(field, i, t)
+    const pathSegments = path ? path.split('.') : []
+    const schemaPathSegments = schemaPath ? schemaPath.split('.') : []
+    const indexPathSegments = indexPath ? indexPath.split('-').filter(Boolean)?.map(Number) : []
+    for (const hook of field.hooks.afterRead) {
+      const hookedValue = await callUserFunction(
+        hook,
+        undefined,
+        [
+          {
+            blockData: t.blockData,
+            collection: c[ARG_COLLECTION],
+            context: c[ARG_CONTEXT],
+            currentDepth: c[ARG_CURRENT_DEPTH],
+            data: c[ARG_DOC],
+            depth: c[ARG_DEPTH],
+            draft: c[ARG_DRAFT],
+            field,
+            findMany: c[ARG_FIND_MANY],
+            global: c[ARG_GLOBAL],
+            indexPath: indexPathSegments,
+            operation: 'read',
+            originalDoc: c[ARG_DOC],
+            overrideAccess: c[ARG_OVERRIDE_ACCESS],
+            path: pathSegments,
+            req: c[ARG_REQ],
+            schemaPath: schemaPathSegments,
+            showHiddenFields: c[ARG_SHOW_HIDDEN_FIELDS],
+            siblingData: siblingDoc,
+            siblingFields: plan.fields,
+            skipCompilation,
+            value: siblingDoc[key],
+          },
+        ],
+        'hook',
+      )
+
+      if (hookedValue !== undefined) {
+        siblingDoc[key] = hookedValue
+      }
+    }
+
+    // no virtual population; read access (if any) is skipped by `overrideAccess`
+    if (!removedFieldValue && typeof siblingDoc[key] === 'undefined' && flags & HAS_DEFAULT_VALUE) {
+      siblingDoc[key] = await defaultValueOf(c, plan, i, t)
+    }
+    if ((plan.kinds[i]! & ~LOCALIZED) === RELATIONSHIP) {
+      populate(c, plan, i, t)
+    }
+    containerRest(c, plan, i, t, shouldHoistLocalizedValue)
+  }
+
+  /** The rest of `promise()` from its default value step (data fields without hooks). */
+  const defaultValueRest = async (
+    c: any[],
+    plan: AfterReadPlan,
+    i: number,
+    t: Trav,
+    shouldHoistLocalizedValue: boolean,
+  ): Promise<void> => {
+    t.siblingDoc[plan.keys[i]!] = await defaultValueOf(c, plan, i, t)
+    if ((plan.kinds[i]! & ~LOCALIZED) === RELATIONSHIP) {
+      populate(c, plan, i, t)
+    }
+    containerRest(c, plan, i, t, shouldHoistLocalizedValue)
+  }
+
+  /** The `getDefaultValue({ ... })` call of `siblingDoc[field.name] = await getDefaultValue(...)` */
+  const defaultValueOf = (c: any[], plan: AfterReadPlan, i: number, t: Trav) => {
+    const req = c[ARG_REQ]
+    return getDefaultValue({
+      defaultValue: plan.fields[i].defaultValue,
+      locale: c[ARG_LOCALE],
+      req,
+      user: req.user,
+      value: t.siblingDoc[plan.keys[i]!],
+    })
+  }
+
+  /** `populationPromises.push(relationshipPopulationPromise({ ... }))` */
+  const populate = (c: any[], plan: AfterReadPlan, i: number, t: Trav): void => {
+    c[ARG_POPULATION_PROMISES].push(
+      unpopulated(c, plan.fields[i], t.siblingDoc) ??
+        relationshipPopulationPromise({
+          currentDepth: c[ARG_CURRENT_DEPTH],
+          depth: c[ARG_DEPTH],
+          draft: c[ARG_DRAFT],
+          fallbackLocale: c[ARG_FALLBACK_LOCALE],
+          field: plan.fields[i],
+          locale: c[ARG_LOCALE],
+          overrideAccess: c[ARG_OVERRIDE_ACCESS],
+          parentIsLocalized: t.parentIsLocalized as boolean,
+          populate: c[ARG_POPULATE],
+          req: c[ARG_REQ],
+          showHiddenFields: c[ARG_SHOW_HIDDEN_FIELDS],
+          siblingDoc: t.siblingDoc,
+        }),
+    )
+  }
+
+  /** The nested traversals of `promise()` (its `switch (field.type)` after population). */
+  const containerRest = (
+    c: any[],
+    plan: AfterReadPlan,
+    i: number,
+    t: Trav,
+    shouldHoistLocalizedValue: boolean,
+  ): void => {
+    const kind = plan.kinds[i]!
+    const base = kind & ~LOCALIZED
+    const flags = plan.flags[i]!
+    const key = plan.keys[i]!
+    const siblingDoc = t.siblingDoc
     if (base === ARRAY) {
       const field = plan.fields[i]
-      const { path, schemaPath } = getFieldPaths({
-        field,
-        index: i,
-        parentIndexPath: t.parentIndexPath,
-        parentPath: t.parentPath,
-        parentSchemaPath: t.parentSchemaPath,
-      })
+      const { path, schemaPath } = fieldPaths(field, i, t)
       const rows = siblingDoc[key]
       let arraySelect = t.select?.[key]
       if (t.selectMode === 'include' && typeof arraySelect === 'object') {
@@ -551,13 +744,7 @@ export const createAfterReadTraverse = ({
       }
     } else if (base === BLOCKS) {
       const field = plan.fields[i]
-      const { path, schemaPath } = getFieldPaths({
-        field,
-        index: i,
-        parentIndexPath: t.parentIndexPath,
-        parentPath: t.parentPath,
-        parentSchemaPath: t.parentSchemaPath,
-      })
+      const { path, schemaPath } = fieldPaths(field, i, t)
       const rows = siblingDoc[key]
       if (Array.isArray(rows) && rows.length > 0) {
         rows.forEach((row, rowIndex) => {
@@ -621,13 +808,7 @@ export const createAfterReadTraverse = ({
       }
     } else if (base === GROUP || base === TAB_NAMED) {
       const field = plan.fields[i]
-      const { path, schemaPath } = getFieldPaths({
-        field,
-        index: i,
-        parentIndexPath: t.parentIndexPath,
-        parentPath: t.parentPath,
-        parentSchemaPath: t.parentSchemaPath,
-      })
+      const { path, schemaPath } = fieldPaths(field, i, t)
       const groupSelect = typeof t.select?.[key] === 'object' ? t.select?.[key] : undefined
       // `shouldLocalizeField` is true exactly for the `LOCALIZED` kind
       if (kind & LOCALIZED && !shouldHoistLocalizedValue) {
@@ -669,13 +850,7 @@ export const createAfterReadTraverse = ({
       }
     } else if (base === TAB_UNNAMED) {
       const field = plan.fields[i]
-      const { indexPath, schemaPath } = getFieldPaths({
-        field,
-        index: i,
-        parentIndexPath: t.parentIndexPath,
-        parentPath: t.parentPath,
-        parentSchemaPath: t.parentSchemaPath,
-      })
+      const { indexPath, schemaPath } = fieldPaths(field, i, t)
       const parentIsLocalized = t.parentIsLocalized || field.localized
       traverse(
         c,
@@ -694,13 +869,7 @@ export const createAfterReadTraverse = ({
       )
     } else if (base === TABS) {
       const field = plan.fields[i]
-      const { indexPath, path, schemaPath } = getFieldPaths({
-        field,
-        index: i,
-        parentIndexPath: t.parentIndexPath,
-        parentPath: t.parentPath,
-        parentSchemaPath: t.parentSchemaPath,
-      })
+      const { indexPath, path, schemaPath } = fieldPaths(field, i, t)
       // `traverse` routed this field here only with a tabs plan whose tabs all run in the host
       traverse(
         c,
@@ -719,13 +888,7 @@ export const createAfterReadTraverse = ({
       )
     } else if (base === UNNAMED) {
       const field = plan.fields[i]
-      const { indexPath, schemaPath } = getFieldPaths({
-        field,
-        index: i,
-        parentIndexPath: t.parentIndexPath,
-        parentPath: t.parentPath,
-        parentSchemaPath: t.parentSchemaPath,
-      })
+      const { indexPath, schemaPath } = fieldPaths(field, i, t)
       traverse(
         c,
         childPlan(c, plan, i, field, t.parentIsLocalized),

@@ -48,47 +48,65 @@ const batchAndLoadDocs =
 
     const batchByFindArgs: Record<string, string[]> = {}
 
+    const splitKey = keySplitter()
+
     for (const key of keys) {
-      const [
-        transactionID,
-        collection,
-        id,
-        depth,
-        currentDepth,
-        locale,
-        fallbackLocale,
-        overrideAccess,
-        showHiddenFields,
-        draft,
-        select,
-        populate,
-      ] = JSON.parse(key)
+      let collection
+      let id
+      let batchKey
+      const split = splitKey(key)
+      if (split) {
+        ;({ id, batchKey, collection } = split)
+      } else {
+        const [
+          transactionID,
+          keyCollection,
+          keyID,
+          depth,
+          currentDepth,
+          locale,
+          fallbackLocale,
+          overrideAccess,
+          showHiddenFields,
+          draft,
+          select,
+          populate,
+        ] = JSON.parse(key)
 
-      const batchKeyArray = [
-        transactionID,
-        collection,
-        depth,
-        currentDepth,
-        locale,
-        fallbackLocale,
-        overrideAccess,
-        showHiddenFields,
-        draft,
-        select,
-        populate,
-      ]
+        const batchKeyArray = [
+          transactionID,
+          keyCollection,
+          depth,
+          currentDepth,
+          locale,
+          fallbackLocale,
+          overrideAccess,
+          showHiddenFields,
+          draft,
+          select,
+          populate,
+        ]
 
-      const batchKey = JSON.stringify(batchKeyArray)
+        collection = keyCollection
+        id = keyID
+        batchKey = JSON.stringify(batchKeyArray)
+      }
 
       const idType = payload.collections?.[collection]?.customIDType || payload.db.defaultIDType
       const sanitizedID = idType === 'number' ? parseFloat(id) : id
 
       if (isValidID(sanitizedID, idType)) {
-        batchByFindArgs[batchKey] = [...(batchByFindArgs[batchKey] || []), sanitizedID]
+        const batch = batchByFindArgs[batchKey]
+        if (batch) {
+          batch.push(sanitizedID)
+        } else {
+          batchByFindArgs[batchKey] = [sanitizedID]
+        }
       }
     }
 
     // Run find requests one after another, so as to not hang transactions
+    let keyIndexes: Map<string, number> | undefined
 
     for (const [batchKey, ids] of Object.entries(batchByFindArgs)) {
       const [
@@ -134,12 +152,13 @@ const batchAndLoadDocs =
 
       // For each returned doc, find index in original keys
       // Inject doc within docs array if index exists
+      let keyOf: ((docID: number | string) => string) | undefined
       for (const doc of result.docs) {
-        const docKey = createDataloaderCacheKey({
+        // nothing runs between the iterations: only the ID differs between the keys
+        keyOf ??= dataloaderCacheKeyOf({
           collectionSlug: collection,
           currentDepth,
           depth,
-          docID: doc.id,
           draft,
           fallbackLocale,
           locale,
@@ -149,7 +168,9 @@ const batchAndLoadDocs =
           showHiddenFields,
           transactionID: req.transactionID!,
         })
-        const docsIndex = keys.findIndex((key) => key === docKey)
+        const docKey = keyOf(doc.id)
+        keyIndexes ??= firstIndexes(keys)
+        const docsIndex = keyIndexes.get(docKey) ?? -1
 
         if (docsIndex > -1) {
           docs[docsIndex] = doc
@@ -162,6 +183,102 @@ const batchAndLoadDocs =
     // and should match the length of the incoming keys arg
     return docs as TypeWithID[]
   }
+
+/**
+ * The end of the JSON string, number or literal that starts at `start` in `text`, or -1 (an
+ * object or array, or no end).
+ */
+const primitiveEnd = (text: string, start: number): number => {
+  if (text.charCodeAt(start) === 34 /* " */) {
+    for (let i = start + 1; i < text.length; i++) {
+      const char = text.charCodeAt(i)
+      if (char === 92 /* \ */) {
+        i++
+      } else if (char === 34) {
+        return i + 1
+      }
+    }
+    return -1
+  }
+  for (let i = start; i < text.length; i++) {
+    const char = text.charCodeAt(i)
+    if (char === 44 /* , */ || char === 93 /* ] */) {
+      return i
+    }
+    if (char === 34 || char === 91 /* [ */ || char === 123 /* { */) {
+      return -1
+    }
+  }
+  return -1
+}
+
+/**
+ * The collection, ID and batch key (`JSON.stringify` of the parsed key without its ID) of the
+ * keys of one batch, without parsing their `select` and `populate` per key, or `undefined` for a
+ * key to parse. A key `[transactionID, collection, id, ...rest]` (`createDataloaderCacheKey`)
+ * whose first three elements are JSON primitives and whose `rest` text is the JSON of its own
+ * parsed values (checked once per distinct `rest`; keys of a batch mostly differ only in their
+ * ID) has the batch key `[transactionID, collection` + `rest`.
+ */
+const keySplitter = () => {
+  const restIsJSON = new Map<string, boolean>()
+  let lastRest: string | undefined
+  let lastRestIsJSON = false
+  return (key: string) => {
+    if (typeof key !== 'string' || key.charCodeAt(0) !== 91 /* [ */) {
+      return undefined
+    }
+    let end = 0
+    for (let element = 0; element < 3; element++) {
+      end = primitiveEnd(key, end + 1)
+      if (end < 0 || key.charCodeAt(end) !== 44 /* , */) {
+        return undefined
+      }
+    }
+    const rest = key.slice(end)
+    let isJSON = rest === lastRest ? lastRestIsJSON : restIsJSON.get(rest)
+    if (isJSON === undefined) {
+      const restJSON = `[${rest.slice(1)}`
+      let values: unknown
+      try {
+        values = JSON.parse(restJSON)
+      } catch {
+        values = undefined
+      }
+      isJSON = Array.isArray(values) && values.length === 9 && JSON.stringify(values) === restJSON
+      restIsJSON.set(rest, isJSON)
+    }
+    lastRest = rest
+    lastRestIsJSON = isJSON
+    if (!isJSON) {
+      return undefined
+    }
+    let head: unknown
+    try {
+      head = JSON.parse(`${key.slice(0, end)}]`)
+    } catch {
+      return undefined
+    }
+    if (!Array.isArray(head) || head.length !== 3) {
+      return undefined
+    }
+    const [transactionID, collection, id] = head
+    return {
+      id,
+      batchKey: JSON.stringify([transactionID, collection]).slice(0, -1) + rest,
+      collection,
+    }
+  }
+}
+
+/** The index of the first occurrence of each key (`keys.findIndex((key) => key === docKey)`). */
+const firstIndexes = (keys: readonly string[]) => {
+  const indexes = new Map<string, number>()
+  for (let i = keys.length - 1; i >= 0; i--) {
+    indexes.set(keys[i]!, i)
+  }
+  return indexes
+}
 
 /**
  * The dataloaders `getDataLoader` created (a `WeakSet` on `globalThis`, shared by every copy of
@@ -274,3 +391,38 @@ export const createDataloaderCacheKey = ({
     select,
     populate,
   ])
+
+/**
+ * `(docID) => createDataloaderCacheKey({ ...args, docID })` for these `args` as they are now: the
+ * JSON of everything but the ID is built once. `JSON.stringify` serializes array elements one by
+ * one and joins them with commas.
+ */
+const dataloaderCacheKeyOf = ({
+  collectionSlug,
+  currentDepth,
+  depth,
+  draft,
+  fallbackLocale,
+  locale,
+  overrideAccess,
+  populate,
+  select,
+  showHiddenFields,
+  transactionID,
+}: Omit<CreateCacheKeyArgs, 'docID'>) => {
+  const head = JSON.stringify([transactionID, collectionSlug]).slice(0, -1) + ','
+  const tail =
+    ',' +
+    JSON.stringify([
+      depth,
+      currentDepth,
+      locale,
+      fallbackLocale,
+      overrideAccess,
+      showHiddenFields,
+      draft,
+      select,
+      populate,
+    ]).slice(1)
+  return (docID: number | string) => head + JSON.stringify([docID]).slice(1, -1) + tail
+}
