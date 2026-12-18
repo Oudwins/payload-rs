@@ -26,6 +26,9 @@ import type { FusedRead, HookedResolved } from './index.js'
 import { executeAccess } from '../../../payload/src/auth/executeAccess.js'
 import { buildAfterOperation } from '../../../payload/src/collections/operations/utilities/buildAfterOperation.js'
 import { buildBeforeOperation } from '../../../payload/src/collections/operations/utilities/buildBeforeOperation.js'
+import { sanitizeSortQuery } from '../../../payload/src/collections/operations/utilities/sanitizeSortQuery.js'
+import { validateQueryPaths } from '../../../payload/src/database/queryValidation/validateQueryPaths.js'
+import { validateSortQuery } from '../../../payload/src/database/queryValidation/validateSortQuery.js'
 import { NotFound } from '../../../payload/src/errors/index.js'
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
 import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
@@ -43,6 +46,7 @@ import {
   runFusedNative,
 } from './index.js'
 import { isPlainObject } from './inert.js'
+import { hasJoins } from './joins.js'
 import { getHookedCollectionPlan } from './plan.js'
 import { canonical, firstDifference } from './shadow.js'
 import { count, recordDiff, stats } from './stats.js'
@@ -166,7 +170,8 @@ const deniedResult = (op: Op, args: Any) =>
 
 /**
  * Upstream's steps between the `beforeOperation` hooks and the database call the lane runs in JS
- * (`resolveSelect`, `executeAccess`), on the arguments the hooks returned, then the read. A call the request's
+ * (`resolveSelect`, `executeAccess`, `validateSortQuery` / `validateQueryPaths`), on the
+ * arguments the hooks returned, then the read. A call the request's
  * guards refuse continues on the exact lane (which runs those steps again, `hooked:after-js`);
  * one the lanes can never serve does so before them.
  */
@@ -174,7 +179,7 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
   const config = args?.collection?.config
   const req: Any = args?.req
   const incomingSelect: Any = args?.select
-  const { id, disableErrors }: Any = args ?? {}
+  const { id, disableErrors, overrideAccess, sort, where }: Any = args ?? {}
   if (!isPlainObject(args) || typeof config !== 'object' || config === null) {
     // the request's guards refuse it
     count(stats.guards, 'args:object')
@@ -202,7 +207,7 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
             }),
           }),
   }
-  if (!args.overrideAccess) {
+  if (!overrideAccess) {
     const value = await executeAccess(
       op === 'findByID'
         ? { id, slug: config.slug, disableErrors, req }
@@ -214,6 +219,39 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
       return deniedResult(op, args)
     }
     resolved.access = { value }
+    // `validateSortQuery` / `validateQueryPaths` (which may rewrite `where`, e.g. join paths and
+    // the read access of related collections), before the request is built from what they leave;
+    // a collection with joins keeps upstream's order of `sanitizeJoinQuery` in between: guarded
+    if (op !== 'findByID' && !(hasJoins(config) && args.joins !== false)) {
+      if (op === 'find') {
+        const policies = { collections: {}, globals: {} }
+        await validateSortQuery({
+          collectionConfig: config,
+          overrideAccess,
+          policies,
+          req,
+          sort: sanitizeSortQuery({
+            fields: config.flattenedFields,
+            sort: sort || config.defaultSort,
+          }),
+        })
+        await validateQueryPaths({
+          collectionConfig: config,
+          overrideAccess,
+          policies,
+          req,
+          where,
+        })
+      } else {
+        await validateQueryPaths({
+          collectionConfig: config,
+          overrideAccess,
+          req,
+          where,
+        })
+      }
+      resolved.validated = true
+    }
   }
   let fused: FusedRead | undefined
   try {

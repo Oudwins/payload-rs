@@ -110,9 +110,15 @@ type NativeFuse = { fuseRegisterPlan: (json: string) => number }
  * The hooked read lane's results of upstream's steps it ran in JS before the request is built
  * (`./hooked.ts`): `select`, the collection's `select` function resolved (`resolveSelect`, then
  * `sanitizeSelect`); `access`, the result of upstream's `executeAccess` of the collection's read
- * access (without `overrideAccess`).
+ * access (without `overrideAccess`); `validated`, upstream's `validateSortQuery` /
+ * `validateQueryPaths` of the sort and `where` ran (the request then needs the `where` shape
+ * only, not `id` paths).
  */
-export type HookedResolved = { access?: { value: unknown }; select: unknown }
+export type HookedResolved = {
+  access?: { value: unknown }
+  select: unknown
+  validated?: boolean
+}
 
 /** Keys of the operation args each drop-in destructures (all must be data properties). */
 const argKeys: Record<Op, readonly string[]> = {
@@ -662,11 +668,16 @@ const buildFindRequest = (
   }
   // without overrideAccess `validateSortQuery` / `validateQueryPaths` check field permissions
   // (more access calls): only queries they do not check
-  if (!overrideAccess && rawSort) {
+  if (!overrideAccess && rawSort && !resolved?.validated) {
     return guard('access:sort')
   }
   if (
-    !isAcceptedWhere({ fields: config.flattenedFields, idOnly: !overrideAccess, payload, where })
+    !isAcceptedWhere({
+      fields: config.flattenedFields,
+      idOnly: !overrideAccess && !resolved?.validated,
+      payload,
+      where,
+    })
   ) {
     return guard('where')
   }
@@ -1063,7 +1074,12 @@ const buildCountRequest = (
     return guard('args:values')
   }
   if (
-    !isAcceptedWhere({ fields: config.flattenedFields, idOnly: !overrideAccess, payload, where })
+    !isAcceptedWhere({
+      fields: config.flattenedFields,
+      idOnly: !overrideAccess && !resolved?.validated,
+      payload,
+      where,
+    })
   ) {
     return guard('where')
   }
