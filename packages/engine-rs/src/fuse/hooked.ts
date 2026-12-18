@@ -23,6 +23,7 @@
  */
 import type { FusedRead, HookedResolved } from './index.js'
 
+import { executeAccess } from '../../../payload/src/auth/executeAccess.js'
 import { buildAfterOperation } from '../../../payload/src/collections/operations/utilities/buildAfterOperation.js'
 import { buildBeforeOperation } from '../../../payload/src/collections/operations/utilities/buildBeforeOperation.js'
 import { NotFound } from '../../../payload/src/errors/index.js'
@@ -78,9 +79,9 @@ export const hookedRead = (
     // exact lane after them), so it is not built from the caller's arguments as well
     return withBeforeOperation(op, args, continueExact)
   }
-  if (isTrimmed && hasSelectFunction(op, args)) {
-    // the request reads what the `select` function returns (no `beforeOperation` hooks: the exact
-    // lane after them is the whole operation)
+  if (isTrimmed && isResolvedInJS(op, args)) {
+    // the request reads what the `select` function and the read access return (no
+    // `beforeOperation` hooks: the exact lane after them is the whole operation)
     return resolveAndRead(op, args, continueExact)
   }
   // the guards on the caller's arguments: a call they refuse runs on the exact lane whole
@@ -128,13 +129,37 @@ const isCandidate = (args: Any) => {
   return true
 }
 
-/** The collection of a `find` / `findByID` has a `select` function (`resolveSelect` calls it). */
-const hasSelectFunction = (op: Op, args: Any) =>
-  op !== 'count' && typeof args?.collection?.config?.select === 'function'
+/**
+ * The call runs steps of upstream in JS before the request is built: the collection of a `find` /
+ * `findByID` has a `select` function (`resolveSelect` calls it), or the read access runs
+ * (`executeAccess`, without `overrideAccess`).
+ */
+const isResolvedInJS = (op: Op, args: Any) =>
+  !args?.overrideAccess ||
+  (op !== 'count' && typeof args?.collection?.config?.select === 'function')
+
+/** The operation's result when the read access returned `false` (`disableErrors`). */
+const deniedResult = (op: Op, args: Any) =>
+  op === 'find'
+    ? {
+        docs: [],
+        hasNextPage: false,
+        hasPrevPage: false,
+        limit: args.limit,
+        nextPage: null,
+        page: 1,
+        pagingCounter: 1,
+        prevPage: null,
+        totalDocs: 0,
+        totalPages: 1,
+      }
+    : op === 'findByID'
+      ? null
+      : { totalDocs: 0 }
 
 /**
  * Upstream's steps between the `beforeOperation` hooks and the database call the lane runs in JS
- * (`resolveSelect`), on the arguments the hooks returned, then the read. A call the request's
+ * (`resolveSelect`, `executeAccess`), on the arguments the hooks returned, then the read. A call the request's
  * guards refuse continues on the exact lane (which runs those steps again, `hooked:after-js`);
  * one the lanes can never serve does so before them.
  */
@@ -142,6 +167,7 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
   const config = args?.collection?.config
   const req: Any = args?.req
   const incomingSelect: Any = args?.select
+  const { id, disableErrors }: Any = args ?? {}
   if (!isPlainObject(args) || typeof config !== 'object' || config === null) {
     // the request's guards refuse it
     count(stats.guards, 'args:object')
@@ -156,15 +182,31 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
     return continueExact(args)
   }
   const resolved: HookedResolved = {
-    select: sanitizeSelect({
-      fields: config.flattenedFields,
-      select: resolveSelect({
-        config: config.select,
-        operation: 'read',
-        req,
-        select: incomingSelect,
-      }),
-    }),
+    select:
+      op === 'count'
+        ? undefined
+        : sanitizeSelect({
+            fields: config.flattenedFields,
+            select: resolveSelect({
+              config: config.select,
+              operation: 'read',
+              req,
+              select: incomingSelect,
+            }),
+          }),
+  }
+  if (!args.overrideAccess) {
+    const value = await executeAccess(
+      op === 'findByID'
+        ? { id, slug: config.slug, disableErrors, req }
+        : { slug: config.slug, disableErrors, req },
+      config.access.read,
+    )
+    // If errors are disabled, and access returns false, return empty results
+    if (value === false) {
+      return deniedResult(op, args)
+    }
+    resolved.access = { value }
   }
   let fused: FusedRead | undefined
   try {
@@ -201,7 +243,7 @@ const withBeforeOperation = async (
           overrideAccess: incomingArgs.overrideAccess!,
         })
 
-  if (hasSelectFunction(op, args)) {
+  if (isResolvedInJS(op, args)) {
     return resolveAndRead(op, args, continueExact)
   }
   let fused: FusedRead | undefined
