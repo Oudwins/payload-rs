@@ -137,7 +137,7 @@ rounds. Latency is the geometric mean over 47 Local API and 14 REST single-reque
   equivalent in the Rust driver: the Rust client ignores them, mongoose's connection still applies
   them (the same as `socketTimeoutMS` in the URL). A read on the Rust client that the Node driver
   would fail after these timeouts (a stalled socket, a pool wait) keeps waiting instead. OWNER
-  DECISION (pending): accept this, or keep such adapters on the mongoose lane.
+  DECISION (accepted): such adapters keep the Rust client; only mongoose applies these timeouts.
 - Rust-owned transactions (fused writes, `rustTxn.ts`) read from the primary. Both drivers reject
   any other read preference inside a transaction, so the glue owns a transaction only when
   upstream's would read from the primary too: the adapter's `transactionOptions.readPreference`,
@@ -174,7 +174,10 @@ Casting is mongoose's own: the lane builds the very `Query` the replaced call wo
 mongoose-paginate-v2, `Model.findOne(query, {}, options)`, `Model.countDocuments(query, options)`,
 `Model.estimatedDocumentCount(options)`), runs `_applyTranslateAliases()` / `_castConditions()`
 and reads `_conditions` and `_optionsForExec()` (mongoose 9's exec path). Aggregation pipelines are
-not cast (as in mongoose).
+not cast (as in mongoose). When the model's schema has no schema-level projection (no path with a
+`select` option, kept per schema: schemas do not change after their models are compiled) and the
+projection has no `+` / `-` keys, `_optionsForExec()` runs with `schemaLevelProjections` off for
+that call: mongoose's `applyPaths` would walk the whole schema tree and change nothing.
 
 ### When a call stays on the mongoose lane
 

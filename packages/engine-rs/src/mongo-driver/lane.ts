@@ -216,6 +216,51 @@ export const findOptionKeys = new Set([
 ])
 const countOptionKeys = new Set(['collation', 'hint', 'session'])
 
+/** Per mongoose schema: whether `hasSchemaLevelProjections` found one (computed once). */
+const schemaLevelProjections = new WeakMap<object, boolean>()
+
+/**
+ * Whether mongoose's `applyPaths` (queryHelpers.js, run by `_optionsForExec`) can find a
+ * schema-level projection in `schema`: a path, or a primitive array's element, with a boolean
+ * `selected` (`select: true / false`, `_id` included), or a map path with `select: false`. It walks
+ * exactly the schemas its `analyzeSchema` walks. Payload's schemas have none, and then `applyPaths`
+ * changes nothing but `+` / `-` projection keys, after walking every path of the schema tree on
+ * every query. Like the lane's transform plans, the answer is kept per schema: schemas are not
+ * changed after their models are compiled.
+ */
+const hasSchemaLevelProjections = (schema: Any): boolean => {
+  let has = schemaLevelProjections.get(schema)
+  if (has === undefined) {
+    const seen = new Set<object>()
+    const walk = (s: Any): boolean => {
+      if (seen.has(s)) {
+        return false
+      }
+      seen.add(s)
+      for (const path of Object.keys(s.paths)) {
+        const type = s.paths[path]
+        if (type.$isSchemaMap || path.endsWith('.$*')) {
+          if (type.options?.select === false) {
+            return true
+          }
+          continue
+        }
+        if (
+          typeof type.selected === 'boolean' ||
+          typeof type.embeddedSchemaType?.selected === 'boolean' ||
+          (type.schema && walk(type.schema))
+        ) {
+          return true
+        }
+      }
+      return false
+    }
+    has = walk(schema)
+    schemaLevelProjections.set(schema, has)
+  }
+  return has
+}
+
 /**
  * The filter and driver options mongoose would send for the query `mq` (what `_find` /
  * `_findOne` / `_countDocuments` / `_estimatedDocumentCount` pass to the collection).
@@ -229,7 +274,24 @@ export const castQuery = (mq: Any, allowed: Set<string>, isEstimated = false) =>
     // mongoose throws the cast error; the mongoose lane reproduces it
     throw new Fallback('cast error')
   }
-  const options = mq._optionsForExec()
+  // `applyPaths` would leave the projection as it is: skipped (`schemaLevelProjections(false)`
+  // only skips that call), and the query's own option restored right after
+  const skipsApplyPaths =
+    mq.model != null &&
+    mq._mongooseOptions.schemaLevelProjections === undefined &&
+    !Object.keys(mq._fields ?? {}).some((key) => key[0] === '+' || key[0] === '-') &&
+    !hasSchemaLevelProjections(mq.model.schema)
+  if (skipsApplyPaths) {
+    mq._mongooseOptions.schemaLevelProjections = false
+  }
+  let options
+  try {
+    options = mq._optionsForExec()
+  } finally {
+    if (skipsApplyPaths) {
+      delete mq._mongooseOptions.schemaLevelProjections
+    }
+  }
   for (const key of Object.keys(options)) {
     if (!allowed.has(key)) {
       throw new Fallback(`query option ${key}`)
