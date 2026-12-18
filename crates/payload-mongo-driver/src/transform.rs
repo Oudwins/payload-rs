@@ -16,6 +16,8 @@
 use serde_json::Value as Json;
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::value::{Bail, LaneResult, Obj, V, date_iso, object_id_hex};
 
@@ -130,8 +132,10 @@ pub struct Plan {
   pub blocks: Vec<Block>,
   /// `config.blocks`, in order.
   pub config_blocks: Vec<BlockId>,
+  /// The first of `config_blocks` per slug (`config.blocks.find((b) => b.slug === slug)`).
+  pub config_blocks_by_slug: HashMap<String, BlockId, BuildHasherDefault<NameHasher>>,
   /// `config.collections` slugs, in order.
-  pub collections: Vec<String>,
+  pub collections: HashSet<String, BuildHasherDefault<NameHasher>>,
   pub localization: Option<Localization>,
   /// The `fields` argument of `transform` (traversal).
   pub fields: FieldsId,
@@ -146,8 +150,8 @@ pub struct Plan {
 /// their value and continue).
 #[derive(Debug, Default)]
 pub struct FieldsIndex {
-  /// `field.name` of every named field, sorted (membership of `fields.some((f) => f.name === k)`).
-  pub names: Vec<String>,
+  /// `field.name` of every named field (membership of `fields.some((f) => f.name === k)`).
+  pub names: HashSet<String, BuildHasherDefault<NameHasher>>,
   /// Fields `stripFields` descends into (`'flattenedFields' in field || 'blocks' in field`).
   pub strip_containers: Vec<usize>,
   /// Fields `sanitize` or the traversal act on (date / relationship / upload / join, tabs, tab,
@@ -157,9 +161,7 @@ pub struct FieldsIndex {
 
 impl FieldsIndex {
   fn of(fields: &[Field]) -> FieldsIndex {
-    let mut names: Vec<String> = fields.iter().filter_map(|field| field.name.clone()).collect();
-    names.sort();
-    names.dedup();
+    let names = fields.iter().filter_map(|field| field.name.clone()).collect();
     let strip_containers =
       (0..fields.len()).filter(|&i| fields[i].flattened.is_some() || fields[i].has_blocks).collect();
     let traverse_active = (0..fields.len())
@@ -181,7 +183,24 @@ impl FieldsIndex {
   }
 
   pub fn has_name(&self, key: &str) -> bool {
-    self.names.binary_search_by(|name| name.as_str().cmp(key)).is_ok()
+    self.names.contains(key)
+  }
+}
+
+/// FxHash (rustc's) for the field names of a [`FieldsIndex`]: short keys, looked up for every key
+/// of every object `stripFields` visits.
+#[derive(Default)]
+pub struct NameHasher(u64);
+
+impl Hasher for NameHasher {
+  fn write(&mut self, bytes: &[u8]) {
+    for &byte in bytes {
+      self.0 = (self.0.rotate_left(5) ^ byte as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+  }
+
+  fn finish(&self) -> u64 {
+    self.0
   }
 }
 
@@ -262,9 +281,16 @@ impl Plan {
       _ => None,
     };
     let indexes = arrays.iter().map(|fields| FieldsIndex::of(fields)).collect();
+    let mut config_blocks_by_slug = HashMap::default();
+    for &id in &config_blocks {
+      if let Some(block) = blocks.get(id) {
+        config_blocks_by_slug.entry(block.slug.clone()).or_insert(id);
+      }
+    }
     let plan = Plan {
-      collections: json_strings(json.get("collections"), "collections")?,
+      collections: json_strings(json.get("collections"), "collections")?.into_iter().collect(),
       config_blocks,
+      config_blocks_by_slug,
       fields: json_usize(json.get("fields"), "fields")?,
       flattened: json_usize(json.get("flattened"), "flattened")?,
       indexes,
@@ -309,11 +335,11 @@ impl Plan {
   }
 
   fn config_block(&self, slug: &str) -> Option<&Block> {
-    self.config_blocks.iter().map(|&id| &self.blocks[id]).find(|block| block.slug == slug)
+    self.config_blocks_by_slug.get(slug).map(|&id| &self.blocks[id])
   }
 
   fn has_collection(&self, slug: &str) -> bool {
-    self.collections.iter().any(|s| s == slug)
+    self.collections.contains(slug)
   }
 }
 

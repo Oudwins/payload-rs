@@ -315,7 +315,10 @@ Rust writes each result as JSON text (shortest round-trip numbers, `-0` kept, ke
 object's order; subtrees the transform never visits are transcoded from BSON directly, a repeated
 key written twice so `JSON.parse` keeps the first position with the last value like js-bson) and
 JS runs one `JSON.parse`. Lane results resolve with that text or `"!<reason>"` (re-run on the
-mongoose lane); they never reject.
+mongoose lane); they never reject. Documents are read from their bytes with the checks of the `bson`
+crate's raw iteration (element types, lengths, terminators, UTF-8 keys and strings, booleans 0 /
+1, the old binary subtype's inner length): malformed BSON bails, never served where the `bson` crate
+would reject it (`value.rs` tests every single-byte corruption of a sample).
 
 ## Lazy mongoose
 
