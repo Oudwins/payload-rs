@@ -174,7 +174,10 @@ Casting is mongoose's own: the lane builds the very `Query` the replaced call wo
 mongoose-paginate-v2, `Model.findOne(query, {}, options)`, `Model.countDocuments(query, options)`,
 `Model.estimatedDocumentCount(options)`), runs `_applyTranslateAliases()` / `_castConditions()`
 and reads `_conditions` and `_optionsForExec()` (mongoose 9's exec path). Aggregation pipelines are
-not cast (as in mongoose).
+not cast (as in mongoose). When the model's schema has no schema-level projection (no path with a
+`select` option, kept per schema: schemas do not change after their models are compiled) and the
+projection has no `+` / `-` keys, `_optionsForExec()` runs with `schemaLevelProjections` off for
+that call: mongoose's `applyPaths` would walk the whole schema tree and change nothing.
 
 ### When a call stays on the mongoose lane
 
