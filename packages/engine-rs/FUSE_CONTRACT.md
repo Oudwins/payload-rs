@@ -589,7 +589,12 @@ hook runs where upstream runs it.
 - **Steps run in JS** (round 2): a collection `select` function (the hooked plan records it like a
   hook, `select:function`) is called by upstream's `resolveSelect` (then `sanitizeSelect`) after
   `beforeOperation`, where `find.ts` / `findByID.ts` call it; the request reads the select it
-  resolved (`isSelectTree`, else the exact lane). Once such a step ran, a native bail is served by
+  resolved (`isSelectTree`, else the exact lane). Without `overrideAccess` the collection's read
+  access runs as upstream's `executeAccess({ slug, disableErrors, req })` (findByID: with `id`)
+  at upstream's call point, uncompiled functions included: `false` (`disableErrors`) returns
+  upstream's empty result, a falsy result without `disableErrors` throws its `Forbidden`, a where
+  constraint must be inert (`access:where`) and is combined into the request like upstream
+  combines it. Once such a step ran, a native bail is served by
   the operation's own `payload.db` call of the request's arguments (`adapterRead`) instead of the
   exact lane; a guard refusing the request after them continues on the exact lane, which runs them
   again (`guards['hooked:after-js']`). The lane's silent refusals are counted:

@@ -34,7 +34,7 @@ import {
   settleGraphQLRelations,
 } from './graphqlRelations.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
-import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
+import { fusedJoinQuery, hasJoins, noteAccessWhere, noteAccessWhereBail } from './joins.js'
 import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan, isUploadsOff } from './plan.js'
 import {
   comparePopulated,
@@ -109,9 +109,10 @@ type NativeFuse = { fuseRegisterPlan: (json: string) => number }
 /**
  * The hooked read lane's results of upstream's steps it ran in JS before the request is built
  * (`./hooked.ts`): `select`, the collection's `select` function resolved (`resolveSelect`, then
- * `sanitizeSelect`).
+ * `sanitizeSelect`); `access`, the result of upstream's `executeAccess` of the collection's read
+ * access (without `overrideAccess`).
  */
-export type HookedResolved = { select: unknown }
+export type HookedResolved = { access?: { value: unknown }; select: unknown }
 
 /** Keys of the operation args each drop-in destructures (all must be data properties). */
 const argKeys: Record<Op, readonly string[]> = {
@@ -388,6 +389,17 @@ const prepare = (
   let accessResult: unknown
   if (isOperationResult) {
     accessResult = true
+  } else if (!overrideAccess && resolved?.access) {
+    // `executeAccess` ran in JS: `true`, a where constraint, or (`disableErrors`) a falsy result
+    // other than `false`, combined like upstream combines it
+    const value = resolved.access.value
+    if (typeof value === 'object' && value !== null) {
+      if (!isInertTree(value, true)) {
+        return guard('access:where')
+      }
+      noteAccessWhere(plan.access)
+    }
+    accessResult = value
   } else if (!overrideAccess) {
     const evaluated = compiledAccess(
       plan.access,
