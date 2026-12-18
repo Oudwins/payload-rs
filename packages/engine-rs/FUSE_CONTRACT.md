@@ -586,6 +586,14 @@ hook runs where upstream runs it.
   4. `replayJoins` (section 8), then the operation's rest: the `beforeRead` loops, `afterRead` per
      document, the `afterRead` loops, `buildAfterOperation`, as `find.ts` / `findByID.ts` /
      `count.ts` write them (`query` is the operation's `fullWhere`).
+- **Steps run in JS** (round 2): a collection `select` function (the hooked plan records it like a
+  hook, `select:function`) is called by upstream's `resolveSelect` (then `sanitizeSelect`) after
+  `beforeOperation`, where `find.ts` / `findByID.ts` call it; the request reads the select it
+  resolved (`isSelectTree`, else the exact lane). Once such a step ran, a native bail is served by
+  the operation's own `payload.db` call of the request's arguments (`adapterRead`) instead of the
+  exact lane; a guard refusing the request after them continues on the exact lane, which runs them
+  again (`guards['hooked:after-js']`). The lane's silent refusals are counted:
+  `ineligible['hooked:<reason>']`, `guards['hooked:transaction' | 'hooked:<target>']`.
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks
