@@ -262,6 +262,86 @@ const hasSchemaLevelProjections = (schema: Any): boolean => {
 }
 
 /**
+ * Per mongoose schema with schema-level projections: the projection `applyPaths` leaves, by the
+ * projection it was given (`appliedPathsKey`); `null` when it leaves it unchanged. `applyPaths`
+ * (queryHelpers.js) reads nothing but the projection, the schema (not changed after its models are
+ * compiled) and `sanitizeProjection` (unset for every cached call), and changes nothing but the
+ * projection, which holds primitives only before and after. At most `appliedPathsLimit` per schema.
+ */
+const appliedPaths = new WeakMap<object, Map<string, [string, unknown][] | null>>()
+const appliedPathsLimit = 64
+
+const isPrimitiveProjectionValue = (value: unknown) =>
+  typeof value === 'number'
+    ? Number.isFinite(value) && !Object.is(value, -0)
+    : typeof value === 'boolean' || typeof value === 'string'
+
+const setsSanitizeProjection = (options: Any) =>
+  options != null && typeof options === 'object' && 'sanitizeProjection' in options
+
+/**
+ * The key of `mq`'s projection in `appliedPaths` (its JSON: keys in order, values typed), or
+ * `undefined` when `applyPaths` must run: no populate, `sanitizeProjection` unset (query, connection
+ * and mongoose options), a plain projection of primitive values without `+` / `-` keys.
+ */
+const appliedPathsKey = (mq: Any): string | undefined => {
+  if (
+    mq._mongooseOptions.populate != null ||
+    mq._mongooseOptions.sanitizeProjection !== undefined ||
+    setsSanitizeProjection(mq.model.db?.options) ||
+    setsSanitizeProjection(mq.model.base?.options)
+  ) {
+    return undefined
+  }
+  const fields = mq._fields ?? {}
+  if (Object.getPrototypeOf(fields) !== Object.prototype) {
+    return undefined
+  }
+  for (const key of Object.keys(fields)) {
+    if (key[0] === '+' || key[0] === '-' || !isPrimitiveProjectionValue(fields[key])) {
+      return undefined
+    }
+  }
+  return JSON.stringify(fields)
+}
+
+/**
+ * mongoose's `_applyPaths` (`this._fields || {}`, `applyPaths` on it in place) for a query without
+ * populate, its `applyPaths` result taken from `appliedPaths` after the first call with the same
+ * projection on the schema.
+ */
+const applyPathsOnce = (mq: Any, key: string) => {
+  const schema = mq.model.schema
+  let bySchema = appliedPaths.get(schema)
+  if (!bySchema) {
+    bySchema = new Map()
+    appliedPaths.set(schema, bySchema)
+  }
+  const applied = bySchema.get(key)
+  if (applied === undefined) {
+    mq._applyPaths()
+    const entries = Object.entries(mq._fields)
+    if (
+      bySchema.size < appliedPathsLimit &&
+      entries.every(([, value]) => isPrimitiveProjectionValue(value))
+    ) {
+      bySchema.set(key, JSON.stringify(mq._fields) === key ? null : entries)
+    }
+    return
+  }
+  const fields = (mq._fields = mq._fields || {})
+  if (applied === null) {
+    return
+  }
+  for (const name of Object.keys(fields)) {
+    delete fields[name]
+  }
+  for (const [name, value] of applied) {
+    fields[name] = value
+  }
+}
+
+/**
  * The filter and driver options mongoose would send for the query `mq` (what `_find` /
  * `_findOne` / `_countDocuments` / `_estimatedDocumentCount` pass to the collection).
  */
@@ -274,13 +354,23 @@ export const castQuery = (mq: Any, allowed: Set<string>, isEstimated = false) =>
     // mongoose throws the cast error; the mongoose lane reproduces it
     throw new Fallback('cast error')
   }
-  // `applyPaths` would leave the projection as it is: skipped (`schemaLevelProjections(false)`
-  // only skips that call), and the query's own option restored right after
-  const skipsApplyPaths =
-    mq.model != null &&
-    mq._mongooseOptions.schemaLevelProjections === undefined &&
-    !Object.keys(mq._fields ?? {}).some((key) => key[0] === '+' || key[0] === '-') &&
-    !hasSchemaLevelProjections(mq.model.schema)
+  // `applyPaths` would leave the projection as it is, or its result is known (`applyPathsOnce`):
+  // skipped (`schemaLevelProjections(false)` only skips that call), and the query's own option
+  // restored right after
+  let skipsApplyPaths = false
+  if (mq.model != null && mq._mongooseOptions.schemaLevelProjections === undefined) {
+    if (!hasSchemaLevelProjections(mq.model.schema)) {
+      skipsApplyPaths = !Object.keys(mq._fields ?? {}).some(
+        (key) => key[0] === '+' || key[0] === '-',
+      )
+    } else {
+      const key = appliedPathsKey(mq)
+      if (key !== undefined) {
+        applyPathsOnce(mq, key)
+        skipsApplyPaths = true
+      }
+    }
+  }
   if (skipsApplyPaths) {
     mq._mongooseOptions.schemaLevelProjections = false
   }

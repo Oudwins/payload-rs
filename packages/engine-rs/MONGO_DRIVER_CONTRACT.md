@@ -177,7 +177,14 @@ and reads `_conditions` and `_optionsForExec()` (mongoose 9's exec path). Aggreg
 not cast (as in mongoose). When the model's schema has no schema-level projection (no path with a
 `select` option, kept per schema: schemas do not change after their models are compiled) and the
 projection has no `+` / `-` keys, `_optionsForExec()` runs with `schemaLevelProjections` off for
-that call: mongoose's `applyPaths` would walk the whole schema tree and change nothing.
+that call: mongoose's `applyPaths` would walk the whole schema tree and change nothing. A schema
+with one (block fields: mongoose's discriminator key `blockType` has `select: true`) keeps, per
+schema, the projection `applyPaths` left for each projection it was given (at most 64 per schema;
+only for queries without populate, with `sanitizeProjection` unset on the query, the connection and
+mongoose, and projections of primitive values without `+` / `-` keys): the first such query runs
+mongoose's `_applyPaths()`, later ones get its result (applied in place, in its key order) and run
+`_optionsForExec()` with `schemaLevelProjections` off. `applyPaths` reads nothing else and changes
+nothing but the projection.
 
 ### When a call stays on the mongoose lane
 
@@ -308,7 +315,10 @@ Rust writes each result as JSON text (shortest round-trip numbers, `-0` kept, ke
 object's order; subtrees the transform never visits are transcoded from BSON directly, a repeated
 key written twice so `JSON.parse` keeps the first position with the last value like js-bson) and
 JS runs one `JSON.parse`. Lane results resolve with that text or `"!<reason>"` (re-run on the
-mongoose lane); they never reject.
+mongoose lane); they never reject. Documents are read from their bytes with the checks of the `bson`
+crate's raw iteration (element types, lengths, terminators, UTF-8 keys and strings, booleans 0 /
+1, the old binary subtype's inner length): malformed BSON bails, never served where the `bson` crate
+would reject it (`value.rs` tests every single-byte corruption of a sample).
 
 ## Lazy mongoose
 

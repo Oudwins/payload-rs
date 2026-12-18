@@ -7,9 +7,9 @@
 //! from BSON as they are: a repeated key is written twice, and `JSON.parse` keeps its first
 //! position with the last value, like js-bson's assignments.
 
-use mongodb::bson::{RawArray, RawBsonRef, RawDocument};
+use mongodb::bson::RawDocument;
 
-use crate::value::{Bail, LaneResult, Obj, V, is_unsupported_key};
+use crate::value::{Bail, Elements, LaneResult, Obj, V, is_unsupported_key};
 
 pub fn write_value(out: &mut String, value: &V<'_>) -> LaneResult<()> {
   match value {
@@ -56,8 +56,8 @@ pub fn write_object(out: &mut String, obj: &Obj<'_>) -> LaneResult<()> {
 
 fn write_raw_document(out: &mut String, doc: &RawDocument) -> LaneResult<()> {
   out.push('{');
-  for (index, entry) in doc.iter().enumerate() {
-    let (key, value) = entry.map_err(|_| Bail("malformed bson"))?;
+  for (index, entry) in Elements::of(doc).enumerate() {
+    let (key, value) = entry?;
     if is_unsupported_key(key) {
       return Err(Bail("unsupported key"));
     }
@@ -66,34 +66,22 @@ fn write_raw_document(out: &mut String, doc: &RawDocument) -> LaneResult<()> {
     }
     write_string(out, key);
     out.push(':');
-    write_raw_value(out, value)?;
+    write_value(out, &value)?;
   }
   out.push('}');
   Ok(())
 }
 
-fn write_raw_array(out: &mut String, array: &RawArray) -> LaneResult<()> {
+fn write_raw_array(out: &mut String, array: &RawDocument) -> LaneResult<()> {
   out.push('[');
-  for (index, value) in array.into_iter().enumerate() {
+  for (index, entry) in Elements::of(array).enumerate() {
     if index > 0 {
       out.push(',');
     }
-    write_raw_value(out, value.map_err(|_| Bail("malformed bson"))?)?;
+    write_value(out, &entry?.1)?;
   }
   out.push(']');
   Ok(())
-}
-
-fn write_raw_value(out: &mut String, value: RawBsonRef<'_>) -> LaneResult<()> {
-  match value {
-    RawBsonRef::Document(doc) => write_raw_document(out, doc),
-    RawBsonRef::Array(array) => write_raw_array(out, array),
-    RawBsonRef::String(s) => {
-      write_string(out, s);
-      Ok(())
-    }
-    other => write_value(out, &crate::value::decode_value(other)),
-  }
 }
 
 fn write_number(out: &mut String, n: f64) -> LaneResult<()> {
@@ -112,10 +100,29 @@ fn write_number(out: &mut String, n: f64) -> LaneResult<()> {
   Ok(())
 }
 
+/// Whether `bytes` has a byte JSON escapes (`"`, `\\`, control characters), eight at a time.
+fn needs_escape(bytes: &[u8]) -> bool {
+  const ONES: u64 = 0x0101_0101_0101_0101;
+  const HIGH: u64 = 0x8080_8080_8080_8080;
+  let has_zero = |word: u64| word.wrapping_sub(ONES) & !word & HIGH != 0;
+  let mut chunks = bytes.chunks_exact(8);
+  for chunk in &mut chunks {
+    let word = u64::from_le_bytes(chunk.try_into().expect("8 bytes"));
+    // a byte below 0x20, or equal to `"` / `\\`
+    if word.wrapping_sub(ONES * 0x20) & !word & HIGH != 0
+      || has_zero(word ^ (ONES * b'"' as u64))
+      || has_zero(word ^ (ONES * b'\\' as u64))
+    {
+      return true;
+    }
+  }
+  chunks.remainder().iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\')
+}
+
 pub fn write_string(out: &mut String, s: &str) {
   out.push('"');
   let bytes = s.as_bytes();
-  if !bytes.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\') {
+  if !needs_escape(bytes) {
     out.push_str(s);
     out.push('"');
     return;
