@@ -137,7 +137,7 @@ rounds. Latency is the geometric mean over 47 Local API and 14 REST single-reque
   equivalent in the Rust driver: the Rust client ignores them, mongoose's connection still applies
   them (the same as `socketTimeoutMS` in the URL). A read on the Rust client that the Node driver
   would fail after these timeouts (a stalled socket, a pool wait) keeps waiting instead. OWNER
-  DECISION (pending): accept this, or keep such adapters on the mongoose lane.
+  DECISION (accepted): such adapters keep the Rust client; only mongoose applies these timeouts.
 - Rust-owned transactions (fused writes, `rustTxn.ts`) read from the primary. Both drivers reject
   any other read preference inside a transaction, so the glue owns a transaction only when
   upstream's would read from the primary too: the adapter's `transactionOptions.readPreference`,
