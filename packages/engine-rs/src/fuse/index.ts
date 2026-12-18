@@ -106,6 +106,13 @@ type Fused = {
 
 type NativeFuse = { fuseRegisterPlan: (json: string) => number }
 
+/**
+ * The hooked read lane's results of upstream's steps it ran in JS before the request is built
+ * (`./hooked.ts`): `select`, the collection's `select` function resolved (`resolveSelect`, then
+ * `sanitizeSelect`).
+ */
+export type HookedResolved = { select: unknown }
+
 /** Keys of the operation args each drop-in destructures (all must be data properties). */
 const argKeys: Record<Op, readonly string[]> = {
   count: ['collection', 'disableErrors', 'overrideAccess', 'req', 'trash', 'where'],
@@ -328,6 +335,7 @@ const prepare = (
   args: Any,
   isOperationResult = false,
   isHooked = false,
+  resolved?: HookedResolved,
 ): Prepared | undefined => {
   if (!isPlainObject(args)) {
     return guard('args:object')
@@ -367,6 +375,10 @@ const prepare = (
       count(stats.ineligible, plan.reason)
     }
     return undefined
+  }
+  // the hooked lane reads with the select the collection's `select` function resolved
+  if (isHooked && !resolved && op !== 'count' && typeof config(collection).select === 'function') {
+    return guard('hooked:select:function')
   }
   if (isUploadsOff && plan.beforeRead && !isOperationResult && op !== 'count') {
     count(stats.ineligible, 'hooks:beforeRead')
@@ -572,8 +584,13 @@ const isRequestValue = (value: unknown) =>
  * `isText`: the text lane's call (`fusedOperationText`), which does not populate. `isHooked`: the
  * hooked read lane's call (`raw`: the `payload.db.find` result, `afterRead` runs in JS).
  */
-const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | undefined => {
-  const prepared = prepare('find', args, false, isHooked)
+const buildFindRequest = (
+  args: Any,
+  isText = false,
+  isHooked = false,
+  resolved?: HookedResolved,
+): Fused | undefined => {
+  const prepared = prepare('find', args, false, isHooked, resolved)
   if (!prepared) {
     return undefined
   }
@@ -587,12 +604,13 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     limit,
     page,
     pagination = true,
-    select,
+    select: argsSelect,
     showHiddenFields,
     sort: incomingSort,
     trash = false,
     where,
   } = args
+  const select: Any = resolved ? resolved.select : argsSelect
   if (includeLockStatus) {
     return guard('includeLockStatus')
   }
@@ -822,8 +840,9 @@ const buildFindByIDRequest = (
   storedAccess?: unknown,
   requestText?: RequestText,
   isHooked = false,
+  resolved?: HookedResolved,
 ): Fused | undefined => {
-  const prepared = prepare('findByID', args, isOperationResult, isHooked)
+  const prepared = prepare('findByID', args, isOperationResult, isHooked, resolved)
   if (!prepared) {
     return undefined
   }
@@ -837,10 +856,11 @@ const buildFindByIDRequest = (
     flattenLocales,
     includeLockStatus,
     joins,
-    select,
+    select: argsSelect,
     showHiddenFields,
     trash = false,
   } = args
+  const select: Any = resolved ? resolved.select : argsSelect
   if (data !== undefined) {
     return guard('data')
   }
@@ -1016,8 +1036,12 @@ export const fuseFindByID = (args: Any, exact: Exact): Promise<Any> | undefined 
   return fused && runFused(withProjection(fused, args), args, exact)
 }
 
-const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
-  const prepared = prepare('count', args, false, isHooked)
+const buildCountRequest = (
+  args: Any,
+  isHooked = false,
+  resolved?: HookedResolved,
+): Fused | undefined => {
+  const prepared = prepare('count', args, false, isHooked, resolved)
   if (!prepared) {
     return undefined
   }
@@ -1636,15 +1660,17 @@ export const fusedPageRequest = (
 
 /**
  * The hooked read lane (`./hooked.ts`): the request of `op` on the arguments the
- * `beforeOperation` hooks returned (`undefined`: a guard failed), the native call and the mode.
+ * `beforeOperation` hooks returned and what the lane resolved in JS (`undefined`: a guard
+ * failed), the native call and the mode.
  */
 export const hookedRequestBuilders: Record<
   Exclude<Op, 'findGlobal'>,
-  (args: Any) => Fused | undefined
+  (args: Any, resolved?: HookedResolved) => Fused | undefined
 > = {
-  count: (args) => buildCountRequest(args, true),
-  find: (args) => buildFindRequest(args, false, true),
-  findByID: (args) => buildFindByIDRequest(args, false, false, undefined, undefined, true),
+  count: (args, resolved) => buildCountRequest(args, true, resolved),
+  find: (args, resolved) => buildFindRequest(args, false, true, resolved),
+  findByID: (args, resolved) =>
+    buildFindByIDRequest(args, false, false, undefined, undefined, true, resolved),
 }
 export { mode as fuseMode, runNative as runFusedNative }
 

@@ -515,7 +515,8 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
       ineligible('hooks:beforeRead')
     }
     if (typeof watch(builder, config, 'select') === 'function') {
-      ineligible('select:function')
+      // the hooked read lane calls it in JS (`resolveSelect`, where upstream calls it)
+      readHook(builder, 'select:function')
     }
     const joins = watch(builder, config, 'joins') as Any
     // only the MongoDB backend runs the join aggregations (src/fuse/mongo.ts `joinStages`)

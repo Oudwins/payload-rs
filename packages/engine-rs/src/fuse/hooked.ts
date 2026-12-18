@@ -21,11 +21,14 @@
  * adapter's `payload.db` call of the same arguments (and, on MongoDB, the driver operations it
  * sends), whose result the lane then continues with.
  */
-import type { FusedRead } from './index.js'
+import type { FusedRead, HookedResolved } from './index.js'
 
 import { buildAfterOperation } from '../../../payload/src/collections/operations/utilities/buildAfterOperation.js'
 import { buildBeforeOperation } from '../../../payload/src/collections/operations/utilities/buildBeforeOperation.js'
+import { NotFound } from '../../../payload/src/errors/index.js'
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
+import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConfig.js'
+import { resolveSelect } from '../../../payload/src/utilities/resolveSelect.js'
 import { sanitizeSelect } from '../../../payload/src/utilities/sanitizeSelect.js'
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
 import { hookedAfterRead } from './hookedAfterRead.js'
@@ -75,6 +78,11 @@ export const hookedRead = (
     // exact lane after them), so it is not built from the caller's arguments as well
     return withBeforeOperation(op, args, continueExact)
   }
+  if (isTrimmed && hasSelectFunction(op, args)) {
+    // the request reads what the `select` function returns (no `beforeOperation` hooks: the exact
+    // lane after them is the whole operation)
+    return resolveAndRead(op, args, continueExact)
+  }
   // the guards on the caller's arguments: a call they refuse runs on the exact lane whole
   const fused = hookedRequestBuilders[op](args)
   if (!fused?.hooked) {
@@ -100,12 +108,75 @@ const isCandidate = (args: Any) => {
     return false
   }
   const plan = getHookedCollectionPlan(collection, payload)
-  if (!plan.eligible || plan.hooked === undefined) {
+  if (!plan.eligible) {
+    count(stats.ineligible, `hooked:${plan.reason}`)
+    return false
+  }
+  if (plan.hooked === undefined) {
     return false
   }
   const target = getFusedTarget(payload.db)
+  if (typeof target === 'string') {
+    count(stats.guards, `hooked:${target}`)
+    return false
+  }
   // a transaction user code may share stays on the exact lane (a Rust-owned one is served)
-  return typeof target !== 'string' && isServedTransaction(req, target)
+  if (!isServedTransaction(req, target)) {
+    count(stats.guards, 'hooked:transaction')
+    return false
+  }
+  return true
+}
+
+/** The collection of a `find` / `findByID` has a `select` function (`resolveSelect` calls it). */
+const hasSelectFunction = (op: Op, args: Any) =>
+  op !== 'count' && typeof args?.collection?.config?.select === 'function'
+
+/**
+ * Upstream's steps between the `beforeOperation` hooks and the database call the lane runs in JS
+ * (`resolveSelect`), on the arguments the hooks returned, then the read. A call the request's
+ * guards refuse continues on the exact lane (which runs those steps again, `hooked:after-js`);
+ * one the lanes can never serve does so before them.
+ */
+const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): Promise<Any> => {
+  const config = args?.collection?.config
+  const req: Any = args?.req
+  const incomingSelect: Any = args?.select
+  if (!isPlainObject(args) || typeof config !== 'object' || config === null) {
+    // the request's guards refuse it
+    count(stats.guards, 'args:object')
+    return continueExact(args)
+  }
+  if (args.includeLockStatus) {
+    count(stats.guards, 'includeLockStatus')
+    return continueExact(args)
+  }
+  if (args.draft && hasDraftsEnabled(config)) {
+    count(stats.guards, 'hooked:draft')
+    return continueExact(args)
+  }
+  const resolved: HookedResolved = {
+    select: sanitizeSelect({
+      fields: config.flattenedFields,
+      select: resolveSelect({
+        config: config.select,
+        operation: 'read',
+        req,
+        select: incomingSelect,
+      }),
+    }),
+  }
+  let fused: FusedRead | undefined
+  try {
+    fused = hookedRequestBuilders[op](args, resolved)
+  } catch {
+    fused = undefined
+  }
+  if (!fused?.hooked) {
+    count(stats.guards, 'hooked:after-js')
+    return continueExact(args)
+  }
+  return readAndFinish(op, args, fused, continueExact, resolved)
 }
 
 /** The `beforeOperation` hooks, then the read of what they returned (or the exact lane). */
@@ -130,6 +201,9 @@ const withBeforeOperation = async (
           overrideAccess: incomingArgs.overrideAccess!,
         })
 
+  if (hasSelectFunction(op, args)) {
+    return resolveAndRead(op, args, continueExact)
+  }
   let fused: FusedRead | undefined
   try {
     fused = hookedRequestBuilders[op](args)
@@ -148,10 +222,15 @@ const readAndFinish = async (
   args: Any,
   fused: FusedRead,
   continueExact: ContinueExact,
+  resolved?: HookedResolved,
 ): Promise<Any> => {
-  const read = await (fuseMode === 'shadow' ? shadowRead(fused, args) : nativeRead(fused))
+  let read = await (fuseMode === 'shadow' ? shadowRead(fused, args) : nativeRead(fused))
   if (read === undefined) {
-    return continueExact(args)
+    if (!resolved) {
+      return continueExact(args)
+    }
+    // the steps the lane ran in JS are not run again: the operation's own database call
+    read = await adapterRead(fused, args)
   }
   count(stats.hits, `${op}:hooked`)
   if (fused.txn !== undefined) {
@@ -160,10 +239,10 @@ const readAndFinish = async (
   fused.replayJoins?.(args.joins)
   const fullWhere = fused.hooked!.fullWhere
   if (op === 'find') {
-    return findTail(args, read, fullWhere)
+    return findTail(args, read, fullWhere, resolved)
   }
   if (op === 'findByID') {
-    return findByIDTail(args, read, fullWhere)
+    return findByIDTail(args, read, fullWhere, resolved)
   }
   return buildAfterOperation({
     args,
@@ -190,40 +269,19 @@ const nativeRead = async (fused: FusedRead) => {
  * operation adds) is returned, `undefined` (the exact lane runs) when the native read bailed.
  */
 const shadowRead = async (fused: FusedRead, args: Any) => {
-  const { hooked, op, request, target } = fused
+  const { op, request, target } = fused
   const text = await runFusedNative(fused)
   if (text.charCodeAt(0) === 33 /* ! */) {
     count(stats.bails, `hooked:${text.slice(1)}`)
     return undefined
   }
-  const payload = args.req.payload
-  const { method } = hooked!.db
-  const requestArgs: Any = hooked!.db.args
-  // the operation's `payload.db` call reads in `req`'s transaction (its session)
-  const dbArgs =
-    fused.txn === undefined
-      ? requestArgs
-      : { ...requestArgs, req: { ...requestArgs.req, transactionID: args.req.transactionID } }
   const report = (difference: Record<string, unknown>) =>
     recordDiff({ ...difference, lane: 'hooked', op, request })
-  const reference = target.shadowExact
-    ? await target.shadowExact(
-        fused.payload,
-        () => payload.db[method](dbArgs),
-        report,
-        fused.txn !== undefined,
-      )
-    : await payload.db[method](dbArgs)
-  const config = args.collection.config
-  const expected =
-    config.auth && method === 'find'
-      ? {
-          ...reference,
-          docs: reference.docs.map((doc: Any) => ({ ...doc, collection: config.slug })),
-        }
-      : config.auth && method === 'findOne' && reference
-        ? { ...reference, collection: config.slug }
-        : reference
+  const expected = await adapterRead(fused, args, (call) =>
+    target.shadowExact
+      ? target.shadowExact(fused.payload, call, report, fused.txn !== undefined)
+      : call(),
+  )
   const exactText = canonical(expected)
   const fusedText = canonical(JSON.parse(text))
   if (exactText !== fusedText) {
@@ -232,8 +290,42 @@ const shadowRead = async (fused: FusedRead, args: Any) => {
   return expected ?? undefined
 }
 
+/**
+ * The operation's `payload.db` call of the request's arguments (`run`: how it is called), with the
+ * auth `collection` key the operation adds: the result the native read returns.
+ */
+const adapterRead = async (
+  fused: FusedRead,
+  args: Any,
+  run: (call: () => Promise<Any>) => Promise<Any> = (call) => call(),
+) => {
+  const payload = args.req.payload
+  const { method } = fused.hooked!.db
+  const requestArgs: Any = fused.hooked!.db.args
+  // the operation's `payload.db` call reads in `req`'s transaction (its session)
+  const dbArgs =
+    fused.txn === undefined
+      ? requestArgs
+      : { ...requestArgs, req: { ...requestArgs.req, transactionID: args.req.transactionID } }
+  const reference = await run(() => payload.db[method](dbArgs))
+  const config = args.collection.config
+  return config.auth && method === 'find'
+    ? {
+        ...reference,
+        docs: reference.docs.map((doc: Any) => ({ ...doc, collection: config.slug })),
+      }
+    : config.auth && method === 'findOne' && reference
+      ? { ...reference, collection: config.slug }
+      : reference
+}
+
 /** `findOperation` from its `beforeRead` hooks on (packages/payload/src/collections/operations/find.ts). */
-const findTail = async (args: Any, result: Any, fullWhere: Any) => {
+const findTail = async (
+  args: Any,
+  result: Any,
+  fullWhere: Any,
+  resolved: HookedResolved | undefined,
+) => {
   const {
     collection: { config: collectionConfig },
     currentDepth,
@@ -246,10 +338,12 @@ const findTail = async (args: Any, result: Any, fullWhere: Any) => {
   } = args
   const req = args.req!
   const { fallbackLocale, locale } = req
-  const select = sanitizeSelect({
-    fields: collectionConfig.flattenedFields,
-    select: incomingSelect,
-  })
+  const select = resolved
+    ? resolved.select
+    : sanitizeSelect({
+        fields: collectionConfig.flattenedFields,
+        select: incomingSelect,
+      })
 
   // beforeRead - Collection
   if (collectionConfig?.hooks?.beforeRead?.length) {
@@ -351,7 +445,12 @@ const findTail = async (args: Any, result: Any, fullWhere: Any) => {
  * `findByIDOperation` from its `beforeRead` hooks on
  * (packages/payload/src/collections/operations/findByID.ts).
  */
-const findByIDTail = async (args: Any, doc: Any, query: Any) => {
+const findByIDTail = async (
+  args: Any,
+  doc: Any,
+  query: Any,
+  resolved: HookedResolved | undefined,
+) => {
   const {
     collection: { config: collectionConfig },
     currentDepth,
@@ -365,10 +464,19 @@ const findByIDTail = async (args: Any, doc: Any, query: Any) => {
     select: incomingSelect,
     showHiddenFields,
   } = args
-  const select = sanitizeSelect({
-    fields: collectionConfig.flattenedFields,
-    select: incomingSelect,
-  })
+  // only a read served by the adapter (`adapterRead`) finds no document (a native read bails)
+  if (!doc) {
+    if (!args.disableErrors) {
+      throw new NotFound(req.t)
+    }
+    return null
+  }
+  const select = resolved
+    ? resolved.select
+    : sanitizeSelect({
+        fields: collectionConfig.flattenedFields,
+        select: incomingSelect,
+      })
   let result = doc
 
   // beforeRead - Collection
