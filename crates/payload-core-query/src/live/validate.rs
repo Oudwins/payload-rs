@@ -236,14 +236,6 @@ fn is_rel_or_upload(field: Local) -> JsResult<bool> {
   Ok(str_eq(get_named(field, "type")?, "relationship") || str_eq(get_named(field, "type")?, "upload"))
 }
 
-/// `policies[group]![slug] = await <permissions call>`: the assignment target's base is read
-/// before the call, the property written after the await.
-async fn assign_permissions(policies: &Val, group: &str, slug: &Val, helper: Local, args: &[Local]) -> JsResult<()> {
-  let base = val(get_named(policies.get(), group)?)?;
-  let permissions = await_call(helper, args).await?;
-  set(base.get(), slug.get(), permissions.get())
-}
-
 pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
   let h = host()?;
   let incoming_path = a.path.clone();
@@ -256,20 +248,20 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
   let sanitized_path =
     if eq(&incoming_path, "_id") { units("id") } else { replace_all(&incoming_path, "__", ".") };
   let mut paths: Vec<PathToQuery> = Vec::new();
-  let slug = val(call(&h.slug_of, &[a.collection_config.get(), a.global_config.get()])?)?;
+  call(&h.slug_of, &[a.collection_config.get(), a.global_config.get()])?;
 
-  let block_references_permissions = val(js::object())?;
-
-  if truthy(a.global_config.get()) && !truthy(get(get_named(a.policies.get(), "globals")?, slug.get())?) {
-    assign_permissions(
-      &a.policies,
-      "globals",
-      &slug,
-      h.await_global_permissions.get(),
-      &[block_references_permissions.get(), a.global_config.get(), a.req.get()],
+  // the fields of every path below are segments of `sanitizedPath`
+  let global_permissions = if truthy(a.global_config.get()) {
+    Some(
+      await_call(
+        h.await_global_permissions.get(),
+        &[a.global_config.get(), a.req.get(), a.policies.get(), string(&sanitized_path)],
+      )
+      .await?,
     )
-    .await?;
-  }
+  } else {
+    None
+  };
 
   if !eq(&sanitized_path, "id") {
     let read = call(&h.localized_paths_args, &[a.collection_config.get(), a.global_config.get(), a.req.get()])?;
@@ -344,6 +336,7 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
 
   let shared = Rc::new(Shared {
     args: a,
+    global_permissions,
     incoming_path,
     is_nested_has_many_query,
     paths,
@@ -363,6 +356,8 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
 /// What the `paths.map(async (...) => ...)` callbacks close over.
 struct Shared {
   args: SearchParamArgs,
+  /// The global's permissions built for `sanitizedPath` (with a `globalConfig`).
+  global_permissions: Option<Val>,
   incoming_path: Units,
   is_nested_has_many_query: bool,
   paths: Vec<PathToQuery>,
@@ -476,9 +471,11 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
       if truthy(collection_slug.get()) { collection_slug.get() } else { get_named(a.global_config.get(), "slug")? };
     let mut segments = split_dot(&field_path);
 
-    // a collection's permissions are the ones built for this path
-    let entity_permissions = match &collection_permissions {
-      Some(permissions) if !truthy(a.global_config.get()) => permissions.get(),
+    // a collection's permissions are the ones built for this path, a global's the ones built
+    // for `sanitizedPath`
+    let entity_permissions = match (&collection_permissions, &s.global_permissions) {
+      (Some(permissions), _) if !truthy(a.global_config.get()) => permissions.get(),
+      (_, Some(permissions)) if !truthy(collection_slug.get()) => permissions.get(),
       _ => get(get_named(a.policies.get(), entity_type)?, entity_slug)?,
     };
     let mut field_access = get_named(entity_permissions, "fields")?;

@@ -18,7 +18,10 @@
 import { executeAccess } from '../../../payload/src/auth/executeAccess.js'
 import { hasWhereAccessResult } from '../../../payload/src/auth/types.js'
 import { isNestedRelationshipQuery } from '../../../payload/src/database/isNestedRelationshipQuery.js'
-import { getCollectionReadPermissions } from '../../../payload/src/database/queryValidation/validateSearchParams.js'
+import {
+  getCollectionReadPermissions,
+  getGlobalReadPermissions,
+} from '../../../payload/src/database/queryValidation/validateSearchParams.js'
 import { APIError } from '../../../payload/src/errors/APIError.js'
 import { QueryError } from '../../../payload/src/errors/QueryError.js'
 import {
@@ -26,7 +29,6 @@ import {
   fieldShouldBeLocalized,
 } from '../../../payload/src/fields/config/types.js'
 import { deepCopyObjectSimple } from '../../../payload/src/utilities/deepCopyObject.js'
-import { getEntityPermissions } from '../../../payload/src/utilities/getEntityPermissions/getEntityPermissions.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
 import { getCoreRuntime } from '../runtime/index.js'
 
@@ -85,6 +87,8 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
       awaitValue(getCollectionReadPermissions({ collectionSlug, path, policies, req }), token)
     },
     // `await executeAccess({ slug, disableErrors: true, req }, access.read)` (sanitizeJoinQuery.ts)
+    andOf: (and: unknown[]) => ({ and }),
+    appendAnd: (existingAnd: any, accessWhere: unknown) => [...existingAnd, accessWhere],
     awaitExecuteAccess: (token: number, joinCollectionConfig: any, req: any) => {
       awaitValue(
         executeAccess(
@@ -94,26 +98,15 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
         token,
       )
     },
-    // `policies.globals![slug] = await getEntityPermissions({...})` (validateSearchParams.ts)
-    andOf: (and: unknown[]) => ({ and }),
-    appendAnd: (existingAnd: any, accessWhere: unknown) => [...existingAnd, accessWhere],
+    // `globalPermissions = await getGlobalReadPermissions({...})` (validateSearchParams.ts)
     awaitGlobalPermissions: (
       token: number,
-      blockReferencesPermissions: unknown,
       globalConfig: any,
       req: any,
+      policies: any,
+      path: string,
     ) => {
-      awaitValue(
-        getEntityPermissions({
-          blockReferencesPermissions: blockReferencesPermissions as any,
-          entity: globalConfig,
-          entityType: 'global',
-          fetchData: false,
-          operations: ['read'],
-          req,
-        }),
-        token,
-      )
+      awaitValue(getGlobalReadPermissions({ globalConfig, path, policies, req }), token)
     },
     // `function* () { for (const _block of lastIncompletePath.field.blocks) ... }` (getLocalizedPaths.ts)
     *blocksOf(field: any) {

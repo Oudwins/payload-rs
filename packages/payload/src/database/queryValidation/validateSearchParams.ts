@@ -1,4 +1,4 @@
-import type { CollectionPermission } from '../../auth/types.js'
+import type { CollectionPermission, FieldsPermissions, GlobalPermission } from '../../auth/types.js'
 import type { SanitizedCollectionConfig } from '../../collections/config/types.js'
 import type { Field, FlattenedField, Tab } from '../../fields/config/types.js'
 import type { SanitizedGlobalConfig } from '../../globals/config/types.js'
@@ -8,6 +8,7 @@ import type { EntityPolicies, PathToQuery } from './types.js'
 import { fieldAffectsData, tabHasName } from '../../fields/config/types.js'
 import { hasManyRelationshipOperatorSet, SAFE_FIELD_PATH_REGEX } from '../../types/constants.js'
 import { getEntityPermissions } from '../../utilities/getEntityPermissions/getEntityPermissions.js'
+import { populateFieldPermissions } from '../../utilities/getEntityPermissions/populateFieldPermissions.js'
 import { isolateObjectProperty } from '../../utilities/isolateObjectProperty.js'
 import { getLocalizedPaths } from '../getLocalizedPaths.js'
 import { isNestedRelationshipQuery } from '../isNestedRelationshipQuery.js'
@@ -33,17 +34,114 @@ type Args = {
   versionFields?: FlattenedField[]
 }
 
-const pendingCollectionPermissions = new WeakMap<
+type ReadPermissions = CollectionPermission | GlobalPermission
+
+/**
+ * Per `policies` (one query) and entity config: the entity's own read access, resolved once, the
+ * request its access functions get, and the permissions built per query path on top of it.
+ */
+const pendingReadPermissions = new WeakMap<
   EntityPolicies,
-  Record<string, Promise<CollectionPermission>>
+  Map<
+    object,
+    {
+      entity: Promise<ReadPermissions>
+      paths: Map<string, Promise<ReadPermissions>>
+      req: PayloadRequest
+    }
+  >
 >()
 
 /**
- * A collection's read permissions for one query path, built once per `policies` and path: the
- * paths of one query are validated concurrently and share the build. Only the fields the path can
- * reach get permissions (see `pruneFieldsToPath`), so their field access functions are the only
- * ones called.
+ * An entity's read permissions for one query path. The entity's `access.read` runs once per
+ * `policies` (as the single upstream build did); the paths of one query are validated concurrently
+ * and share it, and each path's field permissions are built once per `policies` and path. Only the
+ * fields the path can reach get permissions (see `pruneFieldsToPath`), so their field access
+ * functions are the only ones called.
  */
+const getReadPermissions = ({
+  collection,
+  global,
+  path,
+  policies,
+  req,
+}: {
+  collection: null | SanitizedCollectionConfig
+  global: null | SanitizedGlobalConfig
+  path: string
+  policies: EntityPolicies
+  req: PayloadRequest
+}) => {
+  const entity = (collection ?? global)!
+  let byEntity = pendingReadPermissions.get(policies)
+  if (!byEntity) {
+    byEntity = new Map()
+    pendingReadPermissions.set(policies, byEntity)
+  }
+  let pending = byEntity.get(entity)
+  if (!pending) {
+    const accessReq = collection ? isolateObjectProperty(req, 'transactionID') : req
+    pending = {
+      entity: collection
+        ? getEntityPermissions({
+            blockReferencesPermissions: {},
+            entity: collection,
+            entityType: 'collection',
+            fetchData: false,
+            fields: [],
+            operations: ['read'],
+            req: accessReq,
+          })
+        : getEntityPermissions({
+            blockReferencesPermissions: {},
+            entity: global!,
+            entityType: 'global',
+            fetchData: false,
+            fields: [],
+            operations: ['read'],
+            req: accessReq,
+          }),
+      paths: new Map(),
+      req: accessReq,
+    }
+    byEntity.set(entity, pending)
+  }
+  const accessReq = pending.req
+  let permissions = pending.paths.get(path)
+  if (permissions) {
+    return permissions
+  }
+  permissions = pending.entity.then(async (entityPermissions) => {
+    const fields: FieldsPermissions = {}
+    const promises: Promise<void>[] = []
+    populateFieldPermissions({
+      blockReferencesPermissions: {},
+      collection,
+      data: undefined,
+      fields: getPrunedFields(entity, path, req.payload),
+      global,
+      operations: ['read'],
+      parentPermissionsObject: entityPermissions,
+      permissionsObject: fields,
+      promises,
+      req: accessReq,
+    })
+    // as in getEntityPermissions: promises can add more promises
+    let iterations = 0
+    while (promises.length > 0) {
+      await Promise.all(promises.splice(0, promises.length))
+      iterations++
+      if (iterations >= 100) {
+        throw new Error('Infinite getEntityPermissions promise loop detected.')
+      }
+    }
+    return { ...entityPermissions, fields }
+  })
+  pending.paths.set(path, permissions)
+  return permissions
+}
+
+/** A collection's read permissions for one query path (see `getReadPermissions`). */
 export const getCollectionReadPermissions = ({
   collectionSlug,
   path,
@@ -54,28 +152,96 @@ export const getCollectionReadPermissions = ({
   path: string
   policies: EntityPolicies
   req: PayloadRequest
-}) => {
-  let pending = pendingCollectionPermissions.get(policies)
-  if (!pending) {
-    pending = {}
-    pendingCollectionPermissions.set(policies, pending)
+}) =>
+  getReadPermissions({
+    collection: req.payload.collections[collectionSlug]!.config,
+    global: null,
+    path,
+    policies,
+    req,
+  })
+
+/** A global's read permissions for one query path (see `getReadPermissions`). */
+export const getGlobalReadPermissions = ({
+  globalConfig,
+  path,
+  policies,
+  req,
+}: {
+  globalConfig: SanitizedGlobalConfig
+  path: string
+  policies: EntityPolicies
+  req: PayloadRequest
+}) =>
+  getReadPermissions({
+    collection: null,
+    global: globalConfig,
+    path,
+    policies,
+    req,
+  })
+
+/** `[object, key, expected]`: a pruned field list assumed `object[key] === expected`. */
+type Volatile = [object: any, key: PropertyKey, expected: unknown]
+
+/**
+ * Pruned field lists per entity config and query path. They depend on the config only, so they
+ * are kept across requests and rebuilt when a config property they read changed (the volatile
+ * discipline of engine-rs `fuse/plan.ts`). Nothing writes to them: `populateFieldPermissions` only
+ * reads fields.
+ */
+const prunedFields = new WeakMap<object, Map<string, { fields: Field[]; volatile: Volatile[] }>>()
+
+const MAX_PRUNED_PATHS = 512
+
+const isCurrent = (volatile: Volatile[]) => {
+  for (let i = 0; i < volatile.length; i++) {
+    const entry = volatile[i]!
+    if (entry[0][entry[1]] !== entry[2]) {
+      return false
+    }
   }
-  const entity = req.payload.collections[collectionSlug]!.config
+  return true
+}
+
+/** Reads `object[key]` and records it (and an array's length) as an assumption. */
+const watch = (volatile: Volatile[], object: any, key: PropertyKey): any => {
+  const value = object[key]
+  volatile.push([object, key, value])
+  if (Array.isArray(value)) {
+    volatile.push([value, 'length', value.length])
+  }
+  return value
+}
+
+const getPrunedFields = (
+  entity: SanitizedCollectionConfig | SanitizedGlobalConfig,
+  path: string,
+  payload: PayloadRequest['payload'],
+) => {
+  let byPath = prunedFields.get(entity)
+  if (!byPath) {
+    byPath = new Map()
+    prunedFields.set(entity, byPath)
+  }
+  const cached = byPath.get(path)
+  if (cached && isCurrent(cached.volatile)) {
+    return cached.fields
+  }
   const segments = path.split('.')
-  return (pending[`${collectionSlug}:${path}`] ??= getEntityPermissions({
-    blockReferencesPermissions: {},
-    entity,
-    entityType: 'collection',
-    fetchData: false,
-    fields: pruneFieldsToPath({
-      depth: segments.length,
-      fields: entity.fields,
-      names: new Set(segments),
-      req,
-    }),
-    operations: ['read'],
-    req: isolateObjectProperty(req, 'transactionID'),
-  }))
+  const volatile: Volatile[] = []
+  const fields = pruneFieldsToPath({
+    depth: segments.length,
+    fields: watch(volatile, entity, 'fields'),
+    names: new Set(segments),
+    payload,
+    volatile,
+  })
+  if (!cached && byPath.size >= MAX_PRUNED_PATHS) {
+    byPath.clear()
+  }
+  byPath.set(path, { fields, volatile })
+  return fields
 }
 
 /**
@@ -84,63 +250,102 @@ export const getCollectionReadPermissions = ({
  * reads these, and their permissions are the ones of the whole tree (a field's permission depends
  * on its own access function and its parents' permissions only). Blocks become pruned inline
  * copies with their slugs; `depth` also bounds the recursion through self-referencing blocks.
+ * Every config property the result depends on is recorded in `volatile`.
  */
 const pruneFieldsToPath = ({
   depth,
   fields,
   names,
-  req,
+  payload,
+  volatile,
 }: {
   depth: number
   fields: Field[]
   names: Set<string>
-  req: PayloadRequest
+  payload: PayloadRequest['payload']
+  volatile: Volatile[]
 }): Field[] => {
   if (depth <= 0) {
     return []
   }
   const pruned: Field[] = []
-  for (const field of fields) {
+  for (let i = 0; i < fields.length; i++) {
+    const field: Field = watch(volatile, fields, i)
+    const name = watch(volatile, field, 'name')
+    watch(volatile, field, 'type')
+    const children: Field[] | undefined = watch(volatile, field, 'fields')
     if (field.type === 'tabs') {
       const tabs: Tab[] = []
-      for (const tab of field.tabs) {
+      const fieldTabs: Tab[] = watch(volatile, field, 'tabs')
+      for (let j = 0; j < fieldTabs.length; j++) {
+        const tab: Tab = watch(volatile, fieldTabs, j)
+        const tabName = watch(volatile, tab, 'name')
+        const tabFields: Field[] = watch(volatile, tab, 'fields')
         if (!tabHasName(tab)) {
           tabs.push({
             ...tab,
-            fields: pruneFieldsToPath({ depth, fields: tab.fields, names, req }),
+            fields: pruneFieldsToPath({ depth, fields: tabFields, names, payload, volatile }),
           })
-        } else if (names.has(tab.name)) {
+        } else if (names.has(tabName)) {
           tabs.push({
             ...tab,
-            fields: pruneFieldsToPath({ depth: depth - 1, fields: tab.fields, names, req }),
+            fields: pruneFieldsToPath({
+              depth: depth - 1,
+              fields: tabFields,
+              names,
+              payload,
+              volatile,
+            }),
           })
         }
       }
       pruned.push({ ...field, tabs })
-    } else if ('name' in field && field.name) {
-      if (!names.has(field.name)) {
+    } else if ('name' in field && name) {
+      if (!names.has(name)) {
         continue
       }
+      // the copy holds the field's own `access` (populateFieldPermissions reads it)
+      watch(volatile, field, 'access')
       const copy = { ...field }
-      if ('fields' in copy && copy.fields) {
-        copy.fields = pruneFieldsToPath({ depth: depth - 1, fields: copy.fields, names, req })
+      if ('fields' in copy && children) {
+        copy.fields = pruneFieldsToPath({
+          depth: depth - 1,
+          fields: children,
+          names,
+          payload,
+          volatile,
+        })
       }
       if (copy.type === 'blocks') {
-        copy.blocks = copy.blocks.map((reference) => {
-          const block = typeof reference === 'string' ? req.payload.blocks[reference] : reference
-          return block
-            ? {
-                ...block,
-                fields: pruneFieldsToPath({ depth: depth - 1, fields: block.fields, names, req }),
-              }
-            : reference
+        const blocks = watch(volatile, field, 'blocks')
+        const blocksByReference = watch(volatile, payload, 'blocks')
+        copy.blocks = blocks.map((_: unknown, j: number) => {
+          const reference = watch(volatile, blocks, j)
+          const block =
+            typeof reference === 'string'
+              ? watch(volatile, blocksByReference, reference)
+              : reference
+          if (!block) {
+            return reference
+          }
+          watch(volatile, block, 'slug')
+          return {
+            ...block,
+            fields: pruneFieldsToPath({
+              depth: depth - 1,
+              fields: watch(volatile, block, 'fields'),
+              names,
+              payload,
+              volatile,
+            }),
+          }
         })
       }
       pruned.push(copy)
-    } else if ('fields' in field && field.fields) {
+    } else if ('fields' in field && children) {
       pruned.push({
         ...field,
-        fields: pruneFieldsToPath({ depth, fields: field.fields, names, req }),
+        fields: pruneFieldsToPath({ depth, fields: children, names, payload, volatile }),
       })
     }
   }
@@ -175,17 +380,18 @@ export async function validateSearchParam({
     sanitizedPath = incomingPath.replace(/__/g, '.')
   }
   let paths: PathToQuery[] = []
-  const { slug } = (collectionConfig || globalConfig)!
+  // upstream's `const { slug } = ...` (throws without a config); a global's permissions are built
+  // per path below
+  const { slug: _slug } = (collectionConfig || globalConfig)!
 
-  const blockReferencesPermissions = {}
+  let globalPermissions: ReadPermissions | undefined
 
-  if (globalConfig && !policies.globals![slug]) {
-    policies.globals![slug] = await getEntityPermissions({
-      blockReferencesPermissions,
-      entity: globalConfig,
-      entityType: 'global',
-      fetchData: false,
-      operations: ['read'],
+  if (globalConfig) {
+    // the fields of every path below are segments of `sanitizedPath`
+    globalPermissions = await getGlobalReadPermissions({
+      globalConfig,
+      path: sanitizedPath,
+      policies,
       req,
     })
   }
@@ -290,7 +496,7 @@ export async function validateSearchParam({
       }
 
       if (!overrideAccess && fieldAffectsData(field)) {
-        let collectionPermissions: CollectionPermission | undefined
+        let collectionPermissions: ReadPermissions | undefined
 
         if (collectionSlug) {
           collectionPermissions = await getCollectionReadPermissions({
@@ -393,11 +599,14 @@ export async function validateSearchParam({
         const entitySlug = collectionSlug || globalConfig!.slug
         const segments = fieldPath.split('.')
 
-        // a collection's permissions are the ones built for this path
+        // a collection's permissions are the ones built for this path, a global's the ones built
+        // for `sanitizedPath`
         const entityPermissions =
           collectionPermissions && !globalConfig
             ? collectionPermissions
-            : policies[entityType]![entitySlug]!
+            : globalPermissions && !collectionSlug
+              ? globalPermissions
+              : policies[entityType]![entitySlug]!
 
         let fieldAccess: any
 
