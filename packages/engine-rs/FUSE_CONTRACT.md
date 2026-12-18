@@ -594,7 +594,12 @@ hook runs where upstream runs it.
   at upstream's call point, uncompiled functions included: `false` (`disableErrors`) returns
   upstream's empty result, a falsy result without `disableErrors` throws its `Forbidden`, a where
   constraint must be inert (`access:where`) and is combined into the request like upstream
-  combines it. Once such a step ran, a native bail is served by
+  combines it. Then, without joins in the call (their `sanitizeJoinQuery` runs between them
+  upstream), upstream's `validateSortQuery` / `validateQueryPaths` run on the sort and the
+  `where` the hooks returned (find: one `policies` object, count: the `where` only; a
+  `QueryError` is upstream's), which may rewrite the `where` before the request is built from it;
+  the request then needs only a `where` shape the validator accepts (not `id` paths) and allows
+  a sort. Once such a step ran, a native bail is served by
   the operation's own `payload.db` call of the request's arguments (`adapterRead`) instead of the
   exact lane; a guard refusing the request after them continues on the exact lane, which runs them
   again (`guards['hooked:after-js']`). The lane's silent refusals are counted:
