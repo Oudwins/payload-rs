@@ -5,12 +5,307 @@
 //! to user code) and hold [`Val`]s so they survive the callers' awaits; the synthetic fields
 //! (`blockType`, `globalType`, `relationTo`, `id`) are real JS objects created at the TS points.
 
-use payload_core_runtime::js::{self, JsResult, Local, Val};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::hash::BuildHasherDefault;
+
+use payload_core_runtime::js::{self, FnvHasher, JsResult, Local, Val};
 
 use super::host::{
-  Loop, Units, call, dot, eq, get, get_named, get_optional, host, in_op, is_array, is_safe_field_path, is_string,
-  join_dot, split_dot, str_eq, string, to_string, truthy, units, units_of, val,
+  Loop, QueryHost, Units, call, dot, eq, field_should_be_localized, get, get_named, get_optional, host, in_op,
+  is_array, is_safe_field_path, is_string, join_dot, split_dot, str_eq, string, to_string, truthy, units, units_of,
+  val,
 };
+
+// ---------------------------------------------------------------------------------------------
+// config lookups
+//
+// `fields.find((field) => field.name === segment)` and `localeCodes.includes(segment)` read config
+// arrays only (sanitized config, no user input), so their results are kept per array. Like the
+// fused lanes' plans (packages/engine-rs/src/fuse/plan.ts), an array is watched by identity and
+// length: a different array or a changed length is a miss. Arrays are held weakly, so the
+// fresh version-field arrays of draft queries are not kept alive.
+
+/// A weak napi reference (refcount 0): `get` is `None` once the value was collected.
+struct Weak(napi::sys::napi_ref);
+
+impl Weak {
+  fn new(value: Local) -> Option<Weak> {
+    let mut r = std::ptr::null_mut();
+    let status = unsafe { napi::sys::napi_create_reference(js::env(), value.0, 0, &mut r) };
+    (status == napi::sys::Status::napi_ok).then_some(Weak(r))
+  }
+
+  fn get(&self) -> Option<Local> {
+    let mut v = std::ptr::null_mut();
+    unsafe { napi::sys::napi_get_reference_value(js::env(), self.0, &mut v) };
+    (!v.is_null()).then_some(Local(v))
+  }
+
+  fn is(&self, value: Local) -> bool {
+    self.get().is_some_and(|v| js::strict_equals(v, value))
+  }
+}
+
+impl Drop for Weak {
+  fn drop(&mut self) {
+    let env = js::env();
+    if !env.is_null() {
+      unsafe { napi::sys::napi_delete_reference(env, self.0) };
+    }
+  }
+}
+
+/// A found field (`None`: `undefined`, not found).
+struct Found {
+  fields: Weak,
+  length: u32,
+  field: Option<Weak>,
+}
+
+/// Entries kept before the memo is cleared (each a few napi references).
+const MEMO_LIMIT: usize = 2048;
+
+thread_local! {
+  /// `fields.find((field) => field.name === segment)` by segment.
+  static FOUND: RefCell<(HashMap<Units, Vec<Found>, BuildHasherDefault<FnvHasher>>, usize)> =
+    RefCell::new((HashMap::default(), 0));
+  /// `localeCodes`: the array, its length and its elements (all strings).
+  static LOCALE_CODES: RefCell<Vec<(Weak, u32, Vec<Units>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// `fieldsToSearch.find((field) => field.name === segment)`
+fn find_field(h: &QueryHost, fields: Local, segment: &[u16], segment_js: Local) -> JsResult<Local> {
+  if !js::is_array(fields) {
+    unrecordable();
+    return call(&h.find_fields_to_search, &[fields, segment_js]);
+  }
+  let length = js::array_length(fields);
+  record(fields, length);
+  let hit = FOUND.with(|m| {
+    let m = m.borrow();
+    let found = m.0.get(segment)?.iter().find(|f| f.length == length && f.fields.is(fields))?;
+    match &found.field {
+      None => Some(js::undefined()),
+      Some(field) => field.get(),
+    }
+  });
+  if let Some(field) = hit {
+    return Ok(field);
+  }
+  let field = call(&h.find_fields_to_search, &[fields, segment_js])?;
+  let memo_field = match js::type_of(field) {
+    js::Type::Undefined => Some(None),
+    js::Type::Object => Weak::new(field).map(Some),
+    _ => None,
+  };
+  if let (Some(memo_field), Some(weak_fields)) = (memo_field, Weak::new(fields)) {
+    FOUND.with(|m| {
+      let mut m = m.borrow_mut();
+      if m.1 >= MEMO_LIMIT {
+        m.0.clear();
+        m.1 = 0;
+      }
+      let entries = m.0.entry(segment.to_vec()).or_default();
+      let before = entries.len();
+      entries.retain(|f| f.fields.get().is_some_and(|v| !js::strict_equals(v, fields)));
+      let removed = before - entries.len();
+      entries.push(Found { fields: weak_fields, length, field: memo_field });
+      m.1 = m.1 + 1 - removed;
+    });
+  }
+  Ok(field)
+}
+
+// ---------------------------------------------------------------------------------------------
+// path plans
+//
+// `getLocalizedPaths` of `validateSearchParam` / `validateSortQuery` only reads config (the
+// fields, `payload.config.localization`, related collections), apart from its arguments. A plan
+// keeps its result for one set of arguments with the facts the validation reads of each path's
+// field, and is reused while the payload and fields are the same objects and every fields array
+// the resolution searched still has its length (the discipline of the find memo above). Paths
+// through blocks or join `on` fields are not planned.
+
+/// The arrays a resolution searched (`None`: it cannot be planned).
+type Recording = Option<Vec<(Weak, u32)>>;
+
+thread_local! {
+  static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+  static PLANS: RefCell<(HashMap<(Units, Units), Vec<PathPlan>, BuildHasherDefault<FnvHasher>>, usize)> =
+    RefCell::new((HashMap::default(), 0));
+}
+
+fn record(fields: Local, length: u32) {
+  RECORDING.with(|r| {
+    if let Some(Some(list)) = r.borrow_mut().as_mut()
+      && let Some(weak) = Weak::new(fields)
+    {
+      list.push((weak, length));
+    }
+  });
+}
+
+fn unrecordable() {
+  RECORDING.with(|r| {
+    if let Some(recording) = r.borrow_mut().as_mut() {
+      *recording = None;
+    }
+  });
+}
+
+struct PathPlan {
+  payload: Weak,
+  fields: Weak,
+  /// `collectionSlug` / `globalSlug` (`None`: undefined)
+  collection_slug: Option<Units>,
+  global_slug: Option<Units>,
+  flags: u8,
+  searched: Vec<(Weak, u32)>,
+  paths: Vec<PathToQuery>,
+}
+
+/// A string argument of the plan key: `Some(None)` for `undefined`, `None` if not plannable.
+fn slug_key(v: Local) -> Option<Option<Units>> {
+  match js::type_of(v) {
+    js::Type::Undefined => Some(None),
+    js::Type::String => units_of(v).map(Some),
+    _ => None,
+  }
+}
+
+/// [`get_localized_paths`] through the path plans, its entries with their [`FieldFacts`].
+pub fn get_localized_paths_planned(args: &LocalizedPathsArgs) -> JsResult<Vec<PathToQuery>> {
+  // `undefined`, `false` or `true` (the entries keep the value)
+  let parent_is_localized = match js::type_of(args.parent_is_localized) {
+    js::Type::Undefined => Some(0u8),
+    js::Type::Boolean => Some(1 + u8::from(js::get_bool(args.parent_is_localized))),
+    _ => None,
+  };
+  let (Some(path), Some(locale), Some(collection_slug), Some(global_slug), Some(parent_is_localized)) = (
+    units_of(args.incoming_path),
+    units_of(args.locale),
+    slug_key(args.collection_slug),
+    slug_key(args.global_slug),
+    parent_is_localized,
+  ) else {
+    return get_localized_paths(args);
+  };
+  if !js::type_of(args.payload).is_object_like()
+    || !js::is_array(args.fields)
+    || RECORDING.with(|r| r.borrow().is_some())
+  {
+    return get_localized_paths(args);
+  }
+  let flags = u8::from(args.override_access) | u8::from(args.show_hidden_fields) << 1 | parent_is_localized << 2;
+  let key = (path, locale);
+
+  let hit = PLANS.with(|plans| {
+    let plans = plans.borrow();
+    let plan = plans.0.get(&key)?.iter().find(|p| {
+      p.flags == flags
+        && p.collection_slug == collection_slug
+        && p.global_slug == global_slug
+        && p.fields.is(args.fields)
+        && p.payload.is(args.payload)
+        && p.searched.iter().all(|(array, length)| array.get().is_some_and(|a| js::array_length(a) == *length))
+    })?;
+    Some(plan.paths.clone())
+  });
+  if let Some(paths) = hit {
+    return Ok(paths);
+  }
+
+  RECORDING.with(|r| *r.borrow_mut() = Some(Some(Vec::new())));
+  let result = get_localized_paths(args);
+  let searched = RECORDING.with(|r| r.borrow_mut().take().flatten());
+  let mut paths = result?;
+  let Some(searched) = searched else {
+    return Ok(paths);
+  };
+  // the facts of every field the validation will read (any failure: no plan, it reads them itself)
+  let mut facts = Vec::with_capacity(paths.len());
+  for p in &paths {
+    let field = p.field.get();
+    match js::type_of(field) {
+      js::Type::Undefined if p.invalid => facts.push(None),
+      js::Type::Object => match FieldFacts::read(field) {
+        Ok(f) => facts.push(Some(Rc::new(f))),
+        Err(_) => return Ok(paths),
+      },
+      _ => return Ok(paths),
+    }
+  }
+  for (p, f) in paths.iter_mut().zip(facts) {
+    p.facts = f;
+  }
+  let (Some(payload), Some(fields)) = (Weak::new(args.payload), Weak::new(args.fields)) else {
+    return Ok(paths);
+  };
+  let plan = PathPlan { payload, fields, collection_slug, global_slug, flags, searched, paths: paths.clone() };
+  PLANS.with(|plans| {
+    let mut plans = plans.borrow_mut();
+    if plans.1 >= MEMO_LIMIT {
+      plans.0.clear();
+      plans.1 = 0;
+    }
+    let entries = plans.0.entry(key).or_default();
+    let before = entries.len();
+    // drop the plans this one replaces (same arguments) and the ones of collected objects
+    entries.retain(|p| {
+      let alive = p.payload.get().is_some() && p.fields.get().is_some();
+      let same = p.flags == plan.flags
+        && p.collection_slug == plan.collection_slug
+        && p.global_slug == plan.global_slug
+        && p.fields.is(args.fields)
+        && p.payload.is(args.payload);
+      alive && !same
+    });
+    let removed = before - entries.len();
+    entries.push(plan);
+    plans.1 = plans.1 + 1 - removed;
+  });
+  Ok(paths)
+}
+
+/// `localizationConfig.localeCodes.includes(nextSegment)` (`localizationConfig` is truthy).
+fn locale_codes_include(h: &QueryHost, localization_config: Local, next_segment: Option<&Units>) -> JsResult<bool> {
+  let codes = get_named(localization_config, "localeCodes")?;
+  if js::is_array(codes) {
+    let length = js::array_length(codes);
+    let hit = LOCALE_CODES.with(|m| {
+      let m = m.borrow();
+      let (_, _, list) = m.iter().find(|(array, l, _)| *l == length && array.is(codes))?;
+      // `includes(undefined)` is false: every element is a string
+      Some(next_segment.is_some_and(|segment| list.contains(segment)))
+    });
+    if let Some(included) = hit {
+      return Ok(included);
+    }
+    let mut list = Vec::with_capacity(length as usize);
+    for i in 0..length {
+      let Some(code) = units_of(js::get_element(codes, i)?) else {
+        break;
+      };
+      list.push(code);
+    }
+    if list.len() == length as usize
+      && let Some(array) = Weak::new(codes)
+    {
+      LOCALE_CODES.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|(a, _, _)| a.get().is_some_and(|v| !js::strict_equals(v, codes)));
+        if m.len() >= 64 {
+          m.clear();
+        }
+        m.push((array, length, list));
+      });
+    }
+  }
+  let next = next_segment.map(|s| string(s)).unwrap_or_else(js::undefined);
+  Ok(truthy(call(&h.includes, &[codes, next])?))
+}
 
 /// `PathToQuery`
 #[derive(Clone)]
@@ -23,6 +318,51 @@ pub struct PathToQuery {
   pub invalid: bool,
   pub parent_is_localized: Val,
   pub path: Units,
+  /// What the validation reads of `field`, when the entry comes from a path plan.
+  pub facts: Option<Rc<FieldFacts>>,
+}
+
+/// The reads of a path's `field` (sanitized config) that `validateSearchParam` and its path
+/// callbacks make, taken once when the path plan is built.
+pub struct FieldFacts {
+  /// `field.type === 'join'` / `'relationship'` / `'upload'` / `'ui'`
+  pub is_join: bool,
+  pub is_relationship: bool,
+  pub is_upload: bool,
+  pub is_ui: bool,
+  /// `'name' in field`
+  pub has_name: bool,
+  /// `'virtual' in field && field.virtual === true`
+  pub is_virtual: bool,
+  /// `Boolean(field.hasMany)`
+  pub has_many: bool,
+  /// `field.relationTo`, and whether it is a string / `Array.isArray`
+  pub relation_to: Val,
+  pub relation_to_is_string: bool,
+  pub relation_to_is_array: bool,
+}
+
+impl FieldFacts {
+  pub fn is_rel_or_upload(&self) -> bool {
+    self.is_relationship || self.is_upload
+  }
+
+  fn read(field: Local) -> JsResult<FieldFacts> {
+    let ty = get_named(field, "type")?;
+    let relation_to = get_named(field, "relationTo")?;
+    Ok(FieldFacts {
+      is_join: str_eq(ty, "join"),
+      is_relationship: str_eq(ty, "relationship"),
+      is_upload: str_eq(ty, "upload"),
+      is_ui: str_eq(ty, "ui"),
+      has_name: in_op("name", field)?,
+      is_virtual: in_op("virtual", field)? && super::host::is_true(get_named(field, "virtual")?),
+      has_many: truthy(get_named(field, "hasMany")?),
+      relation_to_is_string: is_string(relation_to),
+      relation_to_is_array: is_array(relation_to)?,
+      relation_to: val(relation_to)?,
+    })
+  }
 }
 
 impl PathToQuery {
@@ -94,6 +434,7 @@ pub fn get_localized_paths(args: &LocalizedPathsArgs) -> JsResult<Vec<PathToQuer
     invalid: false,
     parent_is_localized: val(args.parent_is_localized)?,
     path: Units::new(),
+    facts: None,
   }];
 
   let mut i = 0usize;
@@ -112,6 +453,7 @@ pub fn get_localized_paths(args: &LocalizedPathsArgs) -> JsResult<Vec<PathToQuer
         if eq(segment, "blockType") {
           matched = call(&h.text_field, &[js::string("blockType")])?;
         } else {
+          unrecordable();
           let blocks = Loop::from_helper(&h.blocks_of, &[last_field])?;
           while let Some(block_ref) = blocks.next()? {
             let block =
@@ -131,7 +473,7 @@ pub fn get_localized_paths(args: &LocalizedPathsArgs) -> JsResult<Vec<PathToQuer
         // parentIsLocalized || lastIncompletePath.field?.localized
         parent_is_localized =
           if truthy(args.parent_is_localized) { args.parent_is_localized } else { get_optional(last_field, "localized")? };
-        matched = call(&h.find_fields_to_search, &[fields_to_search, segment_js])?;
+        matched = find_field(&h, fields_to_search, segment, segment_js)?;
       }
 
       paths[idx].field = val(matched)?;
@@ -175,10 +517,10 @@ pub fn get_localized_paths(args: &LocalizedPathsArgs) -> JsResult<Vec<PathToQuer
 
       let next_segment = path_segments.get(i + 1);
       let next_segment_js = next_segment.map(|s| string(s)).unwrap_or_else(js::undefined);
-      let current_field_is_localized = truthy(call(&h.field_should_be_localized, &[matched, parent_is_localized])?);
+      let current_field_is_localized = field_should_be_localized(matched, parent_is_localized)?;
 
       let next_segment_is_locale = truthy(localization_config)
-        && truthy(call(&h.locale_codes_include, &[localization_config, next_segment_js])?)
+        && locale_codes_include(&h, localization_config, next_segment)?
         && current_field_is_localized;
 
       if next_segment_is_locale {
@@ -217,6 +559,7 @@ pub fn get_localized_paths(args: &LocalizedPathsArgs) -> JsResult<Vec<PathToQuer
               // payload.collections[matchedField.collection]!.config (base before key)
               let collections = get_named(args.payload, "collections")?;
               let related = get_named(get(collections, get_named(matched, "collection")?)?, "config")?;
+              unrecordable();
               let found = get_field_by_path(&FieldByPathArgs {
                 config: js::undefined(),
                 fields: get_named(related, "flattenedFields")?,

@@ -15,16 +15,14 @@
  * The read operations (`../ops`) install this host before their own binding.
  */
 
+import { types } from 'node:util'
+
 import { executeAccess } from '../../../payload/src/auth/executeAccess.js'
 import { hasWhereAccessResult } from '../../../payload/src/auth/types.js'
 import { isNestedRelationshipQuery } from '../../../payload/src/database/isNestedRelationshipQuery.js'
 import { getCollectionReadPermissions } from '../../../payload/src/database/queryValidation/validateSearchParams.js'
 import { APIError } from '../../../payload/src/errors/APIError.js'
 import { QueryError } from '../../../payload/src/errors/QueryError.js'
-import {
-  fieldAffectsData,
-  fieldShouldBeLocalized,
-} from '../../../payload/src/fields/config/types.js'
 import { deepCopyObjectSimple } from '../../../payload/src/utilities/deepCopyObject.js'
 import { getEntityPermissions } from '../../../payload/src/utilities/getEntityPermissions/getEntityPermissions.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
@@ -51,6 +49,34 @@ const promiseResolve = Promise.resolve.bind(Promise) as (value: unknown) => Prom
 const promiseThen = Promise.prototype.then
 
 const DONE = Symbol('done')
+const ARRAY = Symbol('array')
+
+const { isProxy } = types
+const getPrototypeOf = Reflect.getPrototypeOf
+
+/**
+ * `for (const key in o)` of an object (not a primitive): the keys it visits, collected up front
+ * like V8 does when the loop starts, when nothing on the prototype chain is a proxy (collecting
+ * them is then unobservable); otherwise the loop itself (`forIn`).
+ */
+function forInLoop(o: object): Generator<string> | string[] {
+  for (let p: null | object = o; p !== null; p = getPrototypeOf(p)) {
+    if (isProxy(p)) {
+      return forIn(o)
+    }
+  }
+  const keys: string[] = []
+  for (const key in o) {
+    keys.push(key)
+  }
+  return keys
+}
+
+function* forIn(o: any) {
+  for (const key in o) {
+    yield key
+  }
+}
 
 export const getCoreQueryBinding = (): CoreQueryBinding => {
   if (binding) {
@@ -65,14 +91,23 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
   }
   const created = addon.coreQueryBinding()
   const resume = runtime.resume
-  const awaitValue = (value: unknown, token: number) => {
-    void reflectApply(promiseThen, promiseResolve(value), [
-      (result: unknown) => resume(token, true, result),
-      (error: unknown) => resume(token, false, error),
-    ])
-  }
+  // `await value` resuming the Rust task: the runtime's compiled async helper (V8's own Await,
+  // no closures), with the PromiseResolve + PerformPromiseThen fallback of addons without it.
+  const awaitValue =
+    runtime.awaitValue ??
+    ((value: unknown, token: number) => {
+      void reflectApply(promiseThen, promiseResolve(value), [
+        (result: unknown) => resume(token, true, result),
+        (error: unknown) => resume(token, false, error),
+      ])
+    })
 
   created.init({
+    ARRAY,
+    // `Array.isArray(constraint)` and, when false, the `for...in` that follows it (validateQueryPaths.ts)
+    arrayOrForIn: (constraint: object) =>
+      Array.isArray(constraint) ? ARRAY : forInLoop(constraint),
+    arrayPrototype: Array.prototype,
     DONE,
     // `collectionPermissions = await getCollectionReadPermissions({...})` (validateSearchParams.ts)
     awaitCollectionPermissions: (
@@ -129,16 +164,11 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
       globals: {},
     }),
     existsTrue: () => ({ exists: true }),
-    fieldAffectsData,
     fieldByPathResult: (field: unknown, localizedPath: string, pathHasLocalized: boolean) => ({
       field,
       localizedPath,
       pathHasLocalized,
     }),
-    fieldShouldBeLocalized: (field: any, parentIsLocalized: any) =>
-      fieldShouldBeLocalized({ field, parentIsLocalized }),
-    fieldsOf: (versionFields: any, globalConfig: any, collectionConfig: any) =>
-      versionFields || (globalConfig || collectionConfig).flattenedFields,
     findBlock: (config: any, field: any, blockSlug: string) =>
       config?.blocks?.find((b: any) => b.slug === blockSlug) ??
       field.blocks.find((b: any) => typeof b !== 'string' && b.slug === blockSlug),
@@ -150,11 +180,8 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
       fieldsToSearch.find((field: any) => field.name === segment),
     findInBlock: (block: any, segment: string) =>
       block.flattenedFields.find((field: any) => field.name === segment),
-    *forIn(o: any) {
-      for (const key in o) {
-        yield key
-      }
-    },
+    forIn,
+    forInLoop,
     *forOf(v: any) {
       for (const item of v) {
         yield item
@@ -188,15 +215,19 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
       payload,
       showHiddenFields,
     ],
+    // `value > 0` of the `errors.length` read (validateQueryPaths.ts)
+    greaterThanZero: (value: any) => value > 0,
     hasWhereAccessResult,
     idField: (payload: any) => ({
       name: 'id',
       type: payload.db.defaultIDType,
     }),
+    includes: (array: any, value: unknown) => array.includes(value),
     inOp: (key: string, obj: any) => key in obj,
     isArray: Array.isArray,
     isNestedRelationshipQuery,
     isPolymorphicJoin: (join: any) => Array.isArray(join.field.collection),
+    iteratorSymbol: Symbol.iterator,
     *joinCollectionsOf(join: any) {
       for (const collectionSlug of join.field.collection) {
         yield collectionSlug
@@ -214,16 +245,6 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
     },
     joinSort: (joinQuery: any, join: any, joinCollectionConfig: any) =>
       joinQuery.sort || join.field.defaultSort || joinCollectionConfig.defaultSort,
-    lengthGreaterThanZero: (errors: any) => errors.length > 0,
-    localeCodesInclude: (localizationConfig: any, nextSegment: unknown) =>
-      localizationConfig.localeCodes.includes(nextSegment),
-    // The reads of the `getLocalizedPaths({...})` argument literal, in order.
-    localizedPathsArgs: (collectionConfig: any, globalConfig: any, req: any) => [
-      collectionConfig?.slug,
-      globalConfig?.slug,
-      req.locale!,
-      req.payload,
-    ],
     nestedWhere: (subPath: string, operator: string, val: unknown) => ({
       [subPath]: {
         [operator]: val,
@@ -235,7 +256,6 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
       const result = generator.next()
       return result.done ? DONE : result.value
     },
-    noReadPermission: (fieldAccess: any) => !fieldAccess?.read?.permission,
     objectEntries: Object.entries,
     pathToQuery: (
       collectionSlug: unknown,
@@ -264,6 +284,8 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
     prefixMap: (value: any[], prefix: string) =>
       value.map((nestedWhere) => created.prefixWherePaths({ prefix, where: nestedWhere })),
     prefixWherePathsArgs: ({ prefix, where }: any) => [prefix, where],
+    // `Promise.all(promises)` of the engine's task promises
+    promiseAll: (...promises: unknown[]) => Promise.all(promises),
     pushPath: (errors: any, path: string) => errors.push({ path }),
     relationToField: (payload: any) => ({
       name: 'relationTo',
@@ -314,10 +336,13 @@ export const getCoreQueryBinding = (): CoreQueryBinding => {
     sortPath: (sortField: any) => sortField.replace(/^-/, '').replace(/__/g, '.'),
     splitPath: (path: any) => path.split('.'),
     str: (value: unknown) => `${value as string}`,
-    // `path.endsWith(`.${req.locale}`) ? path.slice(0, -(req.locale!.length + 1)) : path`
-    stripLocale: (path: string, req: any) => {
+    // `path.slice(0, -(req.locale!.length + 1))` with `req.locale` already read (validateSearchParams.ts)
+    sliceLocale: (path: string, locale: any) => path.slice(0, -(locale.length + 1)),
+    // `path.endsWith(`.${req.locale}`) ? path.slice(0, -(req.locale!.length + 1)) : path` with the
+    // first `req.locale` already read
+    stripLocaleWith: (path: string, locale: any, req: any) => {
       let fieldPath = path
-      if (path.endsWith(`.${req.locale}`)) {
+      if (path.endsWith(`.${locale}`)) {
         fieldPath = path.slice(0, -(req.locale!.length + 1))
       }
       return fieldPath

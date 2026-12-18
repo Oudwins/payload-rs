@@ -8,15 +8,16 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use payload_core_runtime::executor::{await_call, await_js, spawn};
+use payload_core_runtime::executor::{Tail, await_call, await_js, spawn, spawn_tail};
 use payload_core_runtime::js::{self, JsResult, Local, Val};
 
 use super::host::{
-  Loop, Units, call, del, dot, eq, get, get_named, get_optional, has_errors, host, in_op, is_and_or, is_array,
-  is_safe_field_path, is_string, is_true, is_typeof_object, join_dot, promise_all, push_path, query_error,
-  replace_all, replace_first, set, set_named, split_dot, str_eq, string, truthy, units, units_of, val,
+  Loop, Units, array_or_for_in, call, del, dot, eq, field_affects_data, get, get_named, get_optional, has_errors,
+  host, in_op, is_and_or, is_array, is_nested_relationship_query, is_safe_field_path, is_string, is_true,
+  is_typeof_object, join_dot, promise_all, push_path, query_error, replace_all, replace_first, set, set_named,
+  split_dot, str_eq, string, truthy, units, units_of, val,
 };
-use super::paths::{LocalizedPathsArgs, PathToQuery, get_localized_paths};
+use super::paths::{FieldFacts, LocalizedPathsArgs, PathToQuery, get_localized_paths_planned};
 use super::where_query::prefix_where_paths;
 
 /// `validOperators`
@@ -86,10 +87,7 @@ pub async fn validate_query_paths_body(a: QueryPathsArgs) -> JsResult<Val> {
   let h = host()?;
   let errors = if a.errors.is_undefined() { val(js::array())? } else { a.errors.clone() };
   let policies = if a.policies.is_undefined() { val(call(&h.default_policies, &[])?)? } else { a.policies.clone() };
-  let fields = val(call(
-    &h.fields_of,
-    &[a.version_fields.get(), a.global_config.get(), a.collection_config.get()],
-  )?)?;
+  let fields = val(fields_of(&a.version_fields, &a.global_config, &a.collection_config)?)?;
 
   let where_ = a.where_.get();
   if !is_typeof_object(where_) {
@@ -102,7 +100,9 @@ pub async fn validate_query_paths_body(a: QueryPathsArgs) -> JsResult<Val> {
     let constraint = get(where_, path)?;
     let path_units = units_of(path).unwrap_or_default();
 
-    if is_and_or(&path_units) && is_array(constraint)? {
+    // `Array.isArray(constraint)` (up to three times) and the `for...in` over a non-array
+    let operators = array_or_for_in(constraint)?;
+    if is_and_or(&path_units) && operators.is_none() {
       let items = Loop::for_of(constraint)?;
       while let Some(item) = items.next()? {
         let collection = truthy(a.collection_config.get());
@@ -119,15 +119,12 @@ pub async fn validate_query_paths_body(a: QueryPathsArgs) -> JsResult<Val> {
           where_: val(item)?,
         })?)?);
       }
-    } else if is_array(constraint)? {
-      push_path(errors.get(), &path_units)?;
-    } else if !is_array(constraint)? {
-      let operators = Loop::for_in(constraint)?;
+    } else if let Some(operators) = operators {
       while let Some(operator) = operators.next()? {
         let value = get(constraint, operator)?;
         let operator_units = units_of(operator).unwrap_or_default();
         if VALID_OPERATORS.iter().any(|o| eq(&operator_units, o)) {
-          promises.push(val(spawn(validate_search_param_body(SearchParamArgs {
+          promises.push(val(spawn_tail(validate_search_param_body(SearchParamArgs {
             collection_config: a.collection_config.clone(),
             constraint: a.where_.clone(),
             errors: errors.clone(),
@@ -150,6 +147,8 @@ pub async fn validate_query_paths_body(a: QueryPathsArgs) -> JsResult<Val> {
           push_path(errors.get(), &dot(&path_units, &operator_units))?;
         }
       }
+    } else {
+      push_path(errors.get(), &path_units)?;
     }
   }
 
@@ -231,6 +230,55 @@ fn operator_value(a: &SearchParamArgs) -> Local {
   }
 }
 
+/// `versionFields || (globalConfig || collectionConfig).flattenedFields`
+fn fields_of(version_fields: &Val, global_config: &Val, collection_config: &Val) -> JsResult<Local> {
+  if truthy(version_fields.get()) {
+    return Ok(version_fields.get());
+  }
+  let config = if truthy(global_config.get()) { global_config.get() } else { collection_config.get() };
+  get_named(config, "flattenedFields")
+}
+
+/// `const { slug } = (collectionConfig || globalConfig)!` (the helper keeps V8's destructuring
+/// TypeError for primitives)
+fn slug_of(collection_config: &Val, global_config: &Val) -> JsResult<Local> {
+  let config = if truthy(collection_config.get()) { collection_config.get() } else { global_config.get() };
+  if js::type_of(config).is_object_like() {
+    return js::get_named(config, "slug");
+  }
+  call(&host()?.slug_of, &[collection_config.get(), global_config.get()])
+}
+
+/// The reads of the `getLocalizedPaths({...})` argument literal, in order: `collectionConfig?.slug`,
+/// `globalConfig?.slug`, `req.locale!`, `req.payload`.
+fn localized_paths_reads(collection_config: Local, global_config: Local, req: Local) -> JsResult<[Local; 4]> {
+  Ok([
+    get_optional(collection_config, "slug")?,
+    get_optional(global_config, "slug")?,
+    get_named(req, "locale")?,
+    get_named(req, "payload")?,
+  ])
+}
+
+/// `path.endsWith(`.${req.locale}`) ? path.slice(0, -(req.locale!.length + 1)) : path`, natively
+/// while `req.locale` reads strings (the helpers do the rest with the values already read).
+fn strip_locale(path: &[u16], req: Local) -> JsResult<Units> {
+  let locale = get_named(req, "locale")?;
+  let Some(locale_units) = units_of(locale) else {
+    return Ok(units_of(call(&host()?.strip_locale_with, &[string(path), locale, req])?).unwrap_or_default());
+  };
+  let mut suffix = units(".");
+  suffix.extend_from_slice(&locale_units);
+  if !path.ends_with(&suffix) {
+    return Ok(path.to_vec());
+  }
+  let locale = get_named(req, "locale")?;
+  match units_of(locale) {
+    Some(u) => Ok(path[..path.len().saturating_sub(u.len() + 1)].to_vec()),
+    None => Ok(units_of(call(&host()?.slice_locale, &[string(path), locale])?).unwrap_or_default()),
+  }
+}
+
 /// `field.type === 'relationship' || field.type === 'upload'`
 fn is_rel_or_upload(field: Local) -> JsResult<bool> {
   Ok(str_eq(get_named(field, "type")?, "relationship") || str_eq(get_named(field, "type")?, "upload"))
@@ -244,7 +292,9 @@ async fn assign_permissions(policies: &Val, group: &str, slug: &Val, helper: Loc
   set(base.get(), slug.get(), permissions.get())
 }
 
-pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
+/// The body of `validateSearchParam`, ending in its tail `await Promise.all(promises)` (run it with
+/// `spawn_tail`).
+pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Tail> {
   let h = host()?;
   let incoming_path = a.path.clone();
   if let Some(raw) = &a.path_raw {
@@ -256,11 +306,12 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
   let sanitized_path =
     if eq(&incoming_path, "_id") { units("id") } else { replace_all(&incoming_path, "__", ".") };
   let mut paths: Vec<PathToQuery> = Vec::new();
-  let slug = val(call(&h.slug_of, &[a.collection_config.get(), a.global_config.get()])?)?;
+  let slug = slug_of(&a.collection_config, &a.global_config)?;
 
-  let block_references_permissions = val(js::object())?;
-
-  if truthy(a.global_config.get()) && !truthy(get(get_named(a.policies.get(), "globals")?, slug.get())?) {
+  if truthy(a.global_config.get()) && !truthy(get(get_named(a.policies.get(), "globals")?, slug)?) {
+    let slug = val(slug)?;
+    // `const blockReferencesPermissions = {}` (only ever passed here)
+    let block_references_permissions = val(js::object())?;
     assign_permissions(
       &a.policies,
       "globals",
@@ -272,16 +323,17 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
   }
 
   if !eq(&sanitized_path, "id") {
-    let read = call(&h.localized_paths_args, &[a.collection_config.get(), a.global_config.get(), a.req.get()])?;
-    paths = get_localized_paths(&LocalizedPathsArgs {
-      collection_slug: js::get_element(read, 0)?,
+    let [collection_slug, global_slug, locale, payload] =
+      localized_paths_reads(a.collection_config.get(), a.global_config.get(), a.req.get())?;
+    paths = get_localized_paths_planned(&LocalizedPathsArgs {
+      collection_slug,
       fields: a.fields.get(),
-      global_slug: js::get_element(read, 1)?,
+      global_slug,
       incoming_path: string(&sanitized_path),
-      locale: js::get_element(read, 2)?,
+      locale,
       override_access: truthy(a.override_access.get()),
       parent_is_localized: a.parent_is_localized.get(),
-      payload: js::get_element(read, 3)?,
+      payload,
       show_hidden_fields: truthy(a.show_hidden_fields.get()),
     })?;
   }
@@ -290,17 +342,22 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
   let operator_is = |o: &str| a.operator_raw.is_none() && eq(&operator, o);
 
   let relationship_field = if paths.len() == 1 { paths[0].field.get() } else { js::undefined() };
-  let has_nested_where = truthy(call(&h.is_nested_relationship_query, &[a.val.get()])?);
-  let related_collection_slug = if truthy(relationship_field)
-    && is_rel_or_upload(relationship_field)?
-    && truthy(get_named(relationship_field, "hasMany")?)
-    && is_string(get_named(relationship_field, "relationTo")?)
-  {
-    get_named(relationship_field, "relationTo")?
-  } else {
-    js::undefined()
+  let has_nested_where = is_nested_relationship_query(a.val.get())?;
+  let related_collection_slug = match paths.first().and_then(|p| p.facts.as_ref()).filter(|_| paths.len() == 1) {
+    Some(f) if f.is_rel_or_upload() && f.has_many && f.relation_to_is_string => f.relation_to.clone(),
+    Some(_) => Val::Undefined,
+    None => val(
+      if truthy(relationship_field)
+        && is_rel_or_upload(relationship_field)?
+        && truthy(get_named(relationship_field, "hasMany")?)
+        && is_string(get_named(relationship_field, "relationTo")?)
+      {
+        get_named(relationship_field, "relationTo")?
+      } else {
+        js::undefined()
+      },
+    )?,
   };
-  let related_collection_slug = val(related_collection_slug)?;
   let is_nested_has_many_query = HAS_MANY_RELATIONSHIP_OPERATORS.iter().any(|o| operator_is(o))
     && has_nested_where
     && truthy(related_collection_slug.get());
@@ -310,7 +367,7 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
     let contains_plain_object = has_nested_where || truthy(call(&h.some_nested, &[a.val.get()])?);
     if contains_plain_object && !is_legitimate_nested_contains {
       push_path(a.errors.get(), &incoming_path)?;
-      return Ok(Val::Undefined);
+      return Ok(Tail::Return(Val::Undefined));
     }
   }
 
@@ -333,11 +390,17 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
 
   // Sanitize relation.otherRelation.id to relation.otherRelation
   if paths.last().is_some_and(|p| eq(&p.path, "id")) {
-    let previous_field = if paths.len() >= 2 { paths[paths.len() - 2].field.get() } else { js::undefined() };
-    if truthy(previous_field)
-      && is_rel_or_upload(previous_field)?
-      && is_string(get_named(previous_field, "relationTo")?)
-    {
+    let previous = if paths.len() >= 2 { Some(&paths[paths.len() - 2]) } else { None };
+    let pop = match previous.and_then(|p| p.facts.as_ref()) {
+      Some(f) => f.is_rel_or_upload() && f.relation_to_is_string,
+      None => {
+        let previous_field = previous.map(|p| p.field.get()).unwrap_or_else(js::undefined);
+        truthy(previous_field)
+          && is_rel_or_upload(previous_field)?
+          && is_string(get_named(previous_field, "relationTo")?)
+      }
+    };
+    if pop {
       paths.pop();
     }
   }
@@ -356,8 +419,7 @@ pub async fn validate_search_param_body(a: SearchParamArgs) -> JsResult<Val> {
   promises.borrow_mut().extend(mapped);
 
   let snapshot = promises.borrow().clone();
-  await_js(promise_all(&snapshot)?).await?;
-  Ok(Val::Undefined)
+  Ok(Tail::Await(promise_all(&snapshot)?, Val::Undefined))
 }
 
 /// What the `paths.map(async (...) => ...)` callbacks close over.
@@ -373,7 +435,7 @@ struct Shared {
 async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
   let h = host()?;
   let a = &s.args;
-  let PathToQuery { collection_slug, field, invalid, path, .. } = s.paths[i].clone();
+  let PathToQuery { collection_slug, field, invalid, path, facts, .. } = s.paths[i].clone();
   let errors = &a.errors;
   let incoming_path = &s.incoming_path;
 
@@ -387,7 +449,11 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
   }
 
   // where: { relatedPosts: { equals: 1}} -> { 'relatedPosts.id': { equals: 1}}
-  if str_eq(get_named(field.get(), "type")?, "join") && path == *incoming_path {
+  let is_join = match &facts {
+    Some(f) => f.is_join,
+    None => str_eq(get_named(field.get(), "type")?, "join"),
+  };
+  if is_join && path == *incoming_path {
     let constraint = a.constraint.get();
     let target = string(&dot(&path, &units("id")));
     let moved = get(constraint, string(&path))?;
@@ -395,7 +461,15 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
     del(constraint, string(&path))?;
   }
 
-  if in_op("virtual", field.get())? && truthy(get_named(field.get(), "virtual")?) && is_true(get_named(field.get(), "virtual")?) {
+  let is_virtual = match &facts {
+    Some(f) => f.is_virtual,
+    None => {
+      in_op("virtual", field.get())?
+        && truthy(get_named(field.get(), "virtual")?)
+        && is_true(get_named(field.get(), "virtual")?)
+    }
+  };
+  if is_virtual {
     push_path(errors.get(), &path)?;
   }
 
@@ -403,7 +477,11 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
     return Ok(Val::Undefined);
   }
 
-  if !truthy(a.override_access.get()) && truthy(call(&h.field_affects_data, &[field.get()])?) {
+  let affects_data = |facts: &Option<Rc<FieldFacts>>| match facts {
+    Some(f) => Ok(f.has_name && !f.is_ui),
+    None => field_affects_data(field.get()),
+  };
+  if !truthy(a.override_access.get()) && affects_data(&facts)? {
     let mut collection_permissions = None;
 
     if truthy(collection_slug.get()) {
@@ -422,10 +500,16 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
 
       let related_collection_read_permission = val(get_named(permissions.get(), "read")?)?;
       let traversed_field = if i > 0 { s.paths[i - 1].field.get() } else { js::undefined() };
-      let is_relationship_hop = truthy(traversed_field)
-        && (str_eq(get_named(traversed_field, "type")?, "relationship")
-          || str_eq(get_named(traversed_field, "type")?, "upload")
-          || str_eq(get_named(traversed_field, "type")?, "join"));
+      let traversed_facts = if i > 0 { s.paths[i - 1].facts.clone() } else { None };
+      let is_relationship_hop = match &traversed_facts {
+        Some(f) => f.is_rel_or_upload() || f.is_join,
+        None => {
+          truthy(traversed_field)
+            && (str_eq(get_named(traversed_field, "type")?, "relationship")
+              || str_eq(get_named(traversed_field, "type")?, "upload")
+              || str_eq(get_named(traversed_field, "type")?, "join"))
+        }
+      };
 
       let read = related_collection_read_permission.get();
       if is_relationship_hop && truthy(read) && is_typeof_object(read) && truthy(get_named(read, "where")?) {
@@ -437,8 +521,13 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
           js::array()
         };
 
-        let is_has_many_relationship = is_rel_or_upload(traversed_field)? && truthy(get_named(traversed_field, "hasMany")?);
-        let is_join = str_eq(get_named(traversed_field, "type")?, "join");
+        let (is_has_many_relationship, is_join) = match &traversed_facts {
+          Some(f) => (f.is_rel_or_upload() && f.has_many, f.is_join),
+          None => (
+            is_rel_or_upload(traversed_field)? && truthy(get_named(traversed_field, "hasMany")?),
+            str_eq(get_named(traversed_field, "type")?, "join"),
+          ),
+        };
 
         if is_has_many_relationship || is_join {
           let related_field_path = s.paths.last().map(|p| p.path.clone()).unwrap_or_default();
@@ -466,8 +555,12 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
       collection_permissions = Some(permissions);
     }
 
-    let mut field_path = units_of(call(&h.strip_locale, &[string(&path), a.req.get()])?).unwrap_or_default();
-    if is_rel_or_upload(field.get())? && is_array(get_named(field.get(), "relationTo")?)? {
+    let mut field_path = strip_locale(&path, a.req.get())?;
+    let polymorphic = match &facts {
+      Some(f) => f.is_rel_or_upload() && f.relation_to_is_array,
+      None => is_rel_or_upload(field.get())? && is_array(get_named(field.get(), "relationTo")?)?,
+    };
+    if polymorphic {
       field_path = replace_first(&field_path, ".value", "");
     }
 
@@ -499,7 +592,8 @@ async fn path_callback(s: Rc<Shared>, i: usize) -> JsResult<Val> {
           }
         }
       }
-      if truthy(call(&h.no_read_permission, &[field_access])?) {
+      // !fieldAccess?.read?.permission
+      if !truthy(get_optional(get_optional(field_access, "read")?, "permission")?) {
         push_path(errors.get(), &field_path)?;
       }
     }
@@ -562,24 +656,24 @@ pub async fn validate_sort_query_body(a: SortQueryArgs) -> JsResult<Val> {
     return Ok(Val::Undefined);
   }
 
-  let fields =
-    call(&h.fields_of, &[a.version_fields.get(), a.global_config.get(), a.collection_config.get()])?;
+  let fields = fields_of(&a.version_fields, &a.global_config, &a.collection_config)?;
   let sort_fields = call(&h.sort_fields_of, &[a.sort.get()])?;
   let where_ = js::object();
 
   let items = Loop::for_of(sort_fields)?;
   while let Some(sort_field) = items.next()? {
     let path = call(&h.sort_path, &[sort_field])?;
-    let read = call(&h.localized_paths_args, &[a.collection_config.get(), a.global_config.get(), a.req.get()])?;
-    let paths = get_localized_paths(&LocalizedPathsArgs {
-      collection_slug: js::get_element(read, 0)?,
+    let [collection_slug, global_slug, locale, payload] =
+      localized_paths_reads(a.collection_config.get(), a.global_config.get(), a.req.get())?;
+    let paths = get_localized_paths_planned(&LocalizedPathsArgs {
+      collection_slug,
       fields,
-      global_slug: js::get_element(read, 1)?,
+      global_slug,
       incoming_path: path,
-      locale: js::get_element(read, 2)?,
+      locale,
       override_access: true,
       parent_is_localized: js::undefined(),
-      payload: js::get_element(read, 3)?,
+      payload,
       show_hidden_fields: false,
     })?;
 

@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 
 use napi::sys;
-use payload_core_runtime::executor::spawn;
+use payload_core_runtime::executor::{spawn, spawn_tail};
 use payload_core_runtime::js::{self, JsResult, Local, Thrown};
 
 use super::host::{self, call, truthy, val};
@@ -62,7 +62,7 @@ export!(validate_query_paths_export, 1, |[args]| {
 
 export!(validate_search_param_export, 1, |[args]| {
   let args = val(args)?;
-  spawn(async move {
+  spawn_tail(async move {
     let h = host::host()?;
     let destructured = call(&h.validate_search_param_args, &[args.get()])?;
     validate_search_param_body(SearchParamArgs::from_array(destructured)?).await
