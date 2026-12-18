@@ -3,8 +3,8 @@
 use payload_core_runtime::js::{self, JsResult, Local};
 
 use super::host::{
-  Loop, Units, call, del, dot, get, get_named, host, in_op, is_and_or, is_array, is_string,
-  is_typeof_object, join_dot, set, split_dot, str_eq, string, to_string, truthy, units_of,
+  Loop, Units, call, del, dot, get, get_named, host, in_op, is_and_or, is_array, is_nested_relationship_query,
+  is_string, is_typeof_object, join_dot, set, split_dot, str_eq, string, to_string, truthy, units_of,
 };
 
 /// `hasManyRelationshipOperators`
@@ -132,10 +132,9 @@ fn sanitize_nested_has_many_relationship_queries(field: Local, payload: Local, v
     return Ok(());
   }
 
-  let h = host()?;
   for operator in HAS_MANY_RELATIONSHIP_OPERATORS {
     let nested_where = get_named(value, operator)?;
-    if truthy(call(&h.is_nested_relationship_query, &[nested_where])?) {
+    if is_nested_relationship_query(nested_where)? {
       sanitize_where_query(related_fields, payload, nested_where)?;
     }
   }

@@ -2,13 +2,17 @@
 //! (`test/__rs/core-query/glue.ts` defines them), and the JS-semantic operations built on them.
 //!
 //! A helper is either a Payload function the TS calls at that point (`getEntityPermissions`,
-//! `executeAccess`, `isolateObjectProperty`, `isNestedRelationshipQuery`, `fieldAffectsData`,
+//! `executeAccess`, `isolateObjectProperty`, `isNestedRelationshipQuery`,
 //! `deepCopyObjectSimple`, `QueryError`, ...) or a TS expression copied verbatim (destructuring
 //! patterns with their defaults, `for...in` / `for...of` loops, `fields.find(...)`, spreads,
 //! object literals), so property reads, iterator protocol steps, `this` values and V8 error
 //! messages are the ones the TS produces. Control flow, awaits and task structure stay in Rust.
+//!
+//! Operations that are not observable on the values they apply to (reads of plain config data,
+//! loops over ordinary objects and arrays, `Array.isArray` of a real array, comparisons of
+//! primitives) run natively instead, with the helper as the fallback for every other value.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use payload_core_runtime::host as rt;
@@ -38,7 +42,13 @@ macro_rules! query_host {
 
 query_host! {
   done => "DONE",
+  promise_all => "promiseAll",
+  array_mark => "ARRAY",
+  array_prototype => "arrayPrototype",
+  iterator_symbol => "iteratorSymbol",
   for_in => "forIn",
+  for_in_loop => "forInLoop",
+  array_or_for_in => "arrayOrForIn",
   for_of => "forOf",
   next => "next",
   is_array => "isArray",
@@ -46,7 +56,7 @@ query_host! {
   str => "str",
   object_entries => "objectEntries",
   push_path => "pushPath",
-  greater_than_zero => "lengthGreaterThanZero",
+  greater_than_zero => "greaterThanZero",
   new_query_error => "newQueryError",
   new_api_error => "newAPIError",
   default_policies => "defaultPolicies",
@@ -58,17 +68,13 @@ query_host! {
   get_field_by_path_args => "getFieldByPathArgs",
   sanitize_where_query_args => "sanitizeWhereQueryArgs",
   prefix_where_paths_args => "prefixWherePathsArgs",
-  fields_of => "fieldsOf",
   slug_of => "slugOf",
-  localized_paths_args => "localizedPathsArgs",
   collection_config_of => "collectionConfigOf",
   await_global_permissions => "awaitGlobalPermissions",
   await_collection_permissions => "awaitCollectionPermissions",
   await_execute_access => "awaitExecuteAccess",
   is_nested_relationship_query => "isNestedRelationshipQuery",
   some_nested => "someNested",
-  field_affects_data => "fieldAffectsData",
-  field_should_be_localized => "fieldShouldBeLocalized",
   has_where_access_result => "hasWhereAccessResult",
   deep_copy_object_simple => "deepCopyObjectSimple",
   find_fields_to_search => "findFieldsToSearch",
@@ -77,12 +83,12 @@ query_host! {
   find_collection_flattened_fields => "findCollectionFlattenedFields",
   find_block => "findBlock",
   blocks_of => "blocksOf",
-  locale_codes_include => "localeCodesInclude",
+  includes => "includes",
   relation_to_field => "relationToField",
   id_field => "idField",
   text_field => "textField",
-  strip_locale => "stripLocale",
-  no_read_permission => "noReadPermission",
+  strip_locale_with => "stripLocaleWith",
+  slice_locale => "sliceLocale",
   scoped_and => "scopedAnd",
   append_and => "appendAnd",
   prefix_map => "prefixMap",
@@ -162,12 +168,33 @@ pub fn in_op(key: &str, obj: Local) -> JsResult<bool> {
   Ok(js::truthy(call(&host()?.in_op, &[js::key(key), obj])?))
 }
 
-/// `Array.isArray(v)` (true for proxies of arrays, unlike `napi_is_array`).
+/// `Array.isArray(v)` (true for proxies of arrays, unlike `napi_is_array`, so only a `true` of
+/// `napi_is_array` is final).
 pub fn is_array(v: Local) -> JsResult<bool> {
   if !js::type_of(v).is_object_like() {
     return Ok(false);
   }
+  if js::is_array(v) {
+    return Ok(true);
+  }
   Ok(js::truthy(call(&host()?.is_array, &[v])?))
+}
+
+/// `Array.isArray(v)` followed directly (nothing observable in between) by `for (const k in v)`
+/// when it is false: `None` for an array, else the loop.
+pub fn array_or_for_in(v: Local) -> JsResult<Option<Loop>> {
+  if !js::type_of(v).is_object_like() {
+    return Loop::for_in(v).map(Some);
+  }
+  if js::is_array(v) {
+    return Ok(None);
+  }
+  let h = host()?;
+  let r = call(&h.array_or_for_in, &[v])?;
+  if js::strict_equals(r, h.array_mark.get()) {
+    return Ok(None);
+  }
+  Loop::from_for_in(v, r).map(Some)
 }
 
 pub fn truthy(v: Local) -> bool {
@@ -183,9 +210,19 @@ pub fn is_string(v: Local) -> bool {
   js::type_of(v) == Type::String
 }
 
-/// `v === 'literal'`
+/// `v === 'literal'` (an ASCII literal): one napi call. The UTF-8 copy gets room for the literal
+/// and one more character of any width, so a longer string never copies as the literal; a
+/// non-string is `napi_string_expected`.
 pub fn str_eq(v: Local, lit: &str) -> bool {
-  js::get_string_utf16(v).is_some_and(|u| eq(&u, lit))
+  let mut buf = [0u8; 32];
+  if !lit.is_ascii() || lit.len() + 5 > buf.len() {
+    return js::get_string_utf16(v).is_some_and(|u| eq(&u, lit));
+  }
+  let mut len = 0usize;
+  let status = unsafe {
+    napi::sys::napi_get_value_string_utf8(js::env(), v.0, buf.as_mut_ptr().cast(), lit.len() + 5, &mut len)
+  };
+  status == napi::sys::Status::napi_ok && &buf[..len] == lit.as_bytes()
 }
 
 /// `v === false`
@@ -200,11 +237,11 @@ pub fn is_true(v: Local) -> bool {
 
 /// `` `${v}` `` (ToString, as template literals do).
 pub fn to_string(v: Local) -> JsResult<Units> {
-  if let Some(u) = js::get_string_utf16(v) {
+  if let Some(u) = units_of(v) {
     return Ok(u);
   }
   let s = call(&host()?.str, &[v])?;
-  Ok(js::get_string_utf16(s).unwrap_or_default())
+  Ok(units_of(s).unwrap_or_default())
 }
 
 /// `errors.push({ path })`
@@ -214,7 +251,32 @@ pub fn push_path(errors: Local, path: &[u16]) -> JsResult<()> {
 
 /// `errors.length > 0`
 pub fn has_errors(errors: Local) -> JsResult<bool> {
-  Ok(js::truthy(call(&host()?.greater_than_zero, &[errors])?))
+  let length = get_named(errors, "length")?;
+  if js::type_of(length) == Type::Number {
+    return Ok(js::get_f64(length) > 0.0);
+  }
+  Ok(js::truthy(call(&host()?.greater_than_zero, &[length])?))
+}
+
+/// `isNestedRelationshipQuery(value)`: false without any observable step for primitives and real
+/// arrays; any other object goes to the payload function (proxy-aware `Array.isArray`, then
+/// `Object.getPrototypeOf`).
+pub fn is_nested_relationship_query(value: Local) -> JsResult<bool> {
+  if js::type_of(value) != Type::Object || js::is_array(value) {
+    return Ok(false);
+  }
+  Ok(js::truthy(call(&host()?.is_nested_relationship_query, &[value])?))
+}
+
+/// `fieldAffectsData(field)`: `'name' in field && !(field.type === 'ui')`
+pub fn field_affects_data(field: Local) -> JsResult<bool> {
+  Ok(rt::has(field, js::key("name"))? && !str_eq(get_named(field, "type")?, "ui"))
+}
+
+/// `fieldShouldBeLocalized({ field, parentIsLocalized })`:
+/// `Boolean('localized' in field && field.localized && !parentIsLocalized)`
+pub fn field_should_be_localized(field: Local, parent_is_localized: Local) -> JsResult<bool> {
+  Ok(rt::has(field, js::key("localized"))? && truthy(get_named(field, "localized")?) && !truthy(parent_is_localized))
 }
 
 /// `new QueryError(errors)` (the payload class; `data` is `errors` itself).
@@ -227,45 +289,114 @@ pub fn api_error(message: &str) -> JsResult<Thrown> {
   Ok(Thrown(val(call(&host()?.new_api_error, &[js::string(message)])?)?))
 }
 
-/// `Promise.all(promises)` over a fresh array of the task promises.
+/// `Promise.all(promises)` over a fresh array of the task promises (built by the helper's rest
+/// parameter).
 pub fn promise_all(promises: &[Val]) -> JsResult<Local> {
-  let arr = js::array();
-  for (i, p) in promises.iter().enumerate() {
-    js::set_element(arr, i as u32, p.get())?;
-  }
-  rt::call_host(&rt::host()?.promise_all, &[arr])
+  let args: Vec<Local> = promises.iter().map(Val::get).collect();
+  call(&host()?.promise_all, &args)
 }
 
 // ---------------------------------------------------------------------------------------------
 // iteration
 
-/// A `for (const k in o)` / `for (const x of v)` loop, driven by a host generator that contains
-/// the loop itself, so key snapshots, deletion checks, the iterator protocol and error messages
-/// are V8's. Keep it as a [`Val`] when the loop body awaits.
-pub struct Loop(pub Val);
+/// A `for (const k in o)` / `for (const x of v)` loop. Survives awaits of the loop body.
+///
+/// - Generator: a host generator that contains the loop itself, so key snapshots, deletion
+///   checks, the iterator protocol and error messages are V8's.
+/// - Keys: `for...in` over an object without proxies on its prototype chain. Collecting its keys
+///   is not observable, so the host collects them up front (as V8 does when the loop starts), and
+///   each step does what V8's `ForInFilter` does: skip a key the object no longer has
+///   ([[HasProperty]], which nothing on such a chain observes unless it is changed meanwhile, when
+///   V8 filters too).
+/// - Array: `for...of` over a real array (no proxy) with `Array.prototype` as its prototype and no
+///   own `Symbol.iterator`: the array iterator's steps, `index < array.length` then `array[index]`.
+pub struct Loop(LoopKind);
+
+enum LoopKind {
+  Generator(Val),
+  Keys { object: Val, keys: Val, index: Cell<u32> },
+  Array { array: Val, index: Cell<u32>, done: Cell<bool> },
+}
 
 impl Loop {
   /// `for (const key in o)`
   pub fn for_in(o: Local) -> JsResult<Loop> {
-    Ok(Loop(val(call(&host()?.for_in, &[o])?)?))
+    let h = host()?;
+    if js::type_of(o).is_object_like() {
+      let r = call(&h.for_in_loop, &[o])?;
+      return Loop::from_for_in(o, r);
+    }
+    Ok(Loop(LoopKind::Generator(val(call(&h.for_in, &[o])?)?)))
+  }
+
+  /// The loop of a `forInLoop` result: the keys, or the generator.
+  fn from_for_in(o: Local, r: Local) -> JsResult<Loop> {
+    if js::is_array(r) {
+      return Ok(Loop(LoopKind::Keys { object: val(o)?, keys: val(r)?, index: Cell::new(0) }));
+    }
+    Ok(Loop(LoopKind::Generator(val(r)?)))
   }
 
   /// `for (const item of v)`
   pub fn for_of(v: Local) -> JsResult<Loop> {
-    Ok(Loop(val(call(&host()?.for_of, &[v])?)?))
+    let h = host()?;
+    if js::is_array(v) && is_plain_array(&h, v)? {
+      return Ok(Loop(LoopKind::Array { array: val(v)?, index: Cell::new(0), done: Cell::new(false) }));
+    }
+    Ok(Loop(LoopKind::Generator(val(call(&h.for_of, &[v])?)?)))
   }
 
   /// A loop generator built by a site-specific helper (same expression text as the TS loop).
   pub fn from_helper(f: &Persist, args: &[Local]) -> JsResult<Loop> {
-    Ok(Loop(val(call(f, args)?)?))
+    Ok(Loop(LoopKind::Generator(val(call(f, args)?)?)))
   }
 
   /// The next item, or `None` when the loop is done.
   pub fn next(&self) -> JsResult<Option<Local>> {
-    let h = host()?;
-    let item = call(&h.next, &[self.0.get()])?;
-    Ok((!js::strict_equals(item, h.done.get())).then_some(item))
+    match &self.0 {
+      LoopKind::Generator(generator) => {
+        let h = host()?;
+        let item = call(&h.next, &[generator.get()])?;
+        Ok((!js::strict_equals(item, h.done.get())).then_some(item))
+      }
+      LoopKind::Keys { object, keys, index } => {
+        let keys = keys.get();
+        let length = js::array_length(keys);
+        while index.get() < length {
+          let key = js::get_element(keys, index.get())?;
+          index.set(index.get() + 1);
+          if js::has_property(object.get(), key)? {
+            return Ok(Some(key));
+          }
+        }
+        Ok(None)
+      }
+      LoopKind::Array { array, index, done } => {
+        let array = array.get();
+        if done.get() || index.get() >= js::array_length(array) {
+          done.set(true);
+          return Ok(None);
+        }
+        let item = js::get_element(array, index.get())?;
+        index.set(index.get() + 1);
+        Ok(Some(item))
+      }
+    }
   }
+}
+
+/// A real array (`napi_is_array`, so no proxy) whose iteration is the intrinsic array iterator's:
+/// prototype `Array.prototype` and no own `Symbol.iterator` (both checks unobservable on it).
+fn is_plain_array(h: &QueryHost, v: Local) -> JsResult<bool> {
+  let env = js::env();
+  let mut proto = std::ptr::null_mut();
+  js::check(unsafe { napi::sys::napi_get_prototype(env, v.0, &mut proto) })?;
+  if !js::strict_equals(Local(proto), h.array_prototype.get()) {
+    return Ok(false);
+  }
+  let mut own = false;
+  js::check(unsafe { napi::sys::napi_has_own_property(env, v.0, h.iterator_symbol.get().0, &mut own) })?;
+  Ok(!own)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -286,8 +417,18 @@ pub fn string(u: &[u16]) -> Local {
   js::property_key_utf16(u)
 }
 
-/// Code units of a JS string value (`None` for non-strings).
+/// Code units of a JS string value (`None` for non-strings): one napi call for short strings.
 pub fn units_of(v: Local) -> Option<Units> {
+  let mut buf = [0u16; 64];
+  let mut len = 0usize;
+  let status =
+    unsafe { napi::sys::napi_get_value_string_utf16(js::env(), v.0, buf.as_mut_ptr(), buf.len(), &mut len) };
+  if status != napi::sys::Status::napi_ok {
+    return None;
+  }
+  if len < buf.len() - 1 {
+    return Some(buf[..len].to_vec());
+  }
   js::get_string_utf16(v)
 }
 
