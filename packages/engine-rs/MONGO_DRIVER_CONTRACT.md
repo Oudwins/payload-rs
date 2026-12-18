@@ -177,7 +177,14 @@ and reads `_conditions` and `_optionsForExec()` (mongoose 9's exec path). Aggreg
 not cast (as in mongoose). When the model's schema has no schema-level projection (no path with a
 `select` option, kept per schema: schemas do not change after their models are compiled) and the
 projection has no `+` / `-` keys, `_optionsForExec()` runs with `schemaLevelProjections` off for
-that call: mongoose's `applyPaths` would walk the whole schema tree and change nothing.
+that call: mongoose's `applyPaths` would walk the whole schema tree and change nothing. A schema
+with one (block fields: mongoose's discriminator key `blockType` has `select: true`) keeps, per
+schema, the projection `applyPaths` left for each projection it was given (at most 64 per schema;
+only for queries without populate, with `sanitizeProjection` unset on the query, the connection and
+mongoose, and projections of primitive values without `+` / `-` keys): the first such query runs
+mongoose's `_applyPaths()`, later ones get its result (applied in place, in its key order) and run
+`_optionsForExec()` with `schemaLevelProjections` off. `applyPaths` reads nothing else and changes
+nothing but the projection.
 
 ### When a call stays on the mongoose lane
 
