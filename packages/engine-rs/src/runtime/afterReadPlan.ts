@@ -24,14 +24,18 @@
  * where upstream's is and settled the same way (so `Promise.all` schedules the same reactions).
  * A field's `promise()` runs as a plain function up to its first await (a field that completes
  * without awaiting pushes a fresh fulfilled promise), and a relationship field with nothing to
- * populate at this depth pushes a population promise that settles in upstream's jobs
- * (`unpopulated`).
+ * populate at this depth (single, `hasMany`, polymorphic, `join` or a localized map) pushes a
+ * population promise that settles in upstream's jobs (`unpopulated`).
  *
  * Like the Rust port, a traversal iterates the decoded fields (RUST_CORE_DESIGN.md section 7:
  * config mutations after the first traversal are not seen).
  */
 
-import { fieldHasMaxDepth, tabHasName } from '../../../payload/src/fields/config/types.js'
+import {
+  fieldHasMaxDepth,
+  fieldShouldBeLocalized,
+  tabHasName,
+} from '../../../payload/src/fields/config/types.js'
 import { getDefaultValue } from '../../../payload/src/fields/getDefaultValue.js'
 import { relationshipPopulationPromise } from '../../../payload/src/fields/hooks/afterRead/relationshipPopulationPromise.js'
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
@@ -134,31 +138,282 @@ const afterJob = (promise: Promise<unknown>, onFulfilled: () => void = noop): Pr
   reflectApply(promiseThen, promise, [onFulfilled])
 
 /**
- * `relationshipPopulationPromise(...)` of a relationship or upload field (`fast_kind`
- * RELATIONSHIP) whose value is not populated at this depth: no `hasMany`, one `relationTo`, not
- * `locale: 'all'` with `localized`, and `populateDepth && currentDepth <= populateDepth` false.
- * Upstream then reads the value; when it is truthy it reads it again as `populate()`'s `data`
- * and `populate()` writes it back (as `id`, through `toString()` for other primitives) when
- * `relationTo` is a collection. Its promise settles after one awaited job (`await
- * Promise.all(rowPromises)` of no rows), or two with a value (`await populate(...)` first), and
- * rejects as upstream's when a step throws. `undefined` (and no doc read) for other fields.
+ * A promise settled by the last of `jobs` (at least 1) chained reaction jobs queued from now, with
+ * `onFulfilled`'s outcome: the code after an async function's last await, `jobs` jobs on.
  */
-const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | undefined => {
-  if (
-    field.type === 'join' ||
-    field.hasMany ||
-    Array.isArray(field.relationTo) ||
-    (field.localized && c[ARG_LOCALE] === 'all')
-  ) {
+const afterJobs = (jobs: number, onFulfilled: () => void = noop) => {
+  let promise = FULFILLED
+  for (let i = 1; i < jobs; i++) {
+    promise = afterJob(promise)
+  }
+  return afterJob(promise, onFulfilled)
+}
+
+/** relationshipPopulationPromise.ts's `notNull` of a `hasMany` field's `filter` */
+const notNull = (v: unknown) => v !== null
+const notNullValue = (v: any) => v !== null && v?.value !== null
+
+/**
+ * relationshipPopulationPromise.ts's `populate()` when it does not load (`shouldPopulate`
+ * false), verbatim but for the load: it has no await then, so upstream runs all of it
+ * synchronously, writing the id (through `toString()` for other primitives) back in place.
+ */
+const populateID = (
+  c: any[],
+  field: any,
+  data: any,
+  dataToUpdate: any,
+  index: number | undefined,
+  key: string | undefined,
+) => {
+  let relation
+  if (field.type === 'join') {
+    relation = Array.isArray(field.collection) ? data.relationTo : field.collection
+  } else {
+    relation = Array.isArray(field.relationTo) ? data.relationTo : field.relationTo
+  }
+
+  const relatedCollection = c[ARG_REQ].payload.collections[relation]
+
+  if (relatedCollection) {
+    let id: any
+
+    if (field.type === 'join' && Array.isArray(field.collection)) {
+      id = data.value
+    } else if (field.type !== 'join' && Array.isArray(field.relationTo)) {
+      id = data.value
+    } else {
+      id = data
+    }
+
+    if (
+      typeof id !== 'string' &&
+      typeof id !== 'number' &&
+      typeof id?.toString === 'function' &&
+      typeof id !== 'object'
+    ) {
+      id = id.toString()
+    }
+
+    // `if (relatedCollection.config.trash && relationshipValue)`, `relationshipValue` unset:
+    // `relationshipValue = id`
+    void relatedCollection.config.trash
+    const relationshipValue = id
+    if (typeof index === 'number' && typeof key === 'string') {
+      if (field.type !== 'join' && Array.isArray(field.relationTo)) {
+        dataToUpdate[field.name][key][index].value = relationshipValue
+      } else {
+        if (field.type === 'join' && Array.isArray(field.collection)) {
+          dataToUpdate[field.name][key][index].value = relationshipValue
+        } else {
+          dataToUpdate[field.name][key][index] = relationshipValue
+        }
+      }
+    } else if (typeof index === 'number' || typeof key === 'string') {
+      if (field.type === 'join') {
+        if (!Array.isArray(field.collection)) {
+          dataToUpdate[field.name].docs[index ?? key!] = relationshipValue
+        } else {
+          dataToUpdate[field.name].docs[index ?? key!].value = relationshipValue
+        }
+      } else if (Array.isArray(field.relationTo)) {
+        dataToUpdate[field.name][index ?? key!].value = relationshipValue
+      } else {
+        dataToUpdate[field.name][index ?? key!] = relationshipValue
+      }
+    } else if (field.type !== 'join' && Array.isArray(field.relationTo)) {
+      dataToUpdate[field.name].value = relationshipValue
+    } else {
+      if (field.type === 'join' && Array.isArray(field.collection)) {
+        dataToUpdate[field.name].value = relationshipValue
+      } else {
+        dataToUpdate[field.name] = relationshipValue
+      }
+    }
+  }
+}
+
+/**
+ * The row promises of an upstream `rowPromises` array that `populate()` does not load, counted
+ * as they are created. A row whose `rowPromise()` throws before calling `populate()` is rejected
+ * at once (`syncError`); every other row awaits its `populate()` promise, one job
+ * (`pendingRows`), and rejects then when `populate()` threw (`jobError`). A falsy `hasMany` row
+ * is fulfilled at once.
+ */
+type Rows = {
+  count: number
+  hasJobError: boolean
+  hasSyncError: boolean
+  jobError: unknown
+  pendingRows: number
+  syncError: unknown
+}
+
+const newRows = (): Rows => ({
+  count: 0,
+  hasJobError: false,
+  hasSyncError: false,
+  jobError: undefined,
+  pendingRows: 0,
+  syncError: undefined,
+})
+
+/**
+ * Jobs until `Promise.all(rowPromises)` of `rows` settles: at once without rows, else when its
+ * last row settles (the job of a pending row's await, then Promise.all's job per row), or at the
+ * first rejection.
+ */
+const allJobs = (rows: Rows) =>
+  rows.count === 0 ? 0 : rows.hasSyncError ? 1 : rows.pendingRows > 0 ? 2 : 1
+
+/** The rejection of `Promise.all(rowPromises)` of `rows`, if any. */
+const rowsError = (rows: Rows) => {
+  if (!rows.hasSyncError && !rows.hasJobError) {
     return undefined
   }
+  const error = rows.hasSyncError ? rows.syncError : rows.jobError
+  return () => {
+    throw error
+  }
+}
+
+/** One row of `rows`: `populate()` of `data` (no load) as its `rowPromise()` awaits it. */
+const populateRow = (
+  rows: Rows,
+  c: any[],
+  field: any,
+  data: any,
+  siblingDoc: any,
+  index: number | undefined,
+  key: string | undefined,
+) => {
+  rows.pendingRows++
+  try {
+    populateID(c, field, data, siblingDoc, index, key)
+  } catch (error) {
+    if (!rows.hasJobError) {
+      rows.hasJobError = true
+      rows.jobError = error
+    }
+  }
+}
+
+/** A row of `rows` whose `rowPromise()` threw before calling `populate()`. */
+const rejectRow = (rows: Rows, error: unknown) => {
+  if (!rows.hasSyncError) {
+    rows.hasSyncError = true
+    rows.syncError = error
+  }
+}
+
+/**
+ * relationshipPopulationPromise.ts's `join` / `hasMany` branch (not localized with `locale:
+ * 'all'`) when nothing is loaded: the rows of the value (or of its `docs`) run `populate()` in
+ * order, then `await Promise.all(rowPromises)` and the `filter(notNull)` of a `hasMany` value.
+ */
+const unpopulatedRows = (c: any[], field: any, siblingDoc: any) => {
+  const rows = newRows()
+  try {
+    if (Array.isArray(siblingDoc[field.name]) || Array.isArray(siblingDoc[field.name]?.docs)) {
+      const isPolymorphicJoin = field.type === 'join' && Array.isArray(field.collection)
+      ;(Array.isArray(siblingDoc[field.name])
+        ? siblingDoc[field.name]
+        : siblingDoc[field.name].docs
+      ).forEach((relatedDoc: any, index: number) => {
+        rows.count++
+        if (relatedDoc) {
+          let data
+          try {
+            data = !isPolymorphicJoin && relatedDoc?.id ? relatedDoc.id : relatedDoc
+          } catch (error) {
+            rejectRow(rows, error)
+            return
+          }
+          populateRow(rows, c, field, data, siblingDoc, index, undefined)
+        }
+      })
+    }
+  } catch (error) {
+    return rejected(error)
+  }
+  const fail = rowsError(rows)
+  if (fail || field.type === 'join') {
+    return afterJobs(allJobs(rows) + 1, fail)
+  }
+  return afterJobs(allJobs(rows) + 1, () => {
+    if (Array.isArray(siblingDoc[field.name])) {
+      siblingDoc[field.name] = siblingDoc[field.name].filter(
+        Array.isArray(field.relationTo) ? notNullValue : notNull,
+      )
+    }
+  })
+}
+
+/**
+ * relationshipPopulationPromise.ts's localized branch (`localized` with `locale: 'all'`, an
+ * object value) when nothing is loaded: one row per locale, then `await
+ * Promise.all(rowPromises)` twice.
+ */
+const unpopulatedLocales = (c: any[], field: any, siblingDoc: any) => {
+  const rows = newRows()
+  Object.keys(siblingDoc[field.name]).forEach((localeKey) => {
+    rows.count++
+    let data
+    try {
+      data = siblingDoc[field.name][localeKey]
+    } catch (error) {
+      rejectRow(rows, error)
+      return
+    }
+    populateRow(rows, c, field, data, siblingDoc, undefined, localeKey)
+  })
+  const fail = rowsError(rows)
+  if (fail) {
+    return afterJobs(allJobs(rows) + 1, fail)
+  }
+  // the second `Promise.all` of the settled rows: a job per row, then the await's
+  return afterJobs(allJobs(rows) + 1 + (rows.count > 0 ? 2 : 1))
+}
+
+/**
+ * `relationshipPopulationPromise(...)` of a relationship, upload or join field (`fast_kind`
+ * RELATIONSHIP) whose value is not populated at this depth (`populateDepth && currentDepth <=
+ * populateDepth` false), for every branch but a `join` / `hasMany` field localized with `locale:
+ * 'all'`. Upstream then allocates a closure and an async row promise per row and runs
+ * `populate()`, which writes the id back synchronously; this makes the same doc reads and writes
+ * in the same order and settles (or rejects) its promise in the same job, through chained
+ * reactions instead of the row promises. `undefined` (and no doc read) for other fields.
+ */
+export const unpopulated = (
+  c: any[],
+  field: any,
+  siblingDoc: any,
+  parentIsLocalized: unknown,
+): Promise<void> | undefined => {
   const depth = c[ARG_DEPTH]
   const populateDepth = fieldHasMaxDepth(field) && field.maxDepth < depth ? field.maxDepth : depth
   if (populateDepth && c[ARG_CURRENT_DEPTH] <= populateDepth) {
     return undefined
   }
+  if (field.type === 'join' || field.hasMany) {
+    if (
+      fieldShouldBeLocalized({ field, parentIsLocalized: Boolean(parentIsLocalized) }) &&
+      c[ARG_LOCALE] === 'all'
+    ) {
+      return undefined
+    }
+    return unpopulatedRows(c, field, siblingDoc)
+  }
   let data
   try {
+    if (
+      field.localized &&
+      c[ARG_LOCALE] === 'all' &&
+      typeof siblingDoc[field.name] === 'object' &&
+      siblingDoc[field.name] !== null
+    ) {
+      return unpopulatedLocales(c, field, siblingDoc)
+    }
     if (!siblingDoc[field.name]) {
       return afterJob(FULFILLED)
     }
@@ -167,21 +422,7 @@ const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | und
     return rejected(error)
   }
   try {
-    const relatedCollection = c[ARG_REQ].payload.collections[field.relationTo]
-    if (relatedCollection) {
-      let id = data
-      if (
-        typeof id !== 'string' &&
-        typeof id !== 'number' &&
-        typeof id?.toString === 'function' &&
-        typeof id !== 'object'
-      ) {
-        id = id.toString()
-      }
-      // `if (relatedCollection.config.trash && relationshipValue)`, `relationshipValue` unset
-      void relatedCollection.config.trash
-      siblingDoc[field.name] = id
-    }
+    populateID(c, field, data, siblingDoc, undefined, undefined)
   } catch (error) {
     return afterJob(FULFILLED, () => {
       throw error
@@ -651,7 +892,7 @@ export const createAfterReadTraverse = ({
   /** `populationPromises.push(relationshipPopulationPromise({ ... }))` */
   const populate = (c: any[], plan: AfterReadPlan, i: number, t: Trav): void => {
     c[ARG_POPULATION_PROMISES].push(
-      unpopulated(c, plan.fields[i], t.siblingDoc) ??
+      unpopulated(c, plan.fields[i], t.siblingDoc, t.parentIsLocalized) ??
         relationshipPopulationPromise({
           currentDepth: c[ARG_CURRENT_DEPTH],
           depth: c[ARG_DEPTH],
