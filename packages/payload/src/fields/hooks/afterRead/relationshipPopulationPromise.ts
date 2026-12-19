@@ -80,7 +80,7 @@ const populate = async ({
           currentDepth: currentDepth + 1,
           depth,
           docID: id as string,
-          draft,
+          draft: draft && req.query?.draftRelations !== 'false',
           fallbackLocale: fallbackLocale!,
           locale: locale!,
           overrideAccess,

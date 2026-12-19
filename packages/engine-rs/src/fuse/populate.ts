@@ -18,7 +18,7 @@ import { hasDraftsEnabled } from '../../../payload/src/utilities/getVersionsConf
 import { sanitizeFallbackLocale } from '../../../payload/src/utilities/sanitizeFallbackLocale.js'
 import { getNativeEngine } from '../native.js'
 import { laneFieldAccess, laneFunctionID } from './access.js'
-import { isInertTree, isPlainObject } from './inert.js'
+import { isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
 import { fusedJoinQuery, hasJoins, type JoinAccess, predictedAccessWhere } from './joins.js'
 import { getCollectionPlan, isUploadsOff } from './plan.js'
 
@@ -140,6 +140,9 @@ export const populationRequest = ({
   if (!isFreshDataLoader(req.payloadDataLoader)) {
     return 'populate:dataloader'
   }
+  if (draft && !keepsDraft(draft, req)) {
+    return 'populate:draftRelations'
+  }
   const populate = args.populate
   if (
     populate !== undefined &&
@@ -255,6 +258,21 @@ export const keepsAccessRequest = (req: Any) =>
   req.user !== undefined &&
   (!req.user || (typeof req.user === 'object' && Boolean(req.user.collection))) &&
   Boolean(req.headers)
+
+/**
+ * Whether a population of a draft read loads with the read's `draft`: relationshipPopulationPromise
+ * loads with `draft && req.query?.draftRelations !== 'false'` (`true`, not `draft`, for any other
+ * `query`), which the nested finds and the keys of the native population do not express.
+ */
+const keepsDraft = (draft: unknown, req: Any) => {
+  const query = req.query
+  return (
+    draft === true &&
+    (query === undefined ||
+      query === null ||
+      (isPlainDataObject(query) && query.draftRelations !== 'false'))
+  )
+}
 
 /**
  * Whether the nested finds' `createPayloadRequest({ fallbackLocale, locale })` (the key's values:
