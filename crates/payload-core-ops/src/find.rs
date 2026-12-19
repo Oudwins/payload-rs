@@ -201,6 +201,9 @@ async fn run(incoming_args: Val, after_before_operation: bool) -> JsResult<Val> 
           select.get(),
           sort.get(),
           full_where.get(),
+          // not an argument of upstream's call: the locale pruning of the driver lane
+          // (mongo-driver/localePrune.ts) needs the fallback locale afterRead hoists with
+          fallback_locale.get(),
         ],
       )
     })?;

@@ -182,9 +182,15 @@ export const LinkFeature = createServerFeature<
               validations: [linkValidation(props, sanitizedFieldsWithoutText)],
             }),
         createNode({
-          getSubFields: () => {
-            return sanitizedFieldsWithoutText
-          },
+          // marked with its fields for the Rust engine's driver lane (packages/engine-rs/src/
+          // mongo-driver/localePrune.ts): they are the same on every call. Nothing else changes.
+          getSubFields: Object.defineProperty(
+            () => {
+              return sanitizedFieldsWithoutText
+            },
+            Symbol.for('payload.engine-rs.lexicalStaticSubFields'),
+            { value: sanitizedFieldsWithoutText },
+          ),
           getSubFieldsData: ({ node }) => {
             return node?.fields
           },

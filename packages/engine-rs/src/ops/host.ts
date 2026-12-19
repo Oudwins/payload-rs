@@ -42,6 +42,7 @@ import {
   isInheritedReadVersionsAccess,
   withInheritedReadVersionsParentID,
 } from '../../../payload/src/versions/isInheritedReadVersionsAccess.js'
+import { localeKeepFor, localeKeepOf } from '../mongo-driver/localePrune.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- the helpers mirror untyped TS expressions */
 type Any = any
@@ -509,19 +510,28 @@ export const createOpsHost = (
     select: Any,
     sort: Any,
     fullWhere: Any,
-  ) => ({
-    collection: collectionConfig.slug,
-    draftsEnabled,
-    joins: req.payloadAPI === 'GraphQL' ? false : sanitizedJoins,
-    limit: sanitizedLimit,
-    locale: locale!,
-    page: sanitizedPage,
-    pagination,
-    req,
-    select,
-    sort,
-    where: fullWhere,
-  }),
+    fallbackLocale: Any,
+  ) => {
+    const dbArgs = {
+      collection: collectionConfig.slug,
+      draftsEnabled,
+      joins: req.payloadAPI === 'GraphQL' ? false : sanitizedJoins,
+      limit: sanitizedLimit,
+      locale: locale!,
+      page: sanitizedPage,
+      pagination,
+      req,
+      select,
+      sort,
+      where: fullWhere,
+    }
+    // the documents go to this operation's afterRead only, hoisted to `locale` / `fallbackLocale`
+    const keep = localeKeepFor(collectionConfig, req, locale, fallbackLocale)
+    if (keep !== undefined) {
+      localeKeepOf.set(dbArgs, keep)
+    }
+    return dbArgs
+  },
   findLockArgs: (
     collectionConfig: Any,
     sanitizedLimit: Any,

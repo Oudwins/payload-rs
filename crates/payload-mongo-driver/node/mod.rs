@@ -243,7 +243,7 @@ pub fn mongo_driver_write<'env>(
     2 => payload_mongo_driver::WriteResult::Inserted,
     _ => return Err(Error::new(Status::InvalidArg, "unknown write result")),
   };
-  let flags = payload_mongo_driver::Flags { allow_additional_keys };
+  let flags = payload_mongo_driver::Flags { allow_additional_keys, locale_keep: 0, locale_primary: 0 };
   let (deferred, promise) = crate::settle::create::<String>(env)?;
   payload_mongo_driver::runtime().spawn(async move {
     let text = match payload_mongo_driver::write(client, database, command, plan, flags, result).await {
@@ -305,7 +305,7 @@ pub fn mongo_driver_txn_command<'env>(
 /// handful of documents, no I/O).
 #[napi]
 pub fn mongo_driver_transform(plan: u32, docs: BufferSlice, lean_with_id: bool, allow_additional_keys: bool) -> String {
-  let flags = payload_mongo_driver::Flags { allow_additional_keys };
+  let flags = payload_mongo_driver::Flags { allow_additional_keys, locale_keep: 0, locale_primary: 0 };
   match payload_mongo_driver::transform_raw(plan, flags, lean_with_id, &docs) {
     Ok(text) => text,
     Err(error) => format!("!{error}"),

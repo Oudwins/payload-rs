@@ -39,6 +39,13 @@ import { buildVersionCollectionFields } from '../../../payload/src/versions/buil
 import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlobalFields.js'
 import { isTracing, traceDriverOperation, untraced } from '../shadow-mongo/trace.js'
 import { type DriverBinding } from './binding.js'
+import {
+  laneFindMethods,
+  type LocaleKeep,
+  localeKeepOf,
+  localePruneStats,
+  pruneLocales,
+} from './localePrune.js'
 import { buildTransformPlan } from './plan.js'
 import { RustSession } from './rustTxn.js'
 import { verifyMode, verifyResult } from './verify.js'
@@ -774,6 +781,7 @@ const lanePaginate = async (
   paginationOptions: Any,
   plan: number,
   adapter: Any,
+  localeKeep?: LocaleKeep,
 ) => {
   if (lane.paginate.options !== undefined) {
     throw new Fallback('global paginate options')
@@ -875,6 +883,11 @@ const lanePaginate = async (
   if (adapter.allowAdditionalKeys) {
     args.allowAdditionalKeys = true
   }
+  if (localeKeep !== undefined && !lane.session) {
+    args.localeKeep = localeKeep.mask
+    args.localePrimary = localeKeep.primary
+    localePruneStats.pruned++
+  }
   const trace = isTracing()
   const [rawCount, docs] = outcome(
     lane.session
@@ -945,6 +958,7 @@ const laneAggregatePaginate = async ({
   joinAggregation,
   lane,
   limit,
+  localeKeep,
   Model,
   page,
   pagination,
@@ -960,6 +974,7 @@ const laneAggregatePaginate = async ({
   joinAggregation?: Any[]
   lane: DriverLane
   limit?: number
+  localeKeep?: LocaleKeep
   Model: Any
   page?: number
   pagination?: boolean
@@ -1034,6 +1049,11 @@ const laneAggregatePaginate = async ({
   }
   if (adapter.allowAdditionalKeys) {
     args.allowAdditionalKeys = true
+  }
+  if (localeKeep !== undefined && !lane.session) {
+    args.localeKeep = localeKeep.mask
+    args.localePrimary = localeKeep.primary
+    localePruneStats.pruned++
   }
   const trace = isTracing()
   const [countResult, docs] = outcome(
@@ -1202,6 +1222,7 @@ const find = async function find(this: Any, lane: DriverLane, args: Any) {
       joinAggregation: aggregate,
       lane,
       limit: paginationOptions.limit,
+      localeKeep: localeKeepOf.get(args),
       Model,
       page: paginationOptions.page,
       pagination: paginationOptions.pagination,
@@ -1213,7 +1234,7 @@ const find = async function find(this: Any, lane: DriverLane, args: Any) {
       useEstimatedCount: paginationOptions.useEstimatedCount,
     })
   }
-  return lanePaginate(lane, Model, query, paginationOptions, plan, this)
+  return lanePaginate(lane, Model, query, paginationOptions, plan, this, localeKeepOf.get(args))
 }
 
 const findOne = async function findOne(this: Any, lane: DriverLane, args: Any) {
@@ -2090,7 +2111,7 @@ export const createLaneMethod = ({
   method: LaneMethod
 }) => {
   const implementation = implementations[method]
-  return async function (this: Any, args: Any) {
+  const laneMethod = async function (this: Any, args: Any) {
     const lane = laneOf(this)
     if (!lane) {
       fallbackTo(method, 'no driver client')
@@ -2147,10 +2168,21 @@ export const createLaneMethod = ({
         laneStats.inTransaction[method] = (laneStats.inTransaction[method] ?? 0) + 1
       }
       if (verifyMode() !== 'off') {
+        const reference = await fallback.call(this, args)
+        const localeKeep = method === 'find' && !session ? localeKeepOf.get(args) : undefined
+        if (localeKeep !== undefined) {
+          // the lane pruned the locales afterRead does not hoist (localePrune.ts)
+          pruneLocales(
+            reference?.docs,
+            getCollection({ adapter: this, collectionSlug: args.collection }).collectionConfig,
+            this.payload.config,
+            localeKeep,
+          )
+        }
         await verifyResult({
           lane: result,
           method,
-          reference: await fallback.call(this, args),
+          reference,
           rerun: () => implementation.call(lane.view, lane, args),
         })
       }
@@ -2163,4 +2195,8 @@ export const createLaneMethod = ({
       throw error
     }
   }
+  if (method === 'find') {
+    laneFindMethods.add(laneMethod)
+  }
+  return laneMethod
 }

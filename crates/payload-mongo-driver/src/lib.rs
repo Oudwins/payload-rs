@@ -136,7 +136,17 @@ pub fn read_args(bytes: &[u8]) -> Result<ReadArgs, LaneError> {
     count,
     database,
     find,
-    flags: Flags { allow_additional_keys: doc.get_bool("allowAdditionalKeys").unwrap_or(false) },
+    flags: Flags {
+      allow_additional_keys: doc.get_bool("allowAdditionalKeys").unwrap_or(false),
+      locale_keep: match doc.get("localeKeep") {
+        None | Some(Bson::Null) => 0,
+        Some(value) => integer(value).and_then(|n| u64::try_from(n).ok()).ok_or_else(|| bad("localeKeep"))?,
+      },
+      locale_primary: match doc.get("localePrimary") {
+        None | Some(Bson::Null) => 0,
+        Some(value) => integer(value).and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("localePrimary"))?,
+      },
+    },
     pipeline,
     txn: match doc.get("txn") {
       None | Some(Bson::Null) => None,

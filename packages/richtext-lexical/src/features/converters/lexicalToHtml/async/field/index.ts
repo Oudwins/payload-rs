@@ -30,6 +30,15 @@ type Args = {
 }
 
 /**
+ * Marks the field's `afterRead` hook (a non-enumerable symbol property): it reads no argument but
+ * `siblingData[lexicalFieldName]` and the request, depth and access flags.
+ */
+const markLexicalHTMLField = <T extends object>(lexicalFieldName: string, hook: T): T =>
+  Object.defineProperty(hook, Symbol.for('payload.engine-rs.lexicalHTMLField'), {
+    value: { lexicalFieldName },
+  })
+
+/**
  *
  * Field that converts a sibling lexical field to HTML
  *
@@ -48,36 +57,41 @@ export const lexicalHTMLField: (args: Args) => Field = (args) => {
     },
     hooks: {
       afterRead: [
-        async ({
-          currentDepth,
-          depth,
-          draft,
-          overrideAccess,
-          req,
-          showHiddenFields,
-          siblingData,
-        }) => {
-          const lexicalFieldData: SerializedEditorState = siblingData[lexicalFieldName]
-
-          if (!lexicalFieldData) {
-            return ''
-          }
-
-          const htmlPopulateFn = await getPayloadPopulateFn({
-            currentDepth: currentDepth ?? 0,
-            depth: depth ?? req.payload.config.defaultDepth,
-            draft: draft ?? false,
-            overrideAccess: overrideAccess ?? false,
+        // marked with the sibling field it reads for the Rust engine's driver lane (packages/
+        // engine-rs/src/mongo-driver/localePrune.ts). Nothing else changes.
+        markLexicalHTMLField(
+          lexicalFieldName,
+          async ({
+            currentDepth,
+            depth,
+            draft,
+            overrideAccess,
             req,
-            showHiddenFields: showHiddenFields ?? false,
-          })
+            showHiddenFields,
+            siblingData,
+          }) => {
+            const lexicalFieldData: SerializedEditorState = siblingData[lexicalFieldName]
 
-          return await convertLexicalToHTMLAsync({
-            converters,
-            data: lexicalFieldData,
-            populate: htmlPopulateFn,
-          })
-        },
+            if (!lexicalFieldData) {
+              return ''
+            }
+
+            const htmlPopulateFn = await getPayloadPopulateFn({
+              currentDepth: currentDepth ?? 0,
+              depth: depth ?? req.payload.config.defaultDepth,
+              draft: draft ?? false,
+              overrideAccess: overrideAccess ?? false,
+              req,
+              showHiddenFields: showHiddenFields ?? false,
+            })
+
+            return await convertLexicalToHTMLAsync({
+              converters,
+              data: lexicalFieldData,
+              populate: htmlPopulateFn,
+            })
+          },
+        ),
       ],
     },
   }

@@ -122,7 +122,7 @@ async fn run(
         return Err("!auth:notFound".to_string());
       };
       let value = RawDocumentBuf::from_document(value).map_err(|_| "!statement:value")?;
-      transform_raw(result_plan, Flags { allow_additional_keys }, false, value.as_bytes())
+      transform_raw(result_plan, Flags { allow_additional_keys, locale_keep: 0, locale_primary: 0 }, false, value.as_bytes())
         .map_err(|error| format!("!transform:{error}"))?
     }
     None => {

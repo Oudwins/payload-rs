@@ -85,6 +85,8 @@ pub struct Field {
   pub name: Option<String>,
   /// `fieldIsPresentationalOnly(field)` (`type === 'ui'`).
   pub is_ui: bool,
+  /// `slug` / `text` / `textarea` (afterRead's hoisting also falls back from `''` for these).
+  pub is_text_like: bool,
   pub localized: bool,
   /// `typeof field.relationTo === 'string'`: the related collection slug.
   pub relation_to: Option<String>,
@@ -207,6 +209,14 @@ impl Hasher for NameHasher {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Flags {
   pub allow_additional_keys: bool,
+  /// Locale pruning (`localeKeep`, packages/engine-rs/src/mongo-driver/localePrune.ts): bit `i`
+  /// keeps `localization.localeCodes[i]` in the localized values afterRead hoists; `0` prunes
+  /// nothing.
+  pub locale_keep: u64,
+  /// The index of the requested locale in `localization.localeCodes` (one of `locale_keep`'s
+  /// bits): where its value is one afterRead hoists without consulting the fallback locales, only
+  /// it is kept.
+  pub locale_primary: u32,
 }
 
 fn plan_error(what: &str) -> String {
@@ -374,6 +384,7 @@ fn parse_field(field: &Json) -> Result<Field, String> {
   Ok(Field {
     ty,
     is_ui: field.get("type").and_then(Json::as_str) == Some("ui"),
+    is_text_like: matches!(field.get("type").and_then(Json::as_str), Some("slug" | "text" | "textarea")),
     name: json_string(field.get("name")),
     localized: json_bool(field.get("localized")),
     relation_to: json_string(field.get("relationTo")),
@@ -416,7 +427,163 @@ pub fn transform_read<'a>(plan: &Plan, flags: Flags, shape: ReadShape, doc: &mut
   if !flags.allow_additional_keys {
     strip_fields(plan, doc, plan.flattened, false, &["id", "globalType"])?;
   }
-  traverse_fields(plan, plan.fields, false, doc)
+  traverse_fields(plan, plan.fields, false, doc)?;
+  if flags.locale_keep != 0 {
+    if let Some(localization) = plan.localization.as_ref() {
+      let keep = Keep { mask: flags.locale_keep, primary: flags.locale_primary as usize };
+      prune_locales(plan, &localization.locale_codes, keep, plan.fields, doc)?;
+    }
+  }
+  Ok(())
+}
+
+/// Object.prototype member names: a `blockType` naming one resolves through `payload.blocks`'
+/// prototype in afterRead (not a block of the plan).
+const OBJECT_PROTOTYPE_KEYS: &[&str] = &[
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+  "__proto__",
+  "constructor",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+  "toString",
+  "valueOf",
+];
+
+/// The locales pruning keeps (see [`Flags`]).
+#[derive(Clone, Copy)]
+struct Keep {
+  mask: u64,
+  primary: usize,
+}
+
+/// Locale pruning: on a transformed read document, removes from every localized value that the
+/// find operation's afterRead hoists (`siblingDoc[field.name] = value[locale] ?? fallback`, before
+/// anything else reads it) the keys other than the kept locales (`keep`, bits over
+/// `locale_codes`). Only the hoisting reads such a value (the JS gate, localePrune.ts, proved that
+/// no function can see the document before), so the find's result is unchanged.
+///
+/// It is a subset of afterRead's traversal (fields/hooks/afterRead/promise.ts, runtime/afterReadPlan.ts):
+/// it follows only the containers afterRead traverses with the same sibling object and with a
+/// non-localized parent (named groups / tabs holding a plain object, array rows and block rows that
+/// are plain objects, rows, collapsibles, unnamed groups and tabs), prunes only plain objects at
+/// named, data-affecting, localized fields, and leaves everything it is unsure of as it is.
+fn prune_locales<'a>(plan: &Plan, codes: &[String], keep: Keep, fields_id: FieldsId, obj: &mut Obj<'a>) -> LaneResult<()> {
+  for field in &plan.arrays[fields_id] {
+    match field.ty {
+      FieldType::Tabs => {
+        let Some(tabs) = &field.tabs else { continue };
+        for tab in tabs {
+          match (&tab.name, tab.localized) {
+            (Some(name), true) => prune_value(codes, keep, false, obj.get_mut(name))?,
+            (Some(name), false) => {
+              if let Some(value) = obj.get_mut(name) {
+                if let Some(inner) = plain_object(value)? {
+                  prune_locales(plan, codes, keep, tab.fields, inner)?;
+                }
+              }
+            }
+            // an unnamed localized tab: its fields are under a localized parent (not hoisted)
+            (None, true) => {}
+            (None, false) => prune_locales(plan, codes, keep, tab.fields, obj)?,
+          }
+        }
+      }
+      FieldType::Row | FieldType::Collapsible | FieldType::Group | FieldType::Tab if field.name.is_none() => {
+        if !field.localized {
+          if let Some(fields) = field.fields {
+            prune_locales(plan, codes, keep, fields, obj)?;
+          }
+        }
+      }
+      // `tab` fields only exist inside `tabs` (handled above); `join` values are left alone
+      FieldType::Row | FieldType::Collapsible | FieldType::Tab | FieldType::Join => {}
+      _ if field.is_ui => {}
+      _ => {
+        let Some(name) = field.name.as_deref() else { continue };
+        if field.localized {
+          prune_value(codes, keep, field.is_text_like, obj.get_mut(name))?;
+          continue;
+        }
+        let Some(value) = obj.get_mut(name) else { continue };
+        match field.ty {
+          FieldType::Group => {
+            if let (Some(fields), Some(inner)) = (field.fields, plain_object(value)?) {
+              prune_locales(plan, codes, keep, fields, inner)?;
+            }
+          }
+          FieldType::Array => {
+            let Some(fields) = field.fields else { continue };
+            let Some(rows) = (if value.is_array() { value.arr_mut()? } else { None }) else { continue };
+            for row in rows.iter_mut() {
+              if let Some(row) = plain_object(row)? {
+                prune_locales(plan, codes, keep, fields, row)?;
+              }
+            }
+          }
+          FieldType::Blocks => {
+            let Some(rows) = (if value.is_array() { value.arr_mut()? } else { None }) else { continue };
+            for row in rows.iter_mut() {
+              let Some(row) = plain_object(row)? else { continue };
+              // afterRead's `req.payload.blocks[blockType] ?? field.blocks.find(...)` (the JS gate
+              // admits only configs whose block slugs are unique)
+              let block = match row.get("blockType").and_then(V::as_str) {
+                Some(slug) if !OBJECT_PROTOTYPE_KEYS.contains(&slug) => plan.config_block(slug).or_else(|| {
+                  field.blocks.iter().find_map(|each| match each {
+                    BlockRef::Inline(id) if plan.blocks[*id].slug == slug => Some(&plan.blocks[*id]),
+                    _ => None,
+                  })
+                }),
+                _ => None,
+              };
+              if let Some(block) = block {
+                prune_locales(plan, codes, keep, block.fields, row)?;
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+/// The plain object `value` holds (decoded), if it holds one.
+fn plain_object<'v, 'a>(value: &'v mut V<'a>) -> LaneResult<Option<&'v mut Obj<'a>>> {
+  if !value.is_plain_object() {
+    return Ok(None);
+  }
+  value.obj_mut()
+}
+
+/// Keeps only the kept locales' keys of a localized value that is a plain object (afterRead
+/// hoists any non-null object; arrays and other values are left as they are): only the requested
+/// locale's when afterRead hoists its value whatever the fallback locales hold (it is not
+/// `null` / missing, nor `''` for text-like fields: promise.ts `hoistedValue`).
+fn prune_value(codes: &[String], keep: Keep, is_text_like: bool, value: Option<&mut V<'_>>) -> LaneResult<()> {
+  let Some(value) = value else { return Ok(()) };
+  let Some(map) = plain_object(value)? else { return Ok(()) };
+  let Some(primary) = codes.get(keep.primary) else { return Ok(()) };
+  let mut found = map.0.iter().filter(|(key, _)| key == primary);
+  // a repeated key: `JSON.parse` keeps its last value (not decided here)
+  let decisive = match (found.next(), found.next()) {
+    (Some((_, value)), None) => match value {
+      V::Null | V::Undefined => false,
+      V::Str(text) => !(is_text_like && text.is_empty()),
+      _ => true,
+    },
+    _ => false,
+  };
+  let mask = if decisive { 1u64 << keep.primary } else { keep.mask };
+  map.0.retain(|(key, _)| {
+    codes.iter().position(|code| code == key).is_some_and(|index| index < 64 && mask & (1u64 << index) != 0)
+  });
+  Ok(())
 }
 
 /// The plain object `value` holds (decoded), or a bail: upstream would enumerate / read the

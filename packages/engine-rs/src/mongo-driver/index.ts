@@ -14,6 +14,7 @@ import { resolveDbMongodbMongoose } from '../mongo-live/host.js'
 import { getDriverBinding } from './binding.js'
 import { createLaneMethod, type DriverLane, laneMethods, laneStats } from './lane.js'
 import { connectLazily, createAdapterView, eagerReason, isMongooseUnopened } from './lazy.js'
+import { localePruneStats } from './localePrune.js'
 import {
   installRustTransactions,
   isRustTransactionEnabled,
@@ -42,6 +43,7 @@ export const getDriverLaneStats = () => {
     fallback: laneStats.fallback,
     inTransaction: laneStats.inTransaction,
     ...(isRustTransactionEnabled ? { rustTransactions: rustTransactionStats } : {}),
+    localePrune: { ...localePruneStats },
     served: laneStats.served,
     ...(verifyMode() !== 'off' ? { verify: verifyStats } : {}),
   }
