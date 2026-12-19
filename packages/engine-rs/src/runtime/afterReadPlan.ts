@@ -86,6 +86,28 @@ const ARG_REQ = 13
 const ARG_SHOW_HIDDEN_FIELDS = 15
 const ARG_FIELD_PROMISES = 16
 const ARG_POPULATION_PROMISES = 17
+/** How this call's sync-completed fields and unpopulated relationships settle (`MODE_*`). */
+export const ARG_PROMISE_MODE = 18
+
+/**
+ * `fieldPromises` / `populationPromises` are visible to nobody but `afterReadLoop` until a field
+ * runs upstream's `promise()` (`hookedLeaf`), which hands both arrays to rich text editor hooks.
+ * Until then a field whose `promise()` completed pushes the shared `SETTLED` instead of a fresh
+ * fulfilled promise; `afterReadLoop` awaits one `SETTLED` in place of all of them (fulfilled
+ * elements of `Promise.all` only count down: their jobs are queued together when `Promise.all`
+ * runs, so how many there are and where they sit changes no other job's order). When a field
+ * exposes the arrays, the `SETTLED` entries become fresh fulfilled promises first (`expose`), and
+ * fields push fresh ones from then on.
+ */
+const MODE_LAZY = 0
+/**
+ * `MODE_LAZY`, and no field reachable from the root plan can expose the arrays (`canExpose`): an
+ * unpopulated relationship's promise, which settles one or two jobs after it is created and
+ * therefore before `afterReadLoop` awaits `populationPromises` (its field's own entry in
+ * `fieldPromises` is awaited first), is `SETTLED` too.
+ */
+const MODE_CLEAN = 1
+const MODE_EXPOSED = 2
 
 // config.rs `leaf_flags`
 const AFFECTS_DATA = 1
@@ -112,6 +134,9 @@ const LOCALIZED = 16
 /** A fulfilled promise (reactions to it run in one job). */
 const FULFILLED: Promise<void> = Promise.resolve()
 
+/** The entry of a field whose `promise()` completed, while the arrays are not exposed. */
+export const SETTLED: Promise<void> = Promise.resolve()
+
 /**
  * The promise of a field whose `promise()` completed without awaiting: a fresh fulfilled promise,
  * as an `async` function's (editor hooks see `fieldPromises`).
@@ -125,6 +150,8 @@ const rejected = async (error: unknown): Promise<void> => {
 }
 
 const reflectApply = Reflect.apply
+const isArray = Array.isArray
+const objectValues = Object.values
 // eslint-disable-next-line @typescript-eslint/unbound-method -- called through `reflectApply`
 const promiseThen = Promise.prototype.then
 const noop = (): void => {}
@@ -141,7 +168,8 @@ const afterJob = (promise: Promise<unknown>, onFulfilled: () => void = noop): Pr
  * and `populate()` writes it back (as `id`, through `toString()` for other primitives) when
  * `relationTo` is a collection. Its promise settles after one awaited job (`await
  * Promise.all(rowPromises)` of no rows), or two with a value (`await populate(...)` first), and
- * rejects as upstream's when a step throws. `undefined` (and no doc read) for other fields.
+ * rejects as upstream's when a step throws (`SETTLED` instead of a promise that settles, with
+ * `MODE_CLEAN`). `undefined` (and no doc read) for other fields.
  */
 const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | undefined => {
   if (
@@ -160,7 +188,7 @@ const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | und
   let data
   try {
     if (!siblingDoc[field.name]) {
-      return afterJob(FULFILLED)
+      return c[ARG_PROMISE_MODE] === MODE_CLEAN ? SETTLED : afterJob(FULFILLED)
     }
     data = siblingDoc[field.name]
   } catch (error) {
@@ -187,7 +215,7 @@ const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | und
       throw error
     })
   }
-  return afterJob(afterJob(FULFILLED))
+  return c[ARG_PROMISE_MODE] === MODE_CLEAN ? SETTLED : afterJob(afterJob(FULFILLED))
 }
 
 /** A localized kind runs in the host only with these arguments (no hooks per locale). */
@@ -339,6 +367,9 @@ export const createAfterReadTraverse = ({
       // `fieldPromises.push(promise({...}))`: `push` is read before the field runs
       const kind = kinds[i]!
       if (!isFastKind(c, kind) || (kind === TABS && !areTabsFast(c, plan, i, t))) {
+        if (c[ARG_PROMISE_MODE] !== MODE_EXPOSED) {
+          expose(c)
+        }
         fieldPromises.push(
           hookedLeaf(
             c,
@@ -364,9 +395,110 @@ export const createAfterReadTraverse = ({
         } catch (error) {
           promise = rejected(error)
         }
-        fieldPromises.push(promise ?? fulfilled())
+        fieldPromises.push(
+          promise ?? (c[ARG_PROMISE_MODE] === MODE_EXPOSED ? fulfilled() : SETTLED),
+        )
       }
     }
+  }
+
+  /** The arrays become visible to user code: `SETTLED` entries become fresh fulfilled promises. */
+  const expose = (c: any[]): void => {
+    const fieldPromises = c[ARG_FIELD_PROMISES]
+    for (let j = 0; j < fieldPromises.length; j++) {
+      if (fieldPromises[j] === SETTLED) {
+        fieldPromises[j] = fulfilled()
+      }
+    }
+    c[ARG_PROMISE_MODE] = MODE_EXPOSED
+  }
+
+  /** `canExpose` per root plan, for calls with `isLocalizedFast` arguments. */
+  const exposure = new WeakMap<AfterReadPlan, boolean>()
+
+  /**
+   * Whether a traversal of `root` can reach a field that runs upstream's `promise()`: walks every
+   * nested plan the traversal could use (group / tab / row / array row plans, every block a row
+   * could match: `req.payload.blocks` and `field.blocks`), creating them as the traversal would.
+   * `true` when unsure (a plan that is not an array, a lookup that throws).
+   */
+  const canExpose = (c: any[], root: AfterReadPlan): boolean => {
+    const seen = new Set<AfterReadPlan>()
+    // no live built-ins (`Array.prototype.push`, iterators): user code may observe those
+    const stack: [AfterReadPlan, boolean][] = [[root, false]]
+    try {
+      while (stack.length > 0) {
+        const [plan, parentIsLocalized] = stack[stack.length - 1]!
+        stack.length--
+        if (seen.has(plan)) {
+          continue
+        }
+        seen.add(plan)
+        if (!plan.isArray) {
+          return true
+        }
+        const kinds = plan.kinds
+        for (let i = 0; i < kinds.length; i++) {
+          const kind = kinds[i]!
+          if (!isFastKind(c, kind)) {
+            return true
+          }
+          const base = kind & ~LOCALIZED
+          if (base === GROUP || base === TAB_NAMED || base === ARRAY || base === TAB_UNNAMED) {
+            const field = plan.fields[i]
+            const localized = Boolean(parentIsLocalized || field.localized)
+            stack[stack.length] = [childPlan(c, plan, i, field, localized), localized]
+          } else if (base === UNNAMED) {
+            stack[stack.length] = [
+              childPlan(c, plan, i, plan.fields[i], parentIsLocalized),
+              parentIsLocalized,
+            ]
+          } else if (base === TABS) {
+            const tabs = tabsPlan(c, plan, i, parentIsLocalized)
+            if (tabs === undefined) {
+              return true
+            }
+            for (let tab = 0; tab < tabs.kinds.length; tab++) {
+              if (!isFastKind(c, tabs.kinds[tab]!)) {
+                return true
+              }
+            }
+            stack[stack.length] = [tabs, parentIsLocalized]
+          } else if (base === BLOCKS) {
+            const field = plan.fields[i]
+            const localized = Boolean(parentIsLocalized || field.localized)
+            const blocks = c[ARG_REQ].payload.blocks
+            if (typeof blocks !== 'object' || blocks === null || !isArray(field.blocks)) {
+              return true
+            }
+            const candidates = objectValues(blocks)
+            for (let b = 0; b < candidates.length + field.blocks.length; b++) {
+              const block =
+                b < candidates.length ? candidates[b] : field.blocks[b - candidates.length]
+              if (typeof block === 'object' && block !== null) {
+                stack[stack.length] = [blockPlan(c, block, localized), localized]
+              }
+            }
+          }
+        }
+      }
+    } catch {
+      return true
+    }
+    return false
+  }
+
+  /** The `ARG_PROMISE_MODE` a call starts with. */
+  const promiseMode = (c: any[], plan: AfterReadPlan): number => {
+    if (!isLocalizedFast(c)) {
+      return MODE_LAZY
+    }
+    let exposes = exposure.get(plan)
+    if (exposes === undefined) {
+      exposes = canExpose(c, plan)
+      exposure.set(plan, exposes)
+    }
+    return exposes ? MODE_LAZY : MODE_CLEAN
   }
 
   /** The plan of `field.fields` for the nested traversal (cached on the parent plan). */
@@ -907,6 +1039,8 @@ export const createAfterReadTraverse = ({
     }
   }
 
-  return (c: any[], plan: AfterReadPlan, siblingDoc: any, select: any, selectMode: unknown) =>
+  return (c: any[], plan: AfterReadPlan, siblingDoc: any, select: any, selectMode: unknown) => {
+    c[ARG_PROMISE_MODE] = promiseMode(c, plan)
     traverse(c, plan, trav(siblingDoc, select, selectMode, undefined, 0, false, '', '', ''))
+  }
 }

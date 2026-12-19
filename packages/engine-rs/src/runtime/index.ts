@@ -20,7 +20,7 @@ import { getBlockSelect } from '../../../payload/src/utilities/getBlockSelect.js
 import { getSelectMode } from '../../../payload/src/utilities/getSelectMode.js'
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
 import { coreRuntimeAddonPath, loadCoreRuntimeAddon } from '../addon.js'
-import { type AfterReadPlan, createAfterReadTraverse } from './afterReadPlan.js'
+import { type AfterReadPlan, createAfterReadTraverse, SETTLED } from './afterReadPlan.js'
 import { deepCopyObjectSimple } from './deepCopy.js'
 
 /**
@@ -112,6 +112,25 @@ const ARG_REQ = 13
 const ARG_SHOW_HIDDEN_FIELDS = 15
 const ARG_FIELD_PROMISES = 16
 const ARG_POPULATION_PROMISES = 17
+
+/**
+ * `promises` without its `SETTLED` entries, plus one `SETTLED` when it had any: `Promise.all`
+ * settles both after the same jobs (see afterReadPlan.ts `MODE_LAZY`).
+ */
+const settledOnce = (promises: Promise<void>[]): Promise<void>[] => {
+  let kept = 0
+  for (let i = 0; i < promises.length; i++) {
+    const promise = promises[i]!
+    if (promise !== SETTLED) {
+      promises[kept++] = promise
+    }
+  }
+  if (kept < promises.length) {
+    promises[kept++] = SETTLED
+    promises.length = kept
+  }
+  return promises
+}
 
 /** `promise()` of a field that completed without awaiting: a fresh fulfilled promise. */
 const fulfilled = async (): Promise<void> => {}
@@ -445,8 +464,10 @@ export const getCoreRuntime = (): CoreRuntimeBinding => {
       const populationPromises: Promise<void>[] = c[ARG_POPULATION_PROMISES]
       let iterations = 0
       while (fieldPromises.length > 0 || populationPromises.length > 0) {
-        const currentFieldPromises = fieldPromises.splice(0, fieldPromises.length)
-        const currentPopulationPromises = populationPromises.splice(0, populationPromises.length)
+        const currentFieldPromises = settledOnce(fieldPromises.splice(0, fieldPromises.length))
+        const currentPopulationPromises = settledOnce(
+          populationPromises.splice(0, populationPromises.length),
+        )
 
         await Promise.all(currentFieldPromises)
         await Promise.all(currentPopulationPromises)
@@ -508,6 +529,8 @@ export const getCoreRuntime = (): CoreRuntimeBinding => {
         showHiddenFields,
         [],
         [],
+        // afterReadPlan.ts `ARG_PROMISE_MODE`
+        0,
       ]
     },
     /**
