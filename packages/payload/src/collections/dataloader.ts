@@ -46,17 +46,42 @@ const batchAndLoadDocs =
     *
     **/
 
-    const batchByFindArgs: Record<string, string[]> = {}
+    const batchByFindArgs = new Map<string, Batch>()
+    /** The batches with an ID to find, in the order of their first one. */
+    const queued: Batch[] = []
 
     const splitKey = keySplitter()
+    // the batch of the previous key: keys of a batch mostly differ only in their ID
+    let lastSplit: KeySplit | undefined
+    let lastBatch: Batch | undefined
 
-    for (const key of keys) {
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]!
       let collection
       let id
-      let batchKey
+      let batch: Batch | undefined
       const split = splitKey(key)
       if (split) {
-        ;({ id, batchKey, collection } = split)
+        ;({ id, collection } = split)
+        if (
+          lastSplit !== undefined &&
+          split.rest === lastSplit.rest &&
+          split.prefix === lastSplit.prefix
+        ) {
+          batch = lastBatch!
+        } else {
+          batch = batchByFindArgs.get(split.batchKey)
+          if (!batch) {
+            batch = { batchKey: split.batchKey, ids: [], keyIndexes: new Map(), queued: false }
+            batchByFindArgs.set(split.batchKey, batch)
+          }
+        }
+        lastSplit = split
+        lastBatch = batch
+        // only a key of the batch's canonical text can equal a key built for one of its documents
+        if (split.isCanonicalPrefix && !batch.keyIndexes.has(split.idText)) {
+          batch.keyIndexes.set(split.idText, index)
+        }
       } else {
         const [
           transactionID,
@@ -89,18 +114,22 @@ const batchAndLoadDocs =
 
         collection = keyCollection
         id = keyID
-        batchKey = JSON.stringify(batchKeyArray)
+        const batchKey = JSON.stringify(batchKeyArray)
+        batch = batchByFindArgs.get(batchKey)
+        if (!batch) {
+          batch = { batchKey, ids: [], keyIndexes: new Map(), queued: false }
+          batchByFindArgs.set(batchKey, batch)
+        }
       }
 
       const idType = payload.collections?.[collection]?.customIDType || payload.db.defaultIDType
       const sanitizedID = idType === 'number' ? parseFloat(id) : id
 
       if (isValidID(sanitizedID, idType)) {
-        const batch = batchByFindArgs[batchKey]
-        if (batch) {
-          batch.push(sanitizedID)
-        } else {
-          batchByFindArgs[batchKey] = [sanitizedID]
+        batch.ids.push(sanitizedID)
+        if (!batch.queued) {
+          batch.queued = true
+          queued.push(batch)
         }
       }
     }
@@ -108,7 +137,8 @@ const batchAndLoadDocs =
     // Run find requests one after another, so as to not hang transactions
     let keyIndexes: Map<string, number> | undefined
 
-    for (const [batchKey, ids] of Object.entries(batchByFindArgs)) {
+    for (const batch of queued) {
+      const { batchKey, ids } = batch
       const [
         transactionID,
         collection,
@@ -152,25 +182,38 @@ const batchAndLoadDocs =
 
       // For each returned doc, find index in original keys
       // Inject doc within docs array if index exists
-      let keyOf: ((docID: number | string) => string) | undefined
+      let parts: ReturnType<typeof dataloaderCacheKeyParts> | undefined
+      /**
+       * Whether the docs' keys have this batch's text (`batchKey` with the doc's ID): a key equal
+       * to one is then a key of this batch (any other batch's text differs) with the canonical
+       * text, found by its ID text (`keyIndexes`).
+       */
+      let isBatchText = false
       for (const doc of result.docs) {
         // nothing runs between the iterations: only the ID differs between the keys
-        keyOf ??= dataloaderCacheKeyOf({
-          collectionSlug: collection,
-          currentDepth,
-          depth,
-          draft,
-          fallbackLocale,
-          locale,
-          overrideAccess,
-          populate,
-          select,
-          showHiddenFields,
-          transactionID: req.transactionID!,
-        })
-        const docKey = keyOf(doc.id)
-        keyIndexes ??= firstIndexes(keys)
-        const docsIndex = keyIndexes.get(docKey) ?? -1
+        if (!parts) {
+          parts = dataloaderCacheKeyParts({
+            collectionSlug: collection,
+            currentDepth,
+            depth,
+            draft,
+            fallbackLocale,
+            locale,
+            overrideAccess,
+            populate,
+            select,
+            showHiddenFields,
+            transactionID: req.transactionID!,
+          })
+          isBatchText = parts.head.slice(0, -1) + parts.tail === batchKey
+        }
+        let docsIndex: number
+        if (isBatchText && (typeof doc.id === 'string' || typeof doc.id === 'number')) {
+          docsIndex = batch.keyIndexes.get(docIDText(doc.id)) ?? -1
+        } else {
+          keyIndexes ??= firstIndexes(keys)
+          docsIndex = keyIndexes.get(parts.head + docIDText(doc.id) + parts.tail) ?? -1
+        }
 
         if (docsIndex > -1) {
           docs[docsIndex] = doc
@@ -213,26 +256,54 @@ const primitiveEnd = (text: string, start: number): number => {
 }
 
 /**
- * The collection, ID and batch key (`JSON.stringify` of the parsed key without its ID) of the
- * keys of one batch, without parsing their `select` and `populate` per key, or `undefined` for a
- * key to parse. A key `[transactionID, collection, id, ...rest]` (`createDataloaderCacheKey`)
- * whose first three elements are JSON primitives and whose `rest` text is the JSON of its own
- * parsed values (checked once per distinct `rest`; keys of a batch mostly differ only in their
- * ID) has the batch key `[transactionID, collection` + `rest`.
+ * A key `[transactionID, collection, id, ...rest]` (`createDataloaderCacheKey`) as text: `prefix`
+ * (`[transactionID,collection,`), `idText` and `rest` (`,` and the rest's elements).
+ */
+type KeySplit = {
+  /** `JSON.stringify` of the parsed key without its ID */
+  batchKey: string
+  collection: string
+  id: number | string
+  idText: string
+  /** `prefix` is `JSON.stringify([transactionID, collection])` without its `]`, and a `,`. */
+  isCanonicalPrefix: boolean
+  prefix: string
+  rest: string
+}
+
+/** The keys of one batch: the IDs to find and the first index of each canonical key's ID text. */
+type Batch = {
+  batchKey: string
+  ids: unknown[]
+  keyIndexes: Map<string, number>
+  queued: boolean
+}
+
+/**
+ * The parts of the keys of one batch, without parsing their `select` and `populate` per key, or
+ * `undefined` for a key to parse. A key whose first three elements are JSON primitives and whose
+ * `rest` text is the JSON of its own parsed values (checked once per distinct `rest`; keys of a
+ * batch mostly differ only in their ID) has the batch key `[transactionID, collection` + `rest`.
  */
 const keySplitter = () => {
   const restIsJSON = new Map<string, boolean>()
   let lastRest: string | undefined
   let lastRestIsJSON = false
-  return (key: string) => {
+  let lastPrefix: string | undefined
+  let lastHead: { collection: string; head: string; isCanonical: boolean } | undefined
+  return (key: string): KeySplit | undefined => {
     if (typeof key !== 'string' || key.charCodeAt(0) !== 91 /* [ */) {
       return undefined
     }
     let end = 0
+    let prefixEnd = 0
     for (let element = 0; element < 3; element++) {
       end = primitiveEnd(key, end + 1)
       if (end < 0 || key.charCodeAt(end) !== 44 /* , */) {
         return undefined
+      }
+      if (element === 1) {
+        prefixEnd = end + 1
       }
     }
     const rest = key.slice(end)
@@ -253,20 +324,39 @@ const keySplitter = () => {
     if (!isJSON) {
       return undefined
     }
-    let head: unknown
+    const prefix = key.slice(0, prefixEnd)
+    let head = prefix === lastPrefix ? lastHead : undefined
+    if (!head) {
+      let values: unknown
+      try {
+        values = JSON.parse(`${prefix.slice(0, -1)}]`)
+      } catch {
+        return undefined
+      }
+      if (!Array.isArray(values) || values.length !== 2) {
+        return undefined
+      }
+      const [transactionID, collection] = values
+      const json = JSON.stringify([transactionID, collection]).slice(0, -1)
+      head = { collection, head: json, isCanonical: `${json},` === prefix }
+      lastPrefix = prefix
+      lastHead = head
+    }
+    const idText = key.slice(prefixEnd, end)
+    let id: number | string
     try {
-      head = JSON.parse(`${key.slice(0, end)}]`)
+      id = JSON.parse(idText)
     } catch {
       return undefined
     }
-    if (!Array.isArray(head) || head.length !== 3) {
-      return undefined
-    }
-    const [transactionID, collection, id] = head
     return {
       id,
-      batchKey: JSON.stringify([transactionID, collection]).slice(0, -1) + rest,
-      collection,
+      batchKey: head.head + rest,
+      collection: head.collection,
+      idText,
+      isCanonicalPrefix: head.isCanonical,
+      prefix,
+      rest,
     }
   }
 }
@@ -392,12 +482,15 @@ export const createDataloaderCacheKey = ({
     populate,
   ])
 
+/** The text of `docID` in a key (`createDataloaderCacheKey`). */
+const docIDText = (docID: number | string) => JSON.stringify([docID]).slice(1, -1)
+
 /**
- * `(docID) => createDataloaderCacheKey({ ...args, docID })` for these `args` as they are now: the
- * JSON of everything but the ID is built once. `JSON.stringify` serializes array elements one by
- * one and joins them with commas.
+ * `createDataloaderCacheKey({ ...args, docID })` is `head + docIDText(docID) + tail` for these
+ * `args` as they are now: the JSON of everything but the ID is built once. `JSON.stringify`
+ * serializes array elements one by one and joins them with commas.
  */
-const dataloaderCacheKeyOf = ({
+const dataloaderCacheKeyParts = ({
   collectionSlug,
   currentDepth,
   depth,
@@ -409,9 +502,9 @@ const dataloaderCacheKeyOf = ({
   select,
   showHiddenFields,
   transactionID,
-}: Omit<CreateCacheKeyArgs, 'docID'>) => {
-  const head = JSON.stringify([transactionID, collectionSlug]).slice(0, -1) + ','
-  const tail =
+}: Omit<CreateCacheKeyArgs, 'docID'>) => ({
+  head: JSON.stringify([transactionID, collectionSlug]).slice(0, -1) + ',',
+  tail:
     ',' +
     JSON.stringify([
       depth,
@@ -423,6 +516,5 @@ const dataloaderCacheKeyOf = ({
       draft,
       select,
       populate,
-    ]).slice(1)
-  return (docID: number | string) => head + JSON.stringify([docID]).slice(1, -1) + tail
-}
+    ]).slice(1),
+})
