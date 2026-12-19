@@ -170,6 +170,12 @@ const parseQuery = (search: string) => {
     }
   }
 
+  // qs drops the keys named like `Object.prototype`'s own properties
+  if (!samePrototypeNames()) {
+    parsedQueries.clear()
+    prototypeNames = Object.getOwnPropertyNames(Object.prototype)
+  }
+
   const cached = parsedQueries.get(search)
 
   if (cached) {
@@ -233,6 +239,16 @@ const parsedQueries = new Map<string, { checks: number; query: ParsedQuery | und
 const parsedQueriesLimit = 256
 const parsedQueryMaxLength = 16384
 const parsedQueryChecks = 4
+
+/** `Object.prototype`'s own property names when the entries of `parsedQueries` were parsed. */
+let prototypeNames = Object.getOwnPropertyNames(Object.prototype)
+
+const samePrototypeNames = () => {
+  const names = Object.getOwnPropertyNames(Object.prototype)
+  return (
+    names.length === prototypeNames.length && names.every((name, i) => name === prototypeNames[i])
+  )
+}
 
 /** Strings, and arrays and objects of those (`Object.prototype` or `null` prototypes). */
 const isQuery = (value: unknown): boolean => {
