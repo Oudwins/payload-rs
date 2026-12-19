@@ -109,6 +109,7 @@ const ARG_LOCALE = 10
 const ARG_OVERRIDE_ACCESS = 11
 const ARG_POPULATE = 12
 const ARG_REQ = 13
+const ARG_SELECT = 14
 const ARG_SHOW_HIDDEN_FIELDS = 15
 const ARG_FIELD_PROMISES = 16
 const ARG_POPULATION_PROMISES = 17
@@ -442,97 +443,140 @@ export const getCoreRuntime = (): CoreRuntimeBinding => {
     })
 
   const forEachFields = (fields: any) => fields.forEach(() => {})
+  const afterReadTraverse = createAfterReadTraverse({
+    forEachFields,
+    hookedLeaf,
+    planFor: (fields, variant) => created.afterReadPlan(fields, variant),
+    tabsPlanFor: (fields, index, variant) => created.afterReadTabsPlan(fields, index, variant),
+  })
+  const planTraversal = process.env.PAYLOAD_RS_AFTER_READ_TRAVERSAL !== 'rust'
+  /**
+   * The rest of upstream's `afterRead` body after its root `traverseFields` call (verbatim,
+   * fields/hooks/afterRead/index.ts), with the values destructured into the `afterReadArgs`
+   * array `c`; `afterRead` (`plannedAfterRead`, or the Rust one) returns its promise.
+   */
+  const afterReadLoop = async (c: any[]) => {
+    const fieldPromises: Promise<void>[] = c[ARG_FIELD_PROMISES]
+    const populationPromises: Promise<void>[] = c[ARG_POPULATION_PROMISES]
+    let iterations = 0
+    while (fieldPromises.length > 0 || populationPromises.length > 0) {
+      const currentFieldPromises = settledOnce(fieldPromises.splice(0, fieldPromises.length))
+      const currentPopulationPromises = settledOnce(
+        populationPromises.splice(0, populationPromises.length),
+      )
+
+      await Promise.all(currentFieldPromises)
+      await Promise.all(currentPopulationPromises)
+
+      iterations++
+      if (iterations >= 100) {
+        throw new Error(
+          'Infinite afterRead promise loop detected. A hook is likely adding field promises in an infinitely recursive way.',
+        )
+      }
+    }
+    return c[ARG_DOC]
+  }
+  /**
+   * The `afterRead` args destructuring (same pattern, order and `flattenLocales = true`
+   * default), plus the two promise arrays. Indices are `after_read.rs` `arg::*`; the engine
+   * overwrites `currentDepth`/`depth` with the derived values.
+   */
+  const afterReadArgs = (args: any) => {
+    const {
+      collection,
+      context,
+      currentDepth,
+      depth,
+      doc,
+      draft,
+      fallbackLocale,
+      findMany,
+      flattenLocales = true,
+      global,
+      locale,
+      overrideAccess,
+      populate,
+      req,
+      select,
+      showHiddenFields,
+    } = args
+    return [
+      collection,
+      context,
+      currentDepth,
+      depth,
+      doc,
+      draft,
+      fallbackLocale,
+      findMany,
+      flattenLocales,
+      global,
+      locale,
+      overrideAccess,
+      populate,
+      req,
+      select,
+      showHiddenFields,
+      [],
+      [],
+      // afterReadPlan.ts `ARG_PROMISE_MODE`
+      0,
+    ]
+  }
+  /**
+   * `afterRead` with the plan traversal (`planTraversal`): upstream's `async function afterRead`
+   * up to its loop (the args destructuring, `depth` / `currentDepth`, the root `traverseFields`
+   * call with its `fields` and `selectMode` arguments), then `afterReadLoop`, whose promise it
+   * returns. Like the async function, a throw before the loop rejects that promise. This is the
+   * Rust `afterRead`'s planned prologue (after_read.rs `after_read_planned`) written in JS: per
+   * document it would cost a dozen Node-API calls. The root plan still comes from the engine.
+   */
+  const plannedAfterRead = (args: unknown): Promise<unknown> => {
+    let c: any[]
+    try {
+      c = afterReadArgs(args)
+      const req = c[ARG_REQ]
+      const incomingDepth = c[ARG_DEPTH]
+      let depth =
+        incomingDepth || incomingDepth === 0
+          ? parseInt(String(incomingDepth), 10)
+          : req.payload.config.defaultDepth
+      if (depth > req.payload.config.maxDepth) {
+        depth = req.payload.config.maxDepth
+      }
+      c[ARG_CURRENT_DEPTH] = c[ARG_CURRENT_DEPTH] || 1
+      c[ARG_DEPTH] = depth
+      const fields = c[ARG_COLLECTION]?.fields || c[ARG_GLOBAL]?.fields
+      const select = c[ARG_SELECT]
+      const selectMode = select ? getSelectMode(select) : undefined
+      afterReadTraverse(
+        c,
+        created.afterReadPlan(fields, c[ARG_OVERRIDE_ACCESS] ? 1 : 0),
+        c[ARG_DOC],
+        select,
+        selectMode,
+      )
+    } catch (error) {
+      return rejected(error)
+    }
+    return afterReadLoop(c)
+  }
   created.init({
     /**
      * afterRead's root `traverseFields`, run from the Rust plans (./afterReadPlan.ts).
      * `PAYLOAD_RS_AFTER_READ_TRAVERSAL=rust` runs the Rust port of the traversal instead.
      */
-    afterReadTraverse: createAfterReadTraverse({
-      forEachFields,
-      hookedLeaf,
-      planFor: (fields, variant) => created.afterReadPlan(fields, variant),
-      tabsPlanFor: (fields, index, variant) => created.afterReadTabsPlan(fields, index, variant),
-    }),
-    planTraversal: process.env.PAYLOAD_RS_AFTER_READ_TRAVERSAL !== 'rust',
-    /**
-     * The rest of upstream's `afterRead` body after its root `traverseFields` call (verbatim,
-     * fields/hooks/afterRead/index.ts), with the values destructured into the `afterReadArgs`
-     * array `c`; the Rust `afterRead` returns its promise.
-     */
-    afterReadLoop: async (c: any[]) => {
-      const fieldPromises: Promise<void>[] = c[ARG_FIELD_PROMISES]
-      const populationPromises: Promise<void>[] = c[ARG_POPULATION_PROMISES]
-      let iterations = 0
-      while (fieldPromises.length > 0 || populationPromises.length > 0) {
-        const currentFieldPromises = settledOnce(fieldPromises.splice(0, fieldPromises.length))
-        const currentPopulationPromises = settledOnce(
-          populationPromises.splice(0, populationPromises.length),
-        )
-
-        await Promise.all(currentFieldPromises)
-        await Promise.all(currentPopulationPromises)
-
-        iterations++
-        if (iterations >= 100) {
-          throw new Error(
-            'Infinite afterRead promise loop detected. A hook is likely adding field promises in an infinitely recursive way.',
-          )
-        }
-      }
-      return c[ARG_DOC]
-    },
+    afterReadLoop,
+    afterReadTraverse,
+    planTraversal,
     rejected,
     // read only by addons built before 2026-11-16 (TRANSITIONAL, see above)
     awaitValue,
     thenReturn: (promise: Promise<unknown>, value: unknown) =>
       reflectApply(legacyPromiseThen, promise, [() => value]),
-    /**
-     * The `afterRead` args destructuring (same pattern, order and `flattenLocales = true`
-     * default), plus the two promise arrays. Indices are `after_read.rs` `arg::*`; the engine
-     * overwrites `currentDepth`/`depth` with the derived values.
-     */
-    afterReadArgs: (args: any) => {
-      const {
-        collection,
-        context,
-        currentDepth,
-        depth,
-        doc,
-        draft,
-        fallbackLocale,
-        findMany,
-        flattenLocales = true,
-        global,
-        locale,
-        overrideAccess,
-        populate,
-        req,
-        select,
-        showHiddenFields,
-      } = args
-      return [
-        collection,
-        context,
-        currentDepth,
-        depth,
-        doc,
-        draft,
-        fallbackLocale,
-        findMany,
-        flattenLocales,
-        global,
-        locale,
-        overrideAccess,
-        populate,
-        req,
-        select,
-        showHiddenFields,
-        [],
-        [],
-        // afterReadPlan.ts `ARG_PROMISE_MODE`
-        0,
-      ]
-    },
+    // `afterReadArgs`: the `afterRead` args destructuring (above)
+    afterReadArgs,
     /**
      * `await hook({ ...args })` of a field afterRead hook (`executor::await_call`): the args
      * object literal of `promise.ts` (same key order and shape), the call (`this` undefined)
@@ -791,6 +835,9 @@ export const getCoreRuntime = (): CoreRuntimeBinding => {
     tabsAsFields: (tabs: any[]) => tabs.map((tab) => ({ ...tab, type: 'tab' })),
     virtualFieldPopulationPromise,
   })
+  if (planTraversal) {
+    created.afterRead = plannedAfterRead
+  }
   binding = created
   return created
 }
