@@ -393,6 +393,128 @@ export const castQuery = (mq: Any, allowed: Set<string>, isEstimated = false) =>
   return { filter: isEstimated ? undefined : mq._conditions, options }
 }
 
+/**
+ * Per model: the find queries cast before, by the `shapeKey` of what they were built from besides
+ * the filter. Each keeps the driver options `castQuery` produced and a fresh, uncast query built
+ * from the same arguments, whose conditions are replaced on every later find with the same key. A
+ * query's options, projection, sort and mongoose options are set by those arguments alone, and
+ * `_optionsForExec` reads nothing else but the model's schema (not changed after the model is
+ * compiled), the query's own `session` option (kept only when set: no async local storage session
+ * is read) and `sanitizeProjection` (checked on every call), so its result is the same for every
+ * filter. At most `findCastLimit` per model.
+ */
+const findCasts = new WeakMap<
+  object,
+  Map<string, { options: Record<string, unknown>; Query: unknown; template: Any }>
+>()
+const findCastLimit = 64
+
+/**
+ * A key of `value` that tells apart every value it admits (key order, `undefined`, number vs
+ * string), or `undefined` for anything but primitives and plain objects of them.
+ */
+const shapeKey = (value: unknown): string | undefined => {
+  switch (typeof value) {
+    case 'boolean':
+      return value ? 't' : 'f'
+    case 'number':
+      return Object.is(value, -0) ? undefined : `n${value}`
+    case 'object': {
+      if (value === null) {
+        return 'null'
+      }
+      if (Object.getPrototypeOf(value) !== Object.prototype) {
+        return undefined
+      }
+      let key = '{'
+      for (const name of Object.keys(value)) {
+        const inner = shapeKey((value as Record<string, unknown>)[name])
+        if (inner === undefined) {
+          return undefined
+        }
+        key += `${JSON.stringify(name)}:${inner},`
+      }
+      return `${key}}`
+    }
+    case 'string':
+      return JSON.stringify(value)
+    case 'undefined':
+      return 'u'
+  }
+  return undefined
+}
+
+/** Driver options of primitives and plain objects of primitives, copied for each find. */
+const copyOptions = (options: Record<string, unknown>) => {
+  const copy: Record<string, unknown> = {}
+  for (const key of Object.keys(options)) {
+    const value = options[key]
+    copy[key] = value !== null && typeof value === 'object' ? { ...value } : value
+  }
+  return copy
+}
+
+const isPlainOptions = (options: Record<string, unknown>) =>
+  Object.getPrototypeOf(options) === Object.prototype &&
+  Object.values(options).every(
+    (value) =>
+      value === null ||
+      typeof value !== 'object' ||
+      (Object.getPrototypeOf(value) === Object.prototype &&
+        Object.values(value).every((inner) => inner === null || typeof inner !== 'object')),
+  )
+
+/**
+ * `castQuery(build(), findOptionKeys)` for the find query `build` makes from `query` and the
+ * arguments `key` stands for: after the first call with `key` on `Model`, the kept query takes
+ * `query` like `Model.find` does (`find`, from empty conditions) and mongoose casts it
+ * (`_applyTranslateAliases`, `_castConditions`: every value is still cast, its cast errors still
+ * fall back), and the kept options are copied.
+ */
+const castFind = (Model: Any, query: Any, key: string | undefined, build: () => Any) => {
+  const discriminatorMapping = Model.schema?.discriminatorMapping
+  if (
+    key === undefined ||
+    // `Model.find`'s first `find({})` adds a discriminator's key ahead of the filter's
+    (discriminatorMapping != null && !discriminatorMapping.isRoot) ||
+    setsSanitizeProjection(Model.db?.options) ||
+    setsSanitizeProjection(Model.base?.options)
+  ) {
+    return castQuery(build(), findOptionKeys)
+  }
+  let byModel = findCasts.get(Model)
+  if (!byModel) {
+    byModel = new Map()
+    findCasts.set(Model, byModel)
+  }
+  const kept = byModel.get(key)
+  if (kept && kept.Query === Model.Query) {
+    const mq = kept.template
+    mq._conditions = {}
+    mq.find(query)
+    mq._applyTranslateAliases()
+    mq._castConditions()
+    if (mq.error() != null) {
+      byModel.delete(key)
+      // mongoose throws the cast error; the mongoose lane reproduces it
+      throw new Fallback('cast error')
+    }
+    return { filter: mq._conditions, options: copyOptions(kept.options) }
+  }
+  const cast = castQuery(build(), findOptionKeys)
+  if (byModel.size < findCastLimit && isPlainOptions(cast.options)) {
+    const template = build()
+    if (
+      template.error() == null &&
+      template._mongooseOptions.populate == null &&
+      Object.hasOwn(template.options, 'session')
+    ) {
+      byModel.set(key, { options: copyOptions(cast.options), Query: Model.Query, template })
+    }
+  }
+  return cast
+}
+
 export const findSpec = ({ filter, options }: { filter: Any; options: Any }) => {
   const spec: Record<string, unknown> = { filter }
   for (const key of ['collation', 'hint', 'limit', 'projection', 'skip', 'sort']) {
@@ -727,15 +849,19 @@ const lanePaginate = async (
   let find: Any = null
   let findCast: Any = null
   if (limit) {
-    const mQuery = Model.find(query, projection, queryOptions)
-    mQuery.select(select)
-    mQuery.sort(sort)
-    mQuery.lean(lean)
-    if (pagination) {
-      mQuery.skip(skip)
-      mQuery.limit(limit)
+    const build = () => {
+      const mQuery = Model.find(query, projection, queryOptions)
+      mQuery.select(select)
+      mQuery.sort(sort)
+      mQuery.lean(lean)
+      if (pagination) {
+        mQuery.skip(skip)
+        mQuery.limit(limit)
+      }
+      return mQuery
     }
-    findCast = castQuery(mQuery, findOptionKeys)
+    const key = shapeKey({ lean, limit, pagination, projection, queryOptions, select, skip, sort })
+    findCast = castFind(Model, query, key, build)
     find = findSpec(findCast)
   }
 

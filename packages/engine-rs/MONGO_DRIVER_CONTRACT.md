@@ -186,6 +186,17 @@ mongoose's `_applyPaths()`, later ones get its result (applied in place, in its 
 `_optionsForExec()` with `schemaLevelProjections` off. `applyPaths` reads nothing else and changes
 nothing but the projection.
 
+The paginate find query is kept per model, by the arguments it is built from besides the filter
+(projection, query options, select, sort, lean, pagination, skip, limit: primitives and plain
+objects of them, at most 64 per model; not for discriminator models, nor with `sanitizeProjection`
+set on the connection or mongoose): the first find builds and casts it as above and keeps its
+driver options plus a second, uncast query built from the same arguments. Later finds with the same
+arguments give that query their filter like `Model.find` does (empty conditions, `find(query)`),
+run `_applyTranslateAliases()` / `_castConditions()` on it (every value is cast, a cast error falls
+back and drops the kept query) and copy the kept options. `_optionsForExec()` reads nothing but
+those arguments, the schema and the query's own `session` option (kept only when set, so no async
+local storage session is read).
+
 ### When a call stays on the mongoose lane
 
 The call is handed to the method installed before (the live engine, which runs on mongoose) with
