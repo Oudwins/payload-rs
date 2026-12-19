@@ -146,12 +146,14 @@ export async function convertLexicalNodesToHTMLAsync({
         nodeHTML = '<span>unknown node</span>'
       }
 
-      htmlArray.push(nodeHTML)
+      // falsy results are dropped here instead of by a filter(Boolean) pass over the finished array
+      if (nodeHTML) {
+        htmlArray.push(nodeHTML)
+      }
     } catch (error) {
       console.error('Error converting lexical node to HTML:', error, 'node:', node)
-      htmlArray.push('')
     }
   }
 
-  return htmlArray.filter(Boolean)
+  return htmlArray
 }

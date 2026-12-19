@@ -4,7 +4,6 @@ import type { SerializedLexicalNode } from 'lexical'
 import type { SerializedBlockNode, SerializedInlineBlockNode } from '../../../../types/nodeTypes.js'
 import type { HTMLConverterAsync, HTMLConvertersAsync } from '../async/types.js'
 import type { HTMLConverter, HTMLConverters } from '../sync/types.js'
-import type { ProvidedCSS } from './types.js'
 
 export function findConverterForNode<
   TConverters extends HTMLConverters | HTMLConvertersAsync,
@@ -49,7 +48,9 @@ export function findConverterForNode<
     converterForNode = converters[node.type] as TConverter
   }
 
-  const style: ProvidedCSS = {}
+  // Built directly as a string (text-align first, then padding-inline-start): the same bytes the former
+  // ProvidedCSS object + Object.keys loop produced, without the per-node object and key array.
+  let providedCSSString: string = ''
 
   // Check if disableTextAlign is not true and does not include node type
   if (
@@ -59,22 +60,22 @@ export function findConverterForNode<
     if ('format' in node && node.format) {
       switch (node.format) {
         case 'center':
-          style['text-align'] = 'center'
+          providedCSSString = 'text-align: center;'
           break
         case 'end':
-          style['text-align'] = 'end'
+          providedCSSString = 'text-align: end;'
           break
         case 'justify':
-          style['text-align'] = 'justify'
+          providedCSSString = 'text-align: justify;'
           break
         case 'left':
-          style['text-align'] = 'left'
+          providedCSSString = 'text-align: left;'
           break
         case 'right':
-          style['text-align'] = 'right'
+          providedCSSString = 'text-align: right;'
           break
         case 'start':
-          style['text-align'] = 'start'
+          providedCSSString = 'text-align: start;'
           break
       }
     }
@@ -86,15 +87,10 @@ export function findConverterForNode<
       // The quantity should be 40px. Do not change it either.
       // See rationale in
       // https://github.com/payloadcms/payload/issues/13130#issuecomment-3058348085
-      style['padding-inline-start'] = `${Number(node.indent) * 40}px`
+      providedCSSString += `padding-inline-start: ${Number(node.indent) * 40}px;`
     }
   }
 
-  let providedCSSString: string = ''
-  for (const key of Object.keys(style)) {
-    // @ts-expect-error we're iterating over the keys of the object
-    providedCSSString += `${key}: ${style[key]};`
-  }
   const providedStyleTag = providedCSSString?.length ? ` style="${providedCSSString}"` : ''
 
   return {
