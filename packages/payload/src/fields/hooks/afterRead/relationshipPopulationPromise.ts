@@ -87,6 +87,7 @@ const populate = async ({
           populate: populateArg,
           select:
             populateArg?.[relatedCollection.config.slug] ??
+            field.custom?.defaultPopulate ??
             relatedCollection.config.defaultPopulate,
           showHiddenFields,
           transactionID: req.transactionID!,

@@ -162,6 +162,11 @@ export const populationRequest = ({
   for (let level = currentDepth; level <= depth && frontier.length > 0; level++) {
     const next: ({ eligible: true } & CollectionPlan)[] = []
     for (const from of frontier) {
+      // a field's `custom.defaultPopulate`: the select of its loads, unless `populate` names the
+      // collection (relationshipPopulationPromise); the nested finds select per collection
+      if (from.fieldPopulate.some((slug) => populate?.[slug] === undefined)) {
+        return 'populate:field:defaultPopulate'
+      }
       for (const slug of from.relations) {
         if (seen.has(slug)) {
           continue

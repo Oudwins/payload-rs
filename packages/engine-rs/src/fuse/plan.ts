@@ -40,6 +40,13 @@ export type CollectionPlan =
        * request's `fieldAccess[ra]` its result without `overrideAccess`.
        */
       fieldAccess: Any[]
+      /**
+       * The collections relationship / upload / join fields with a `custom.defaultPopulate` point
+       * to: their loads' `select` is that one unless `populate` names the collection
+       * (relationshipPopulationPromise), which the nested finds' per-collection `select` cannot
+       * express (`populationRequest` guards on it).
+       */
+      fieldPopulate: string[]
       /** Relationship / upload fields: population would run with `depth && currentDepth <= depth`. */
       hasRelations: boolean
       /**
@@ -73,6 +80,7 @@ type Builder = {
   /** The collection (or global) config the plan is built for. */
   config: Any
   fieldAccess: Any[]
+  fieldPopulate: Set<string>
   hasRelations: boolean
   hooked?: string
   payload: Any
@@ -277,6 +285,16 @@ const richTextPlan = (builder: Builder, field: Any): string[] => {
   return [...active]
 }
 
+/** `field.custom?.defaultPopulate` is set (relationshipPopulationPromise's `??` skips `null`). */
+const hasFieldPopulate = (builder: Builder, field: Any) => {
+  const custom = watch(builder, field, 'custom')
+  if (custom === undefined || custom === null) {
+    return false
+  }
+  const select = watch(builder, custom, 'defaultPopulate')
+  return select !== undefined && select !== null
+}
+
 const fieldsPlan = (builder: Builder, owner: Any, key: string): unknown[] => {
   const fields = watch(builder, owner, key) as Any
   if (!Array.isArray(fields)) {
@@ -383,6 +401,9 @@ const fieldPlan = (builder: Builder, field: Any): Record<string, unknown> => {
       builder.hasRelations = true
       out.r = collectionSlug
       builder.relations.add(collectionSlug)
+      if (hasFieldPopulate(builder, field)) {
+        builder.fieldPopulate.add(collectionSlug)
+      }
       const maxDepth = watch(builder, field, 'maxDepth')
       if (typeof maxDepth === 'number') {
         out.md = maxDepth
@@ -408,6 +429,11 @@ const fieldPlan = (builder: Builder, field: Any): Record<string, unknown> => {
         }
       } else {
         return ineligible('relationship:relationTo')
+      }
+      if (hasFieldPopulate(builder, field)) {
+        for (const slug of [relationTo].flat()) {
+          builder.fieldPopulate.add(slug)
+        }
       }
       if (watch(builder, field, 'hasMany')) {
         out.m = 1
@@ -475,6 +501,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
     blocks: new Map(),
     config,
     fieldAccess: [],
+    fieldPopulate: new Set(),
     hasRelations: false,
     payload,
     relations: new Set(),
@@ -546,6 +573,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
       beforeRead: hasUploadBeforeRead,
       eligible: true,
       fieldAccess: builder.fieldAccess,
+      fieldPopulate: [...builder.fieldPopulate],
       hasRelations: builder.hasRelations,
       hooked: builder.hooked,
       json,
