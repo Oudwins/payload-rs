@@ -156,6 +156,18 @@ const objectValues = Object.values
 const promiseThen = Promise.prototype.then
 const noop = (): void => {}
 
+const reflectGet = Reflect.get
+/**
+ * `doc[key]`, the same `[[Get]]` (receiver `doc`) as `Reflect.get(doc, key)` for an object (a
+ * proxy's `get` trap and a getter see the same arguments). The difference is V8's: a megamorphic
+ * `doc[key]` of a key `doc` does not own probes the global stub cache and calls into the runtime on
+ * a miss, which the traversal's many (doc shape, absent field) pairs make the common case, while
+ * `Reflect.get` walks the prototype chain in its builtin. Non-objects keep `doc[key]` (its
+ * primitive lookup and its error for `null` / `undefined`).
+ */
+const docGet = (doc: any, key: PropertyKey): any =>
+  typeof doc === 'object' && doc !== null ? reflectGet(doc, key) : doc[key]
+
 /** A promise settled by one reaction job of `promise`, queued now (as `await promise`). */
 const afterJob = (promise: Promise<unknown>, onFulfilled: () => void = noop): Promise<void> =>
   reflectApply(promiseThen, promise, [onFulfilled])
@@ -187,10 +199,10 @@ const unpopulated = (c: any[], field: any, siblingDoc: any): Promise<void> | und
   }
   let data
   try {
-    if (!siblingDoc[field.name]) {
+    if (!docGet(siblingDoc, field.name)) {
       return c[ARG_PROMISE_MODE] === MODE_CLEAN ? SETTLED : afterJob(FULFILLED)
     }
-    data = siblingDoc[field.name]
+    data = docGet(siblingDoc, field.name)
   } catch (error) {
     return rejected(error)
   }
@@ -604,7 +616,7 @@ export const createAfterReadTraverse = ({
     if (
       flags & AFFECTS_DATA &&
       flags & HIDDEN &&
-      typeof siblingDoc[key] !== 'undefined' &&
+      typeof docGet(siblingDoc, key) !== 'undefined' &&
       !c[ARG_SHOW_HIDDEN_FIELDS] &&
       !(flags & NAME_IS_ID && t.fieldDepth === 0)
     ) {
@@ -642,8 +654,8 @@ export const createAfterReadTraverse = ({
     if (
       c[ARG_FLATTEN_LOCALES] &&
       flags & AFFECTS_DATA &&
-      typeof siblingDoc[key] === 'object' &&
-      siblingDoc[key] !== null &&
+      typeof docGet(siblingDoc, key) === 'object' &&
+      docGet(siblingDoc, key) !== null &&
       kind & LOCALIZED &&
       c[ARG_LOCALE] !== 'all' &&
       c[ARG_REQ].payload.config.localization
@@ -653,7 +665,7 @@ export const createAfterReadTraverse = ({
     }
 
     // Sanitize outgoing field value
-    if (base === GROUP && typeof siblingDoc[key] === 'undefined') {
+    if (base === GROUP && typeof docGet(siblingDoc, key) === 'undefined') {
       siblingDoc[key] = {}
     } else if (base === TABS) {
       plan.fields[i].tabs.forEach((tab: any) => {
@@ -673,7 +685,7 @@ export const createAfterReadTraverse = ({
       // no virtual population; read access (if any) is skipped by `overrideAccess`
       if (
         !removedFieldValue &&
-        typeof siblingDoc[key] === 'undefined' &&
+        typeof docGet(siblingDoc, key) === 'undefined' &&
         flags & HAS_DEFAULT_VALUE
       ) {
         return defaultValueRest(c, plan, i, t, shouldHoistLocalizedValue)
@@ -732,7 +744,7 @@ export const createAfterReadTraverse = ({
             siblingData: siblingDoc,
             siblingFields: plan.fields,
             skipCompilation,
-            value: siblingDoc[key],
+            value: docGet(siblingDoc, key),
           },
         ],
         'hook',
@@ -744,7 +756,11 @@ export const createAfterReadTraverse = ({
     }
 
     // no virtual population; read access (if any) is skipped by `overrideAccess`
-    if (!removedFieldValue && typeof siblingDoc[key] === 'undefined' && flags & HAS_DEFAULT_VALUE) {
+    if (
+      !removedFieldValue &&
+      typeof docGet(siblingDoc, key) === 'undefined' &&
+      flags & HAS_DEFAULT_VALUE
+    ) {
       siblingDoc[key] = await defaultValueOf(c, plan, i, t)
     }
     if ((plan.kinds[i]! & ~LOCALIZED) === RELATIONSHIP) {
@@ -817,7 +833,7 @@ export const createAfterReadTraverse = ({
     if (base === ARRAY) {
       const field = plan.fields[i]
       const { path, schemaPath } = fieldPaths(field, i, t)
-      const rows = siblingDoc[key]
+      const rows = docGet(siblingDoc, key)
       let arraySelect = t.select?.[key]
       if (t.selectMode === 'include' && typeof arraySelect === 'object') {
         arraySelect = {
@@ -877,7 +893,7 @@ export const createAfterReadTraverse = ({
     } else if (base === BLOCKS) {
       const field = plan.fields[i]
       const { path, schemaPath } = fieldPaths(field, i, t)
-      const rows = siblingDoc[key]
+      const rows = docGet(siblingDoc, key)
       if (Array.isArray(rows) && rows.length > 0) {
         rows.forEach((row, rowIndex) => {
           const blockTypeToMatch = row.blockType
@@ -944,7 +960,7 @@ export const createAfterReadTraverse = ({
       const groupSelect = typeof t.select?.[key] === 'object' ? t.select?.[key] : undefined
       // `shouldLocalizeField` is true exactly for the `LOCALIZED` kind
       if (kind & LOCALIZED && !shouldHoistLocalizedValue) {
-        Object.values(siblingDoc[key] || {}).forEach((localizedData) => {
+        Object.values(docGet(siblingDoc, key) || {}).forEach((localizedData) => {
           const parentIsLocalized = t.parentIsLocalized || field.localized
           traverse(
             c,
@@ -968,7 +984,7 @@ export const createAfterReadTraverse = ({
           c,
           childPlan(c, plan, i, field, parentIsLocalized),
           trav(
-            typeof siblingDoc[key] !== 'object' ? {} : siblingDoc[key],
+            typeof docGet(siblingDoc, key) !== 'object' ? {} : docGet(siblingDoc, key),
             groupSelect,
             t.selectMode,
             t.blockData,
