@@ -93,10 +93,14 @@ export const hookedRead = (
     // exact lane after them), so it is not built from the caller's arguments as well
     return withBeforeOperation(op, args, continueExact)
   }
-  if (isTrimmed && isResolvedInJS(op, args)) {
+  if (isTrimmed && isResolvedInJS(op, args) && isNativeAfterRead(op, args)) {
     // the request reads what the `select` function and the read access return (no
     // `beforeOperation` hooks: the exact lane after them is the whole operation)
     return resolveAndRead(op, args, continueExact)
+  }
+  if (needsJSSteps(op, args)) {
+    // only a native `afterRead` read runs them in JS: the exact lane runs the whole operation
+    return undefined
   }
   // the guards on the caller's arguments: a call they refuse runs on the exact lane whole
   const fused = hookedRequestBuilders[op](args)
@@ -125,7 +129,12 @@ const isCandidate = (op: Op, args: Any) => {
   // a read access the compiler refused: only a find the lane can read with its native
   // `afterRead` (decided again after the `beforeOperation` hooks, before any other step)
   const isAccessRefused = !args.overrideAccess && isReadAccessRefused(collection)
-  if (isAccessRefused && (op !== 'find' || isNativeOff || neverNative.has(collection))) {
+  // the same for a `select` function (only the native `afterRead` read resolves it in JS)
+  const isSelectFunction = op !== 'count' && typeof collection.config?.select === 'function'
+  if (
+    (isAccessRefused || isSelectFunction) &&
+    (op !== 'find' || isNativeOff || neverNative.has(collection))
+  ) {
     return false
   }
   const plan = getHookedCollectionPlan(collection, payload)
@@ -136,7 +145,7 @@ const isCandidate = (op: Op, args: Any) => {
   if (plan.hooked === undefined) {
     return false
   }
-  if (isAccessRefused && !hasNativeFields(plan, args)) {
+  if ((isAccessRefused || isSelectFunction) && !hasNativeFields(plan, args)) {
     // without `overrideAccess` that holds for every call until the config changes; a change that
     // would make it native only goes unnoticed (the exact lane serves the calls)
     neverNative.add(collection)
@@ -163,6 +172,15 @@ const isCandidate = (op: Op, args: Any) => {
 const isResolvedInJS = (op: Op, args: Any) =>
   !args?.overrideAccess ||
   (op !== 'count' && typeof args?.collection?.config?.select === 'function')
+
+/**
+ * The steps between `beforeOperation` and the read the lane runs in JS only for a native
+ * `afterRead` read (`resolveAndRead`): a `select` function, a read access the compiler refused.
+ * Other calls that need them run on the exact lane, like before the lane ran them.
+ */
+const needsJSSteps = (op: Op, args: Any) =>
+  (op !== 'count' && typeof args?.collection?.config?.select === 'function') ||
+  (!args?.overrideAccess && isReadAccessRefused(args?.collection))
 
 /**
  * Collections whose read access the compiler refused and whose hooked plan has no native
@@ -274,14 +292,13 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
     return continueExact(args)
   }
   const nativeAfterRead = isNativeAfterRead(op, args) && isServedBeforeJS(op, args, true)
-  if (
-    !nativeAfterRead &&
-    ((!overrideAccess && isReadAccessRefused(args.collection)) ||
-      !isServedBeforeJS(op, args, false))
-  ) {
-    // the steps run on the exact lane (nothing ran in JS but the `beforeOperation` hooks)
-    count(stats.guards, 'hooked:before-js')
-    return continueExact(args)
+  if (!nativeAfterRead) {
+    if (needsJSSteps(op, args)) {
+      // the steps run on the exact lane (nothing ran in JS but the `beforeOperation` hooks)
+      count(stats.guards, 'hooked:before-js')
+      return continueExact(args)
+    }
+    return readRaw(op, args, continueExact)
   }
   const resolved: HookedResolved = {
     nativeAfterRead,
@@ -390,9 +407,18 @@ const withBeforeOperation = async (
           overrideAccess: incomingArgs.overrideAccess!,
         })
 
-  if (isResolvedInJS(op, args)) {
+  if (isResolvedInJS(op, args) && isNativeAfterRead(op, args)) {
     return resolveAndRead(op, args, continueExact)
   }
+  if (needsJSSteps(op, args)) {
+    count(stats.guards, 'hooked:before-js')
+    return continueExact(args)
+  }
+  return readRaw(op, args, continueExact)
+}
+
+/** The read of the arguments as they are (no step in JS), or the exact lane after them. */
+const readRaw = (op: Op, args: Any, continueExact: ContinueExact): Promise<Any> => {
   let fused: FusedRead | undefined
   try {
     fused = hookedRequestBuilders[op](args)
