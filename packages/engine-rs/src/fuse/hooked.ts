@@ -135,8 +135,12 @@ const isCandidate = (op: Op, args: Any) => {
   if (needsNative && (op !== 'find' || isNativeOff || neverNative.has(collection))) {
     return false
   }
-  // a call that populates with the caller's arguments (`beforeOperation` hooks rarely change the
-  // depth) runs on the exact lane whole: no plan lookup, no hooks in JS before it
+  // a small population batch, or a call that populates with the caller's arguments
+  // (`beforeOperation` hooks rarely change the depth), runs on the exact lane whole: no plan
+  // lookup, no hooks in JS before it
+  if (needsNative && isSmallBatch(args)) {
+    return false
+  }
   const isPopulating = needsNative && populatesAtDepth(args, payload)
   if (isPopulating && hasRelations.get(collection) === true) {
     return false
@@ -237,6 +241,21 @@ const populatesAtDepth = (args: Any, payload: Any) => {
     typeof currentDepth !== 'number' ||
     !Number.isFinite(depth) ||
     Boolean(depth && currentDepth <= depth)
+  )
+}
+
+/**
+ * A population batch (`where: { id: { in } }`) of fewer IDs than
+ * `PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS` (default 64): the native read's fixed cost (two request
+ * builds, the fused read's own decode) outweighs the JS traversal it saves, so it runs on the exact
+ * lane whole (measured on the bench's replay shapes: #001 back to the exact lane's CPU, the heavy
+ * shapes unchanged or faster). Read per call (tests set it).
+ */
+const isSmallBatch = (args: Any) => {
+  const ids = args.where?.id?.in
+  return (
+    Array.isArray(ids) &&
+    ids.length < Number(process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS ?? 64)
   )
 }
 

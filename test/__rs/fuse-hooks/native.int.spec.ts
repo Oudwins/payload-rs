@@ -239,15 +239,26 @@ test.suite('fuse-hooks native afterRead', { config: './native.config.ts' }, () =
       ['media count', () => payload.count({ collection: 'media', overrideAccess: false, user })],
     ]
 
+    // the seed's population batches are small: the lane takes them natively too
+    const minIDs = process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS
+    process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS = '0'
     const recorded: { log: string[]; name: string; result: unknown }[] = []
-    for (const [name, run] of runs) {
-      nativeLog.length = 0
-      const result = await run()
-      recorded.push({
-        name,
-        log: normalizeLog([...nativeLog], ids),
-        result: normalize(result, ids),
-      })
+    try {
+      for (const [name, run] of runs) {
+        nativeLog.length = 0
+        const result = await run()
+        recorded.push({
+          name,
+          log: normalizeLog([...nativeLog], ids),
+          result: normalize(result, ids),
+        })
+      }
+    } finally {
+      if (minIDs === undefined) {
+        delete process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS
+      } else {
+        process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS = minIDs
+      }
     }
 
     if (isRecording) {

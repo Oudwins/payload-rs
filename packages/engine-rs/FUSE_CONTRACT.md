@@ -623,7 +623,12 @@ hook runs where upstream runs it.
   is taken after `beforeOperation` and before the access runs, else the exact lane continues. A
   native bail reads with `adapterRead` and runs the `beforeRead` hooks and the JS traversal. In
   shadow mode the adapter's documents always take that JS path, are compared with the native ones
-  (`lane: 'hooked-native'`) and are the ones returned. Hits: `hits['find:hooked-native']`.
+  (`lane: 'hooked-native'`) and are the ones returned. Hits: `hits['find:hooked-native']`. A find
+  that would need the lane's JS steps (a `select` function, a refused read access) and does not
+  qualify runs on the exact lane whole, decided before any hook runs where possible: a population
+  batch (`where: { id: { in } }`) of fewer than `PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS` (default 64)
+  IDs, or a call that populates with the caller's arguments (performance only: the native read's
+  fixed cost outweighs the traversal it saves on small batches).
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks
