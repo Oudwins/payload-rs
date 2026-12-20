@@ -38,15 +38,32 @@ export const connect: Connect = async function connect(
     connectionOptions.monitorCommands = true
   }
 
+  /** The read cache's watcher of the client's writes, set by the Rust engine's driver lane. */
+  const watchReadCache = () => {
+    const watch = (this as unknown as Record<symbol, ((client: unknown) => void) | undefined>)[
+      Symbol.for('payload.mongo.readCacheWatcher')
+    ]
+    if (this.readCache && watch) {
+      watch(this.connection.getClient())
+    }
+    return Boolean(watch)
+  }
+
   try {
     if (!this.connection) {
       this.connection = await mongoose.createConnection(urlToConnect, connectionOptions).asPromise()
+      watchReadCache()
       if (this.afterCreateConnection) {
         await this.afterCreateConnection(this)
       }
     }
 
     await this.connection.openUri(urlToConnect, connectionOptions)
+    if (this.readCache && !watchReadCache()) {
+      this.payload.logger.warn(
+        'readCache is set but not active: it needs the Rust engine with the MongoDB driver lane (reads are not cached)',
+      )
+    }
 
     if (this.afterOpenConnection) {
       await this.afterOpenConnection(this)

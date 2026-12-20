@@ -14,7 +14,7 @@ import { resolveDbMongodbMongoose } from '../mongo-live/host.js'
 import { getDriverBinding } from './binding.js'
 import { createLaneMethod, type DriverLane, laneMethods, laneStats } from './lane.js'
 import { connectLazily, createAdapterView, eagerReason, isMongooseUnopened } from './lazy.js'
-import { ReadCache, readCacheOptionsOf, readCacheStats } from './readCache.js'
+import { ReadCache, readCacheOptionsOf, readCacheStats, readCacheWatcherKey } from './readCache.js'
 import {
   installRustTransactions,
   isRustTransactionEnabled,
@@ -188,6 +188,13 @@ const createLane = async (adapter: Any) => {
       info.readPreference,
     )
     readCache.start(readCacheOptions.redis)
+    const cache = readCache
+    // db-mongodb's connect hands it mongoose's client as soon as it is open (before it drops the
+    // database or runs migrations)
+    Object.defineProperty(adapter, readCacheWatcherKey, {
+      configurable: true,
+      value: (client: unknown) => cache.watchNodeClient(client),
+    })
   }
   const lane: DriverLane = {
     binding,
@@ -257,9 +264,16 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const eager = eagerReason(this, resolveDbMongodbMongoose())
     if (eager) {
       connects[`eager: ${eager}`] = (connects[`eager: ${eager}`] ?? 0) + 1
-      const [, eagerLane] = await Promise.all([upstreamConnect.apply(this, args), createLane(this)])
-      // the read cache sees mongoose's writes through its client's command monitoring
-      eagerLane?.readCache?.watchNodeClient(this.connection?.getClient?.())
+      let eagerLane: DriverLane | undefined
+      if (this.readCache) {
+        // the read cache (and its watcher of mongoose's writes) exists before upstream's connect
+        // writes anything (PAYLOAD_DROP_DATABASE, prodMigrations)
+        eagerLane = await createLane(this)
+        await upstreamConnect.apply(this, args)
+        eagerLane?.readCache?.watchNodeClient(this.connection?.getClient?.())
+      } else {
+        ;[, eagerLane] = await Promise.all([upstreamConnect.apply(this, args), createLane(this)])
+      }
       if (isVersionsIndexOn && eagerLane) {
         await awaitVersionsIndexes({ adapter: this, lane: eagerLane })
       }
@@ -281,7 +295,10 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const lane = lanes.get(this)
     if (lane) {
       lanes.delete(this)
-      lane.readCache?.close()
+      if (lane.readCache) {
+        delete this[readCacheWatcherKey]
+        await lane.readCache.close()
+      }
       await lane.binding.close(lane.clientID)
       // closes the (maybe never opened) mongoose connection without opening it
       return upstreamDestroy.apply(lane.view, args)

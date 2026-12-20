@@ -10,21 +10,29 @@
  * Invalidation is per collection, by generation counters:
  *
  * - every write the adapter's Node driver client (mongoose) sends is seen through its command
- *   monitoring (`monitorCommands`, set by the adapter's `connect` when the cache is configured),
- *   when it starts and when it ends; a write inside a transaction also when its transaction commits
- *   (again at both ends),
+ *   monitoring (`monitorCommands`, set by the adapter's `connect` when the cache is configured; the
+ *   listeners are attached as soon as the connection is open, before `connect` drops the database
+ *   or runs migrations), when it starts and when it ends; a write inside a transaction also when
+ *   its transaction commits (again at both ends),
  * - every command of the Rust client (lane writes, fused writes, Rust-owned transactions and their
  *   commits) is noted in Rust (crates/payload-mongo-driver/src/written.rs) and taken before every
  *   lookup / fill and after every engine call settles,
- * - writes of other processes arrive through Redis pub/sub (each write is published once it ended;
- *   a commit too), and drop this process's entries of those collections.
+ * - writes of other processes arrive through Redis.
+ *
+ * Redis carries every write that ended (a commit too) twice: one script increments the database's
+ * write epoch (`payload:read-cache:<db>:epoch`) and publishes the epoch with the collections on
+ * `payload:read-cache:<db>`. Subscribers drop their entries of those collections when the message
+ * arrives (pub/sub latency). Every `pollMs` each process also reads the epoch: an increment whose
+ * message did not arrive within `graceMs` (lost: a silent subscriber drop, a restart) clears the
+ * whole cache. A write this process could not publish stays pending and is retried every `pollMs`
+ * and flushed by `close()`. The cache is off and empty unless the publisher is ready, the
+ * subscription confirmed (a heartbeat pings it every `heartbeatMs`) and the epoch was read within
+ * `leaseMs`: a process that cannot see Redis stops serving within `leaseMs`.
  *
  * A read records its collections' generations when it starts and fills only when they are
  * unchanged once it settled, so a result read concurrently with a write is never kept. Reads in a
- * transaction (a mongoose session or a Rust-owned transaction) bypass the cache. While Redis is
- * unreachable (either connection down, or the subscription not confirmed) the cache is off and
- * empty: nothing is served that another process may have changed meanwhile; writes this process
- * could not publish are followed by a flush-everything message once Redis is back.
+ * transaction (a mongoose session or a Rust-owned transaction) bypass the cache, as do reads of
+ * the jobs collection (time-keyed polling queries that never repeat).
  *
  * Hits settle through the engine's settle port (`mongoDriverSettle`), the path every lane result
  * takes: a hit reaches its caller in its own macrotask, like a lane result, never synchronously or
@@ -48,6 +56,22 @@ export type ReadCacheOptions = {
 
 export const defaultMaxBytes = 128 * 1024 * 1024
 
+/**
+ * Timings (mutable for tests). `pollMs`: the epoch poll (measured ~0.6-0.8 ms of CPU per poll on
+ * an idle, throttled process: 100 ms costs < 1% of a core); `graceMs`: how long an epoch increment
+ * may wait for its message; `leaseMs`: how long after the last successful poll the cache serves;
+ * `heartbeatMs`: the subscriber ping; `closeMs`: how long `close()` waits to flush pending writes;
+ * `secondaryLagMs`: see `isLagging`.
+ */
+export const readCacheTuning = {
+  closeMs: 3_000,
+  graceMs: 25,
+  heartbeatMs: 1_000,
+  leaseMs: 1_000,
+  pollMs: 100,
+  secondaryLagMs: 5_000,
+}
+
 export type ReadMethod = 'aggregate' | 'aggregateRaw' | 'count' | 'findOne' | 'paginate'
 
 type Value = string | Uint8Array
@@ -64,20 +88,23 @@ type Entry = {
 /** Every collection: a `$out` / `$merge` stage, `dropDatabase`, an unknown command. */
 const ALL = '*'
 
+/**
+ * Collections Payload itself reads with time-keyed queries (the jobs runner's `waitUntil` /
+ * processing filters) and writes on every run: caching them only churns the cache.
+ */
+const uncachedCollections = new Set(['payload-jobs'])
+
 /** Commands that change no document (crates/payload-mongo-driver/src/written.rs `READS`). */
 const readCommands = new Set([
   'abortTransaction',
   'buildInfo',
-  'collMod',
   'collStats',
   'commitTransaction',
   'connectionStatus',
   'count',
-  'create',
   'createIndexes',
   'dbStats',
   'distinct',
-  'dropIndexes',
   'endSessions',
   'explain',
   'find',
@@ -96,9 +123,12 @@ const readCommands = new Set([
   'saslStart',
   'serverStatus',
 ])
+/** Commands that change the collection they name (written.rs `WRITES`). */
 const writeCommands = new Set([
+  'collMod',
   'delete',
   'drop',
+  'dropIndexes',
   'findAndModify',
   'findandmodify',
   'insert',
@@ -109,16 +139,34 @@ const hasOutStage = (pipeline: unknown) =>
   !Array.isArray(pipeline) ||
   pipeline.some((stage) => stage == null || '$out' in stage || '$merge' in stage)
 
-/** What a Node driver command may change: `undefined` nothing, `ALL`, or its collection. */
-export const touchedBy = (name: string, command: Any): string | undefined => {
+/**
+ * What a Node driver command may change: `undefined` nothing, `[ALL]`, or its collections
+ * (`bulkWrite`: every `nsInfo` namespace; `create`: a view's name).
+ */
+export const touchedBy = (name: string, command: Any): string[] | undefined => {
   if (name === 'aggregate') {
-    return hasOutStage(command.pipeline) ? ALL : undefined
+    return hasOutStage(command.pipeline) ? [ALL] : undefined
+  }
+  if (name === 'create') {
+    return command.viewOn === undefined && command.pipeline === undefined
+      ? undefined
+      : typeof command.create === 'string'
+        ? [command.create]
+        : [ALL]
+  }
+  if (name === 'bulkWrite') {
+    const names = (Array.isArray(command.nsInfo) ? command.nsInfo : []).map((info: Any) =>
+      typeof info?.ns === 'string' && info.ns.includes('.')
+        ? info.ns.slice(info.ns.indexOf('.') + 1)
+        : ALL,
+    )
+    return names.length > 0 ? names : [ALL]
   }
   if (readCommands.has(name)) {
     return undefined
   }
   const collection = command[name]
-  return writeCommands.has(name) && typeof collection === 'string' ? collection : ALL
+  return writeCommands.has(name) && typeof collection === 'string' ? [collection] : [ALL]
 }
 
 /**
@@ -168,11 +216,25 @@ export const pipelineCollections = (pipeline: unknown, into: Set<string>): boole
 
 const isBail = (value: Value) => typeof value === 'string' && value.charCodeAt(0) === 33 /* ! */
 
-const valueBytes = (value: Value) => (typeof value === 'string' ? value.length : value.byteLength)
+/** A string's heap size: one byte per char when every char is Latin-1, else two. */
+const valueBytes = (value: Value) =>
+  typeof value !== 'string'
+    ? value.byteLength
+    : /[\u0100-\uffff]/.test(value)
+      ? value.length * 2
+      : value.length
+
+/** A value as cached / handed out: bytes are copied (js-bson `Binary` values view them). */
+const own = (value: Value): Value => (typeof value === 'string' ? value : value.slice())
 
 /** ioredis, as packages/kv-redis (Payload's Redis KV adapter) depends on it. */
 const redisClass = () =>
   createRequire(new URL('../../../kv-redis/package.json', import.meta.url))('ioredis').Redis
+
+/** Increments the epoch and publishes it with the message (one atomic step). */
+const publishScript = `local e = redis.call('INCR', KEYS[1])
+redis.call('PUBLISH', ARGV[1], e .. '\\n' .. ARGV[2])
+return e`
 
 /** The read caches of this process (the Rust notes are per client, taken for each). */
 const caches = new Set<ReadCache>()
@@ -200,12 +262,10 @@ const takeAllWrites = () => {
 
 let podCounter = 0
 
-/**
- * With a read preference other than `primary`, a read may be served by a secondary that has not
- * applied a write yet: such reads do not fill for this long after a write to one of their
- * collections (a lagging secondary's result would otherwise stay cached until the next write).
- */
-export const secondaryLagMs = 5_000
+const delay = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms).unref?.()
+  })
 
 export class ReadCache {
   private bytes = 0
@@ -213,22 +273,35 @@ export class ReadCache {
   private readonly entries = new Map<string, Entry>()
   /** bumped whenever the cache is cleared / turned off: fills started before it are dropped */
   private epoch = 0
+  /** Redis write epochs at or below it are accounted for (or the cache was cleared since) */
+  private epochBase = -1
+  private readonly epochKey: string
   private readonly gens = new Map<string, number>()
+  private heartbeat?: ReturnType<typeof setInterval>
+  private isClosed = false
+  private isFlushing = false
   private isNodeWatched = false
   private isPublisherReady = false
   private isSubscribed = false
+  /** the time of the latest successful epoch poll (`performance.now()`) */
+  private lastPollAt = -Infinity
   /** reads may come from secondaries: the time of each collection's latest write (`ALL`: any) */
   private readonly lastWrites?: Map<string, number>
   private readonly maxBytes: number
-  private mustPublishAll = false
   /** Node driver writes in flight: request id -> what they may change */
-  private readonly nodeRequests = new Map<number, { touched: string; txn?: string }>()
+  private readonly nodeRequests = new Map<number, { touched: string[]; txn?: string }>()
   /** Node driver transactions' writes: session id + txnNumber -> what they may change */
   private readonly nodeTxns = new Map<string, Set<string>>()
+  /** the watched Node driver client and its listeners */
+  private nodeWatch?: { client: Any; listeners: [string, (event: Any) => void][] }
+  /** writes not published yet (`ALL` in it: every collection) */
+  private readonly pending = new Set<string>()
   private readonly podID: string
+  private poller?: ReturnType<typeof setInterval>
   private publisher: Any
+  /** Redis write epochs whose message arrived (or that this process published), above the base */
+  private readonly received = new Set<number>()
   private subscriber: Any
-  private readonly watched = new WeakSet<object>()
 
   isActive = false
 
@@ -240,7 +313,9 @@ export class ReadCache {
     fills: 0,
     hits: 0,
     invalidations: 0,
+    lostMessages: 0,
     misses: 0,
+    published: 0,
     received: 0,
   }
 
@@ -256,6 +331,7 @@ export class ReadCache {
     }
     this.maxBytes = Math.max(0, Number(options.maxBytes ?? defaultMaxBytes) || 0)
     this.channel = `payload:read-cache:${database}`
+    this.epochKey = `${this.channel}:epoch`
     this.podID = `${process.pid}.${Date.now().toString(36)}.${(podCounter++).toString(36)}.${Math.random().toString(36).slice(2)}`
     caches.add(this)
     binding.trackWrites!(true)
@@ -286,6 +362,25 @@ export class ReadCache {
     this.epoch++
   }
 
+  /** Checks the epochs up to `polled`: all accounted for, or the cache is cleared. */
+  private explain(polled: number) {
+    if (polled < this.epochBase || polled - this.epochBase > 10_000) {
+      // the key was reset (a Redis restart / flush), or far too much to account for
+      this.lostEpochs(polled)
+      return
+    }
+    for (let epoch = this.epochBase + 1; epoch <= polled; epoch++) {
+      if (!this.received.has(epoch)) {
+        return false
+      }
+    }
+    for (let epoch = this.epochBase + 1; epoch <= polled; epoch++) {
+      this.received.delete(epoch)
+    }
+    this.epochBase = polled
+    return true
+  }
+
   private fill(key: string, entry: Entry) {
     if (entry.bytes > this.maxBytes / 4) {
       this.stats.dropped++
@@ -307,14 +402,59 @@ export class ReadCache {
     }
   }
 
+  /** Publishes the pending writes (retried by the poll while Redis is unreachable). */
+  private flush() {
+    if (this.pending.size === 0 || this.isFlushing || !this.isPublisherReady) {
+      return Promise.resolve()
+    }
+    const names = this.pending.has(ALL) ? [ALL] : [...this.pending]
+    this.pending.clear()
+    this.isFlushing = true
+    return this.publisher
+      .eval(publishScript, 1, this.epochKey, this.channel, `${this.podID}\n${names.join('\n')}`)
+      .then(
+        (epoch: number) => {
+          this.stats.published++
+          this.received.add(Number(epoch))
+        },
+        () => {
+          for (const name of names) {
+            this.pending.add(name)
+          }
+        },
+      )
+      .finally(() => {
+        this.isFlushing = false
+        if (this.pending.size > 0 && this.isPublisherReady) {
+          return this.flush()
+        }
+      })
+  }
+
   private gen(name: string) {
     return this.gens.get(name) ?? 0
   }
 
-  /** Whether a secondary may not have applied the latest write to one of `names` yet. */
-  private isLagging(names: readonly string[]) {
-    const since = Date.now() - secondaryLagMs
+  /**
+   * With a read preference other than `primary`, a read may be served by a secondary that has not
+   * applied a write yet: a read that started within `secondaryLagMs` of a write to one of its
+   * collections (or of the cache turning on, when earlier writes are unknown) does not fill.
+   */
+  private isLagging(names: readonly string[], startedAt: number) {
+    const since = startedAt - readCacheTuning.secondaryLagMs
     return [ALL, ...names].some((name) => (this.lastWrites!.get(name) ?? 0) > since)
+  }
+
+  private isServing() {
+    return this.isActive && performance.now() - this.lastPollAt <= readCacheTuning.leaseMs
+  }
+
+  /** Epochs went missing: drop everything, account for them. */
+  private lostEpochs(polled: number) {
+    this.stats.lostMessages++
+    this.bump([ALL])
+    this.received.clear()
+    this.epochBase = polled
   }
 
   private onCommandEnded(event: Any) {
@@ -323,9 +463,8 @@ export class ReadCache {
       return
     }
     this.nodeRequests.delete(event.requestId)
-    const names = request.touched.split('\u0000')
-    this.bump(names)
-    this.publish(names.includes(ALL) ? ALL : names)
+    this.bump(request.touched)
+    this.publish(request.touched)
     if (request.txn !== undefined && event.reply !== undefined && event.failure === undefined) {
       // committed
       this.nodeTxns.delete(request.txn)
@@ -349,14 +488,14 @@ export class ReadCache {
       }
       const names = [...touched]
       this.bump(names)
-      this.nodeRequests.set(requestId, { touched: names.join('\u0000'), txn })
+      this.nodeRequests.set(requestId, { touched: names, txn })
       return
     }
     const touched = touchedBy(commandName, command)
     if (touched === undefined) {
       return
     }
-    this.bump([touched])
+    this.bump(touched)
     this.nodeRequests.set(requestId, { touched })
     if (txn !== undefined && command.autocommit === false) {
       let names = this.nodeTxns.get(txn)
@@ -364,28 +503,68 @@ export class ReadCache {
         names = new Set()
         this.nodeTxns.set(txn, names)
       }
-      names.add(touched)
+      for (const name of touched) {
+        names.add(name)
+      }
     }
   }
 
-  private publish(names: readonly string[] | typeof ALL) {
+  /** Reads the Redis write epoch: renews the lease, clears on epochs whose message got lost. */
+  private poll() {
+    void this.flush()
     if (!this.isPublisherReady) {
-      this.mustPublishAll = true
+      this.update()
       return
     }
-    const message = `${this.podID}\n${names === ALL ? ALL : names.join('\n')}`
-    this.publisher.publish(this.channel, message).catch(() => {
-      this.mustPublishAll = true
-    })
+    this.publisher.get(this.epochKey).then(
+      (text: null | string) => {
+        if (this.isClosed) {
+          return
+        }
+        const polled = Number(text ?? 0)
+        this.lastPollAt = performance.now()
+        if (!this.isActive) {
+          // turning on: the cache is empty, everything up to here is accounted for
+          this.received.clear()
+          this.epochBase = polled
+          this.update()
+          return
+        }
+        if (this.explain(polled) === false) {
+          // an epoch without its message: wait `graceMs` for it, then drop everything
+          void delay(readCacheTuning.graceMs).then(() => {
+            if (!this.isClosed && this.explain(polled) === false) {
+              this.lostEpochs(polled)
+            }
+          })
+        }
+      },
+      () => {
+        this.update()
+      },
+    )
+    this.update()
+  }
+
+  /** Records `names` as written: published now, or as soon as Redis is reachable. */
+  private publish(names: readonly string[]) {
+    for (const name of names) {
+      this.pending.add(name)
+    }
+    void this.flush()
   }
 
   private receive(message: string) {
-    const at = message.indexOf('\n')
-    if (at < 0 || message.slice(0, at) === this.podID) {
+    const [epochText, podID, ...names] = message.split('\n')
+    const epoch = Number(epochText)
+    if (Number.isFinite(epoch) && epoch > this.epochBase) {
+      this.received.add(epoch)
+    }
+    if (podID === this.podID || names.length === 0) {
       return
     }
     this.stats.received++
-    this.bump(message.slice(at + 1).split('\n'))
+    this.bump(names)
   }
 
   private remove(key: string, entry: Entry) {
@@ -393,27 +572,63 @@ export class ReadCache {
     this.bytes -= entry.bytes
   }
 
-  /** On only with Redis up (both connections, subscription confirmed) and mongoose watched. */
-  private update() {
-    const isActive = this.isPublisherReady && this.isSubscribed && this.isNodeWatched
-    if (isActive !== this.isActive) {
-      this.clear()
-      this.isActive = isActive
+  private unwatchNodeClient() {
+    const watch = this.nodeWatch
+    this.nodeWatch = undefined
+    for (const [event, listener] of watch?.listeners ?? []) {
+      watch!.client.off(event, listener)
     }
   }
 
-  close() {
+  /**
+   * Serves only with Redis up (publisher ready, subscription confirmed, epoch polled within the
+   * lease) and mongoose watched; turning on or off empties the cache.
+   */
+  private update() {
+    const isActive =
+      !this.isClosed &&
+      this.isPublisherReady &&
+      this.isSubscribed &&
+      this.isNodeWatched &&
+      performance.now() - this.lastPollAt <= readCacheTuning.leaseMs
+    if (isActive !== this.isActive) {
+      this.clear()
+      this.isActive = isActive
+      if (isActive && this.lastWrites) {
+        // writes made while the cache was off are unknown
+        this.lastWrites.set(ALL, Date.now())
+      }
+    }
+  }
+
+  /** Flushes the pending writes (waiting up to `closeMs` for Redis), then disconnects. */
+  async close() {
     caches.delete(this)
     if (caches.size === 0) {
       this.binding.trackWrites!(false)
       setAfterSettle(undefined)
+    } else {
+      this.takeWrites()
     }
-    this.isPublisherReady = false
-    this.isSubscribed = false
+    clearInterval(this.poller)
+    clearInterval(this.heartbeat)
+    this.unwatchNodeClient()
+    this.isClosed = true
     this.update()
+    const end = performance.now() + readCacheTuning.closeMs
+    while ((this.pending.size > 0 || this.isFlushing) && performance.now() < end) {
+      if (!this.isFlushing) {
+        void this.flush()
+      }
+      await delay(10)
+    }
+    this.nodeRequests.clear()
+    this.nodeTxns.clear()
     const { publisher, subscriber } = this
     this.publisher = this.subscriber = undefined
     for (const client of [publisher, subscriber]) {
+      client?.removeAllListeners?.()
+      client?.on?.('error', () => {})
       client?.disconnect?.()
     }
   }
@@ -431,7 +646,15 @@ export class ReadCache {
     call: () => Promise<T>,
   ): Promise<T> {
     this.takeWrites()
-    if (!this.isActive || collections === null || this.maxBytes === 0) {
+    if (!this.isServing()) {
+      this.update()
+    }
+    if (
+      !this.isServing() ||
+      collections === null ||
+      this.maxBytes === 0 ||
+      collections.some((name) => uncachedCollections.has(name))
+    ) {
       this.stats.bypassed++
       return call()
     }
@@ -446,7 +669,7 @@ export class ReadCache {
         this.entries.delete(key)
         this.entries.set(key, entry)
         this.stats.hits++
-        return this.binding.settle!({ value: entry.value }) as Promise<T>
+        return this.binding.settle!({ value: own(entry.value) }) as Promise<T>
       }
       this.remove(key, entry)
     }
@@ -454,21 +677,29 @@ export class ReadCache {
     const epoch = this.epoch
     const names = [...collections]
     const gens = names.map((name) => this.gen(name))
+    const startedAt = Date.now()
     const promise = call()
     promise.then(
       (value) => {
         this.takeWrites()
         if (
-          !this.isActive ||
+          !this.isServing() ||
           epoch !== this.epoch ||
           isBail(value) ||
           names.some((name, i) => this.gen(name) !== gens[i]) ||
-          (this.lastWrites !== undefined && this.isLagging(names))
+          (this.lastWrites !== undefined && this.isLagging(names, startedAt))
         ) {
           this.stats.dropped++
           return
         }
-        this.fill(key, { bytes: valueBytes(value) + key.length, epoch, gens, names, value })
+        const cached = own(value)
+        this.fill(key, {
+          bytes: valueBytes(cached) + key.length,
+          epoch,
+          gens,
+          names,
+          value: cached,
+        })
       },
       () => {},
     )
@@ -485,6 +716,7 @@ export class ReadCache {
     const options = {
       // a command while disconnected fails at once (never queued, never stale)
       enableOfflineQueue: false,
+      keepAlive: 1_000,
       maxRetriesPerRequest: 1,
     }
     const open = () =>
@@ -496,11 +728,7 @@ export class ReadCache {
     subscriber.on('error', () => {})
     publisher.on('ready', () => {
       this.isPublisherReady = true
-      if (this.mustPublishAll) {
-        this.mustPublishAll = false
-        this.publish(ALL)
-      }
-      this.update()
+      this.poll()
     })
     for (const event of ['close', 'end', 'reconnecting']) {
       publisher.on(event, () => {
@@ -517,7 +745,7 @@ export class ReadCache {
         () => {
           if (subscriber.status === 'ready') {
             this.isSubscribed = true
-            this.update()
+            this.poll()
           }
         },
         () => {},
@@ -528,6 +756,29 @@ export class ReadCache {
         this.receive(message)
       }
     })
+    this.poller = setInterval(() => this.poll(), readCacheTuning.pollMs)
+    this.poller.unref?.()
+    // a subscriber whose connection died silently answers no ping: reconnect it
+    this.heartbeat = setInterval(() => {
+      if (!this.isSubscribed) {
+        return
+      }
+      let isAnswered = false
+      subscriber.ping().then(
+        () => {
+          isAnswered = true
+        },
+        () => {},
+      )
+      void delay(readCacheTuning.heartbeatMs).then(() => {
+        if (!isAnswered && this.subscriber === subscriber && this.isSubscribed) {
+          this.isSubscribed = false
+          this.update()
+          subscriber.disconnect(true)
+        }
+      })
+    }, readCacheTuning.heartbeatMs)
+    this.heartbeat.unref?.()
   }
 
   /** Takes the Rust client's notes (written.rs): bumps and publishes them. */
@@ -538,26 +789,33 @@ export class ReadCache {
     }
     const names: string[] = notes === ALL ? [ALL] : JSON.parse(notes)
     this.bump(names)
-    this.publish(names.includes(ALL) ? ALL : names)
+    this.publish(names)
   }
 
   /**
-   * Watches the writes of mongoose's client (its command monitoring). A client without
-   * `monitorCommands` (a connection the adapter did not open) keeps the cache off.
+   * Watches the writes of mongoose's client (its command monitoring), replacing the client watched
+   * before (a reconnect). A client without `monitorCommands` (a connection the adapter did not
+   * open) keeps the cache off.
    */
   watchNodeClient(client: Any) {
-    if (!client || this.watched.has(client)) {
+    if (!client || this.nodeWatch?.client === client || this.isClosed) {
       return
     }
+    this.unwatchNodeClient()
     if (client.options?.monitorCommands !== true) {
       this.isNodeWatched = false
       this.update()
       return
     }
-    this.watched.add(client)
-    client.on('commandStarted', (event: Any) => this.onCommandStarted(event))
-    client.on('commandSucceeded', (event: Any) => this.onCommandEnded(event))
-    client.on('commandFailed', (event: Any) => this.onCommandEnded(event))
+    const listeners: [string, (event: Any) => void][] = [
+      ['commandStarted', (event) => this.onCommandStarted(event)],
+      ['commandSucceeded', (event) => this.onCommandEnded(event)],
+      ['commandFailed', (event) => this.onCommandEnded(event)],
+    ]
+    for (const [event, listener] of listeners) {
+      client.on(event, listener)
+    }
+    this.nodeWatch = { client, listeners }
     this.isNodeWatched = true
     this.update()
   }
@@ -578,6 +836,12 @@ export const readCacheOptionsOf = (
   }
   return options
 }
+
+/**
+ * The key under which the engine hands the adapter's `connect` the read cache's watcher of the
+ * mongoose client (db-mongodb connect.ts calls it as soon as the connection is open).
+ */
+export const readCacheWatcherKey = Symbol.for('payload.mongo.readCacheWatcher')
 
 /** The collections a lane read touches: its own and its pipeline's (`null`: not cacheable). */
 export const readCollections = (args: Record<string, unknown>): null | string[] => {

@@ -71,16 +71,13 @@ pub fn is_on() -> bool {
 const READS: &[&str] = &[
   "abortTransaction",
   "buildInfo",
-  "collMod",
   "collStats",
   "commitTransaction",
   "connectionStatus",
   "count",
-  "create",
   "createIndexes",
   "dbStats",
   "distinct",
-  "dropIndexes",
   "endSessions",
   "explain",
   "find",
@@ -99,11 +96,38 @@ const READS: &[&str] = &[
 ];
 
 /// Commands that change the documents of the collection they name.
-const WRITES: &[&str] = &["delete", "drop", "findAndModify", "findandmodify", "insert", "update"];
+const WRITES: &[&str] = &["collMod", "delete", "drop", "dropIndexes", "findAndModify", "findandmodify", "insert", "update"];
 
-fn classify(name: &str, collection: Option<&str>, has_out: impl FnOnce() -> bool) -> Touched {
+/// The collection of a namespace (`<database>.<collection>`).
+fn namespace_collection(ns: &str) -> Option<&str> {
+  ns.split_once('.').map(|(_, collection)| collection)
+}
+
+/// What the parts of a command besides its name tell: `bulkWrite`'s `nsInfo` namespaces, whether
+/// `create` makes a view, whether an `aggregate` writes.
+struct Shape<'a> {
+  namespaces: Option<Vec<Option<&'a str>>>,
+  is_view: bool,
+  has_out: bool,
+}
+
+fn classify<'a>(name: &str, collection: Option<&str>, shape: impl FnOnce() -> Shape<'a>) -> Touched {
   if name == "aggregate" {
-    return if has_out() { Touched::every() } else { Touched::default() };
+    return if shape().has_out { Touched::every() } else { Touched::default() };
+  }
+  if name == "create" {
+    return match collection {
+      _ if !shape().is_view => Touched::default(),
+      Some(collection) => Touched::collection(collection),
+      None => Touched::every(),
+    };
+  }
+  if name == "bulkWrite" {
+    let namespaces = shape().namespaces.unwrap_or_default();
+    if namespaces.is_empty() || namespaces.iter().any(Option::is_none) {
+      return Touched::every();
+    }
+    return Touched { all: false, names: namespaces.into_iter().flatten().map(str::to_string).collect() };
   }
   if READS.contains(&name) {
     return Touched::default();
@@ -122,14 +146,23 @@ pub fn of_raw(command: &RawDocument) -> Touched {
   let Some(Ok((name, value))) = command.into_iter().next() else {
     return Touched::every();
   };
-  classify(name, value.as_str(), || {
-    command.get_array("pipeline").ok().is_none_or(|pipeline| {
+  classify(name, value.as_str(), || Shape {
+    namespaces: command.get_array("nsInfo").ok().map(|infos| {
+      infos
+        .into_iter()
+        .map(|info| {
+          info.ok().and_then(|info| info.as_document()).and_then(|info| info.get_str("ns").ok()).and_then(namespace_collection)
+        })
+        .collect()
+    }),
+    is_view: command.get("viewOn").ok().flatten().is_some() || command.get("pipeline").ok().flatten().is_some(),
+    has_out: command.get_array("pipeline").ok().is_none_or(|pipeline| {
       pipeline.into_iter().any(|stage| {
         stage.ok().and_then(|stage| stage.as_document()).is_none_or(|stage| {
           stage.into_iter().any(|entry| entry.is_ok_and(|(key, _)| key == "$out" || key == "$merge"))
         })
       })
-    })
+    }),
   })
 }
 
@@ -141,12 +174,19 @@ pub fn of_document(command: &Document) -> Touched {
   let Some((name, value)) = command.iter().next() else {
     return Touched::every();
   };
-  classify(name, value.as_str(), || {
-    command.get_array("pipeline").map_or(true, |pipeline| {
+  classify(name, value.as_str(), || Shape {
+    namespaces: command.get_array("nsInfo").ok().map(|infos| {
+      infos
+        .iter()
+        .map(|info| info.as_document().and_then(|info| info.get_str("ns").ok()).and_then(namespace_collection))
+        .collect()
+    }),
+    is_view: command.contains_key("viewOn") || command.contains_key("pipeline"),
+    has_out: command.get_array("pipeline").map_or(true, |pipeline| {
       pipeline.iter().any(|stage| {
         stage.as_document().is_none_or(|stage| stage.contains_key("$out") || stage.contains_key("$merge"))
       })
-    })
+    }),
   })
 }
 
@@ -192,6 +232,19 @@ mod tests {
     assert_eq!(raw(doc! { "aggregate": "posts", "pipeline": [{ "$out": "x" }] }), Touched::every());
     assert_eq!(of_document(&doc! { "aggregate": "p", "pipeline": [{ "$merge": "x" }] }), Touched::every());
     assert_eq!(of_document(&doc! { "dropDatabase": 1 }), Touched::every());
+    // DDL that changes what reads return
+    assert_eq!(raw(doc! { "collMod": "posts", "validator": {} }), Touched::collection("posts"));
+    assert_eq!(raw(doc! { "dropIndexes": "posts", "index": "*" }), Touched::collection("posts"));
+    assert_eq!(raw(doc! { "create": "posts" }), Touched::default());
+    assert_eq!(raw(doc! { "create": "v", "viewOn": "posts", "pipeline": [] }), Touched::collection("v"));
+    assert_eq!(of_document(&doc! { "create": "v", "viewOn": "posts" }), Touched::collection("v"));
+    // merged fused writes: the namespaces they name, not every collection
+    let bulk = doc! { "bulkWrite": 1, "ops": [], "nsInfo": [{ "ns": "db.posts" }, { "ns": "db._posts_versions" }] };
+    let both = Touched { all: false, names: BTreeSet::from(["posts".to_string(), "_posts_versions".to_string()]) };
+    assert_eq!(raw(bulk.clone()), both);
+    assert_eq!(of_document(&bulk), both);
+    assert_eq!(raw(doc! { "bulkWrite": 1, "ops": [] }), Touched::every());
+    assert_eq!(raw(doc! { "bulkWrite": 1, "nsInfo": [{ "ns": "nodot" }] }), Touched::every());
     assert_eq!(raw(doc! { "renameCollection": "a.b", "to": "a.c" }), Touched::every());
     note(7, &Touched::collection("a"));
     note(7, &Touched::collection("b"));

@@ -274,7 +274,9 @@ export function mongooseAdapter({
   prodMigrations,
   readCache = process.env.PAYLOAD_MONGO_READ_CACHE
     ? {
-        maxBytes: Number(process.env.PAYLOAD_MONGO_READ_CACHE_MAX_BYTES) || undefined,
+        maxBytes: process.env.PAYLOAD_MONGO_READ_CACHE_MAX_BYTES
+          ? Number(process.env.PAYLOAD_MONGO_READ_CACHE_MAX_BYTES)
+          : undefined,
         redis: process.env.PAYLOAD_MONGO_READ_CACHE,
       }
     : undefined,

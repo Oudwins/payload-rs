@@ -17,6 +17,7 @@ import type { CollectionConfig, GlobalConfig, Payload } from 'payload'
 
 import { mongooseAdapter } from '@payloadcms/db-mongodb'
 import { createHook } from 'node:async_hooks'
+import { createRequire } from 'node:module'
 import net from 'node:net'
 import {
   buildConfig,
@@ -33,6 +34,10 @@ import {
   mongoUrlFor,
 } from '../../../packages/engine-rs/scripts/mongo/mongoDatabases.mjs'
 import { getDriverLane } from '../../../packages/engine-rs/src/mongo-driver/index.js'
+import {
+  readCacheTuning,
+  touchedBy,
+} from '../../../packages/engine-rs/src/mongo-driver/readCache.js'
 
 if (process.env.PAYLOAD_ENGINE) {
   throw new Error('readCache.int.spec.ts runs the default engine: unset PAYLOAD_ENGINE')
@@ -118,23 +123,67 @@ const newDatabase = () => {
   return name
 }
 
+const users: CollectionConfig = {
+  slug: 'users',
+  auth: true,
+  fields: [],
+}
+
 const start = async ({
   database = newDatabase(),
   drop = true,
+  env = {},
+  logs,
+  prodMigrations,
   readCache,
+  readPreference,
 }: {
   database?: string
   drop?: boolean
-  readCache?: { maxBytes?: number; redis: string } | false
+  /** environment variables set while the instance starts */
+  env?: Record<string, string>
+  /** collects the instance's log lines */
+  logs?: string[]
+  prodMigrations?: { down: () => Promise<void>; name: string; up: (args: any) => Promise<void> }[]
+  /** `'env'`: from PAYLOAD_MONGO_READ_CACHE */
+  readCache?: 'env' | { maxBytes?: number; redis: string } | false
+  readPreference?: string
 }) => {
+  const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]))
+  Object.assign(process.env, env)
+  const restoreEnv = () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) {
+        delete process.env[key]
+      } else {
+        process.env[key] = value
+      }
+    }
+  }
   const config = await buildConfig({
-    collections: [authors, posts],
+    collections: [authors, posts, users],
     db: mongooseAdapter({
+      ...(readPreference ? { connectOptions: { readPreference } as any } : {}),
       ensureIndexes: true,
-      readCache: readCache === false ? undefined : (readCache ?? { redis: redisURL! }),
+      prodMigrations,
+      ...(readCache === 'env'
+        ? {}
+        : { readCache: readCache === false ? undefined : (readCache ?? { redis: redisURL! }) }),
       url: mongoUrlFor(database),
     }),
     globals: [settings],
+    ...(logs
+      ? {
+          logger: {
+            destination: {
+              write: (line: string) => {
+                logs.push(line)
+              },
+            },
+            options: {},
+          } as any,
+        }
+      : {}),
     jobs: {
       deleteJobOnComplete: false,
       tasks: [
@@ -155,12 +204,82 @@ const start = async ({
     instances.push(payload)
     return { database, payload }
   } finally {
+    restoreEnv()
     if (previousDrop === undefined) {
       delete process.env.PAYLOAD_DROP_DATABASE
     } else {
       process.env.PAYLOAD_DROP_DATABASE = previousDrop
     }
   }
+}
+
+/** Destroys `payload` now (instead of after the test). */
+const destroy = async (payload: Payload) => {
+  instances.splice(instances.indexOf(payload), 1)
+  await payload.destroy()
+}
+
+/**
+ * A TCP proxy to the test Redis that the test can cut (connections closed, new ones refused) or
+ * freeze (connections stay open, nothing passes: a silent drop).
+ */
+const redisProxy = async () => {
+  const target = new URL(redisURL!)
+  const sockets = new Set<net.Socket>()
+  let isCut = false
+  let isFrozen = false
+  const server = net.createServer((client) => {
+    if (isCut) {
+      client.destroy()
+      return
+    }
+    const upstream = net.connect(Number(target.port || 6379), target.hostname)
+    sockets.add(client).add(upstream)
+    client.on('data', (data) => !isFrozen && upstream.write(data))
+    upstream.on('data', (data) => !isFrozen && client.write(data))
+    const close = () => {
+      client.destroy()
+      upstream.destroy()
+      sockets.delete(client)
+      sockets.delete(upstream)
+    }
+    client.on('error', close).on('close', close)
+    upstream.on('error', close).on('close', close)
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const dropAll = () => {
+    for (const socket of sockets) {
+      socket.destroy()
+    }
+  }
+  return {
+    close: async () => {
+      isCut = true
+      dropAll()
+      await new Promise((resolve) => server.close(resolve))
+    },
+    cut: () => {
+      isCut = true
+      dropAll()
+    },
+    freeze: () => {
+      isFrozen = true
+    },
+    restore: () => {
+      isCut = false
+      isFrozen = false
+      // frozen connections lost bytes: start over
+      dropAll()
+    },
+    url: `redis://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+  }
+}
+
+/** A plain Redis client (raw epoch increments: a message that never arrives). */
+const rawRedis = () => {
+  const require = createRequire(import.meta.url)
+  const { Redis } = require('../../../packages/kv-redis/node_modules/ioredis')
+  return new Redis(redisURL!)
 }
 
 const cacheOf = (payload: Payload) => {
@@ -435,14 +554,47 @@ describe.skipIf(!redisURL)('driver lane read cache', () => {
     const joinedDocs = (await joined()).docs[0]!.posts!.docs!
     expect(joinedDocs).toHaveLength(2)
 
-    // jobs (the driver lane's own writes) and preferences
+    // the driver lane's own writes (preferences; jobs are written the same way, but their
+    // time-keyed reads are never cached)
+    const preferences = dbFind(payload, 'payload-preferences', { sort: 'key' })
+    await hitTwice(payload, preferences)
+    await payload.db.create({
+      collection: 'payload-preferences',
+      data: {
+        key: 'k',
+        user: { relationTo: 'users', value: '0123456789abcdef01234567' },
+        value: { a: 1 },
+      },
+      req: {},
+    })
+    expect((await preferences()).totalDocs).toBe(1)
     const jobs = dbFind(payload, 'payload-jobs', { sort: 'createdAt' })
-    await hitTwice(payload, jobs)
+    const bypassed = cacheOf(payload).stats.bypassed
+    await jobs()
+    expect(cacheOf(payload).stats.bypassed).toBe(bypassed + 1)
     await payload.jobs.queue({ input: {}, overrideAccess: true, task: 'noop' as any })
     expect((await jobs()).totalDocs).toBe(1)
-    await hitTwice(payload, jobs)
     await payload.jobs.run({ overrideAccess: true })
     expect((await jobs()).docs[0]?.completedAt).toBeTruthy()
+
+    // a client-level bulkWrite (one command for several namespaces) drops those namespaces only
+    const database = payload.db.connection.name
+    // (authors joins posts: a collection that does not read posts)
+    const otherRead = () => payload.db.findGlobal({ slug: 'settings', where: {} })
+    await hitTwice(payload, otherRead)
+    await hitTwice(payload, find)
+    await payload.db.connection.getClient().bulkWrite([
+      {
+        filter: {},
+        name: 'updateMany',
+        namespace: `${database}.posts`,
+        update: { $set: { tag: 'client bulk' } },
+      },
+    ])
+    expect((await find()).docs.every((doc) => doc.tag === 'client bulk')).toBe(true)
+    const hits = cacheOf(payload).stats.hits
+    await otherRead()
+    expect(cacheOf(payload).stats.hits).toBe(hits + 1)
 
     // raw writes on the adapter's models (migrations' path) and its connection
     await hitTwice(payload, find)
@@ -558,40 +710,18 @@ describe.skipIf(!redisURL)('driver lane read cache', () => {
   })
 
   it('turns off while Redis is unreachable, and back on empty', async () => {
-    // a TCP proxy to Redis that the test can cut
-    const target = new URL(redisURL!)
-    const sockets = new Set<net.Socket>()
-    let isCut = false
-    const proxy = net.createServer((client) => {
-      if (isCut) {
-        client.destroy()
-        return
-      }
-      const upstream = net.connect(Number(target.port || 6379), target.hostname)
-      sockets.add(client).add(upstream)
-      client.pipe(upstream).pipe(client)
-      const close = () => {
-        client.destroy()
-        upstream.destroy()
-      }
-      client.on('error', close).on('close', close)
-      upstream.on('error', close).on('close', close)
-    })
-    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve))
-    const proxyURL = `redis://127.0.0.1:${(proxy.address() as net.AddressInfo).port}`
+    const proxy = await redisProxy()
     try {
-      const { database, payload: a } = await start({ readCache: { redis: proxyURL } })
+      const { database, payload: a } = await start({ readCache: { redis: proxy.url } })
       const { payload: b } = await start({ database, drop: false })
       const cacheA = await active(a)
       const cacheB = await active(b)
       const post = await a.create({ collection: 'posts', data: { title: 'up' } })
       const find = dbFind(a, 'posts')
+      await quiet(cacheB)
       await hitTwice(a, find)
 
-      isCut = true
-      for (const socket of sockets) {
-        socket.destroy()
-      }
+      proxy.cut()
       await until(() => !cacheA.isActive, 'the cache to turn off')
       expect(cacheA.size().entries).toBe(0)
       // b writes; a must not serve its old entry (it has none, and does not fill while off)
@@ -602,24 +732,226 @@ describe.skipIf(!redisURL)('driver lane read cache', () => {
       expect(cacheA.stats.bypassed).toBeGreaterThan(bypassed)
       expect(cacheA.size().entries).toBe(0)
 
-      // a writes while it cannot publish: b is told to drop everything once a is back
+      // a writes while it cannot publish: the write stays pending and reaches b once a is back
       const findB = dbFind(b, 'posts')
       await hitTwice(b, findB)
       await a.update({ collection: 'posts', data: { title: 'a while down' }, id: post.id })
       const receivedB = cacheB.stats.received
-      isCut = false
+      proxy.restore()
       await active(a)
-      await until(() => cacheB.stats.received > receivedB, 'the flush to reach b')
+      await until(() => cacheB.stats.received > receivedB, 'the pending write to reach b')
       expect(titles(await findB())).toEqual(['a while down'])
       expect(titles(await find())).toEqual(['a while down'])
       await hitTwice(a, find)
     } finally {
-      isCut = true
-      for (const socket of sockets) {
-        socket.destroy()
-      }
-      await new Promise((resolve) => proxy.close(resolve))
+      await proxy.close()
     }
+  })
+
+  it('flushes the writes it could not publish when it closes', async () => {
+    const proxy = await redisProxy()
+    try {
+      const { database, payload: a } = await start({ readCache: { redis: proxy.url } })
+      const { payload: b } = await start({ database, drop: false })
+      await active(a)
+      const cacheB = await active(b)
+      const post = await b.create({ collection: 'posts', data: { title: 'before' } })
+      const findB = dbFind(b, 'posts')
+      await hitTwice(b, findB)
+      proxy.cut()
+      await until(() => !cacheOf(a).isActive, 'a to turn off')
+      // a short-lived writer: write, then destroy while Redis comes back
+      await a.db.updateOne({
+        collection: 'posts',
+        data: { title: 'written then closed' },
+        id: post.id,
+        req: {},
+      })
+      const receivedB = cacheB.stats.received
+      setTimeout(() => proxy.restore(), 200)
+      await destroy(a)
+      await until(() => cacheB.stats.received > receivedB, 'the flushed write to reach b')
+      expect(titles(await findB())).toEqual(['written then closed'])
+    } finally {
+      await proxy.close()
+    }
+  })
+
+  it('drops everything when an epoch increment arrives without its message', async () => {
+    const { payload } = await start({})
+    const cache = await active(payload)
+    await payload.create({ collection: 'posts', data: { title: 'x' } })
+    const find = dbFind(payload, 'posts')
+    await hitTwice(payload, find)
+    // another process's write whose message got lost (a silent subscriber drop, say)
+    const redis = rawRedis()
+    try {
+      const lost = cache.stats.lostMessages
+      const started = Date.now()
+      await redis.incr(`payload:read-cache:${payload.db.connection.name}:epoch`)
+      await until(() => cache.stats.lostMessages > lost, 'the lost message to be noticed')
+      expect(Date.now() - started).toBeLessThan(
+        2 * readCacheTuning.pollMs + readCacheTuning.graceMs + 200,
+      )
+      expect(cache.size().entries).toBe(0)
+      const misses = cache.stats.misses
+      await find()
+      expect(cache.stats.misses).toBe(misses + 1)
+    } finally {
+      redis.disconnect()
+    }
+  })
+
+  it('stops serving within the lease when Redis goes silent', async () => {
+    const proxy = await redisProxy()
+    try {
+      const { database, payload: a } = await start({ readCache: { redis: proxy.url } })
+      const { payload: b } = await start({ database, drop: false })
+      const cacheA = await active(a)
+      const post = await a.create({ collection: 'posts', data: { title: 'live' } })
+      const find = dbFind(a, 'posts')
+      await quiet(cacheA)
+      await hitTwice(a, find)
+      // no connection closes, nothing passes: only the lease and the heartbeat can tell
+      proxy.freeze()
+      const frozenAt = performance.now()
+      await b.update({ collection: 'posts', data: { title: 'unseen' }, id: post.id })
+      await until(() => {
+        void find()
+        return !cacheA.isActive
+      }, 'a to stop serving')
+      expect(performance.now() - frozenAt).toBeLessThan(
+        readCacheTuning.leaseMs + 2 * readCacheTuning.pollMs + 500,
+      )
+      expect(titles(await find())).toEqual(['unseen'])
+      proxy.restore()
+      await active(a)
+      expect(titles(await find())).toEqual(['unseen'])
+    } finally {
+      await proxy.close()
+    }
+  })
+
+  it('sees the migrations another instance runs while connecting', async () => {
+    const { database, payload: a } = await start({})
+    const cacheA = await active(a)
+    await a.create({ collection: 'posts', data: { title: 'before migration' } })
+    const find = dbFind(a, 'posts')
+    await hitTwice(a, find)
+    const received = cacheA.stats.received
+    await start({
+      database,
+      drop: false,
+      env: { NODE_ENV: 'production' },
+      prodMigrations: [
+        {
+          down: async () => {},
+          name: '20261220_rename',
+          // a raw write on the model, as migrations do
+          up: async ({ payload }) => {
+            await payload.db.collections.posts.updateMany({}, { $set: { title: 'migrated' } })
+          },
+        },
+      ],
+    })
+    await until(() => cacheA.stats.received > received, 'the migration to reach a')
+    expect(titles(await find())).toEqual(['migrated'])
+  })
+
+  it('does not fill secondary reads right after turning on or a write', async () => {
+    const lag = readCacheTuning.secondaryLagMs
+    readCacheTuning.secondaryLagMs = 400
+    const proxy = await redisProxy()
+    try {
+      const { payload } = await start({
+        readCache: { redis: proxy.url },
+        readPreference: 'nearest',
+      })
+      const cache = await active(payload)
+      await payload.create({ collection: 'posts', data: { title: 'x' } })
+      const find = dbFind(payload, 'posts')
+      const dropped = cache.stats.dropped
+      await find()
+      expect(cache.stats.dropped).toBe(dropped + 1)
+      await new Promise((resolve) => setTimeout(resolve, 450))
+      await hitTwice(payload, find)
+      // after a reconnect, writes made meanwhile are unknown: no fill for the lag again
+      proxy.cut()
+      await until(() => !cache.isActive, 'the cache to turn off')
+      proxy.restore()
+      await active(payload)
+      const droppedAgain = cache.stats.dropped
+      await find()
+      expect(cache.stats.dropped).toBe(droppedAgain + 1)
+    } finally {
+      readCacheTuning.secondaryLagMs = lag
+      await proxy.close()
+    }
+  })
+
+  it('classifies the commands that change data', () => {
+    expect(touchedBy('find', { find: 'posts' })).toBeUndefined()
+    expect(touchedBy('createIndexes', { createIndexes: 'posts' })).toBeUndefined()
+    expect(touchedBy('create', { create: 'posts' })).toBeUndefined()
+    expect(touchedBy('create', { create: 'v', pipeline: [], viewOn: 'posts' })).toEqual(['v'])
+    expect(touchedBy('collMod', { collMod: 'posts' })).toEqual(['posts'])
+    expect(touchedBy('dropIndexes', { dropIndexes: 'posts', index: '*' })).toEqual(['posts'])
+    expect(touchedBy('update', { update: 'posts' })).toEqual(['posts'])
+    expect(
+      touchedBy('bulkWrite', { bulkWrite: 1, nsInfo: [{ ns: 'db.posts' }, { ns: 'db.authors' }] }),
+    ).toEqual(['posts', 'authors'])
+    expect(touchedBy('bulkWrite', { bulkWrite: 1 })).toEqual(['*'])
+    expect(touchedBy('aggregate', { aggregate: 'posts', pipeline: [{ $out: 'x' }] })).toEqual(['*'])
+    expect(touchedBy('dropDatabase', { dropDatabase: 1 })).toEqual(['*'])
+  })
+
+  it('hands out a fresh copy of cached bytes and accounts real string bytes', async () => {
+    const { payload } = await start({})
+    const cache = await active(payload)
+    const args = new Uint8Array([1, 2, 3])
+    const read = () =>
+      cache.read('aggregateRaw', -1, args, ['bytes'], async () => new Uint8Array([7, 8, 9]))
+    const miss = await read()
+    miss[0] = 0
+    const hit = await read()
+    expect([...hit]).toEqual([7, 8, 9])
+    hit[1] = 0
+    expect([...(await read())]).toEqual([7, 8, 9])
+
+    const before = cache.size().bytes
+    const wide = '\u4e2d'.repeat(1000)
+    const text = () => cache.read('findOne', 1, args, ['wide'], async () => wide)
+    await text()
+    expect(await text()).toBe(wide)
+    expect(cache.size().bytes - before).toBeGreaterThanOrEqual(2000)
+  })
+
+  it('honours PAYLOAD_MONGO_READ_CACHE_MAX_BYTES=0 and cleans up when destroyed', async () => {
+    const { payload } = await start({
+      env: { PAYLOAD_MONGO_READ_CACHE: redisURL!, PAYLOAD_MONGO_READ_CACHE_MAX_BYTES: '0' },
+      readCache: 'env',
+    })
+    const cache = await active(payload)
+    await payload.create({ collection: 'posts', data: { title: 'x' } })
+    const find = dbFind(payload, 'posts')
+    await find()
+    await find()
+    expect(cache.stats.hits).toBe(0)
+    expect(cache.size().entries).toBe(0)
+    const client = payload.db.connection.getClient()
+    const listeners = client.listenerCount('commandStarted')
+    expect(listeners).toBeGreaterThan(0)
+    await destroy(payload)
+    expect(client.listenerCount('commandStarted')).toBe(listeners - 1)
+  })
+
+  it('warns when readCache is set without the Rust driver lane', async () => {
+    const { payload } = await start({ env: { PAYLOAD_MONGO_DRIVER: 'node' } })
+    expect(getDriverLane(payload.db)).toBeUndefined()
+    // (connect warned already; a reconnect warns again, observably)
+    const warn = vi.spyOn(payload.logger, 'warn')
+    await payload.db.connect!({ hotReload: true })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('readCache is set but not active'))
   })
 
   it('stays off when Redis is unreachable from the start', async () => {
