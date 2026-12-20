@@ -586,6 +586,49 @@ hook runs where upstream runs it.
   4. `replayJoins` (section 8), then the operation's rest: the `beforeRead` loops, `afterRead` per
      document, the `afterRead` loops, `buildAfterOperation`, as `find.ts` / `findByID.ts` /
      `count.ts` write them (`query` is the operation's `fullWhere`).
+- **Steps run in JS** (round 2): a collection `select` function (the hooked plan records it like a
+  hook, `select:function`) is called by upstream's `resolveSelect` (then `sanitizeSelect`) after
+  `beforeOperation`, where `find.ts` / `findByID.ts` call it; the request reads the select it
+  resolved (`isSelectTree`, else the exact lane). Without `overrideAccess` the collection's read
+  access runs as upstream's `executeAccess({ slug, disableErrors, req })` (findByID: with `id`)
+  at upstream's call point, uncompiled functions included: `false` (`disableErrors`) returns
+  upstream's empty result, a falsy result without `disableErrors` throws its `Forbidden`, a where
+  constraint must be inert (`access:where`) and is combined into the request like upstream
+  combines it. Then, without joins in the call (their `sanitizeJoinQuery` runs between them
+  upstream), upstream's `validateSortQuery` / `validateQueryPaths` run on the sort and the
+  `where` the hooks returned (find: one `policies` object, count: the `where` only; a
+  `QueryError` is upstream's), which may rewrite the `where` before the request is built from it;
+  the request then needs only a `where` shape the validator accepts (not `id` paths) and allows
+  a sort. Once such a step ran, a native bail is served by
+  the operation's own `payload.db` call of the request's arguments (`adapterRead`) instead of the
+  exact lane; a guard refusing the request after them continues on the exact lane, which runs them
+  again (`guards['hooked:after-js']`). The lane's silent refusals are counted:
+  `ineligible['hooked:<reason>']`, `guards['hooked:transaction' | 'hooked:<target>']`.
+  Before any of these steps the lane builds the request once as if they returned the call's own
+  `select`, `true` and the unchanged `where` (`isServedBeforeJS`): a call refused then continues on
+  the exact lane after `beforeOperation` only (`guards['hooked:before-js']`), so only a step's own
+  result (a non-inert access constraint, a select that is not a tree, a rewritten `where`) can
+  still lead to `hooked:after-js`.
+- **Native `afterRead`** (round 5, `PAYLOAD_RS_FUSE_HOOKED_NATIVE=off` turns it off): a find whose
+  hooked plan records only operation-level read hooks (collection `beforeOperation` / `afterRead` /
+  `afterOperation`, a `select` function: `hookedFieldsNative`; a user `beforeRead` or any field
+  hook, rich text hook or field read access without `overrideAccess` keeps the JS traversal) and
+  that populates nothing (`depth && currentDepth <= depth` false after `beforeOperation`, or no
+  relationship fields) reads with the fused request of section 2 without `raw`: the collection's
+  own `beforeRead` (upload legacy file data) and the `afterRead` field traversal run natively,
+  and the documents go straight to the collection `afterRead` hooks, then `afterOperation`. No
+  user function runs between the read access and those hooks, so the order of everything inside
+  the operation is upstream's (D1 covers the fewer ticks). A collection read access the compiler
+  refused makes a find a candidate only for this mode; the decision (depth, `isServedBeforeJS`)
+  is taken after `beforeOperation` and before the access runs, else the exact lane continues. A
+  native bail reads with `adapterRead` and runs the `beforeRead` hooks and the JS traversal. In
+  shadow mode the adapter's documents always take that JS path, are compared with the native ones
+  (`lane: 'hooked-native'`) and are the ones returned. Hits: `hits['find:hooked-native']`. A find
+  that would need the lane's JS steps (a `select` function, a refused read access) and does not
+  qualify runs on the exact lane whole, decided before any hook runs where possible: a population
+  batch (`where: { id: { in } }`) of fewer than `PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS` (default 64)
+  IDs, or a call that populates with the caller's arguments (performance only: the native read's
+  fixed cost outweighs the traversal it saves on small batches).
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks

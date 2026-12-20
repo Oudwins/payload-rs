@@ -34,7 +34,7 @@ import {
   settleGraphQLRelations,
 } from './graphqlRelations.js'
 import { hasDataProperties, isInertTree, isPlainDataObject, isPlainObject } from './inert.js'
-import { fusedJoinQuery, hasJoins, noteAccessWhereBail } from './joins.js'
+import { fusedJoinQuery, hasJoins, noteAccessWhere, noteAccessWhereBail } from './joins.js'
 import { getCollectionPlan, getGlobalPlan, getHookedCollectionPlan, isUploadsOff } from './plan.js'
 import {
   comparePopulated,
@@ -86,6 +86,12 @@ type Fused = {
   hooked?: {
     db: { args: Record<string, unknown>; method: 'count' | 'find' | 'findOne' }
     fullWhere: unknown
+    /**
+     * The request also runs the collection's `beforeRead` (its own upload one) and the `afterRead`
+     * field traversal natively (`HookedResolved.nativeAfterRead`): its documents are the ones the
+     * collection `afterRead` hooks receive.
+     */
+    native?: boolean
   }
   op: Op
   payload: unknown
@@ -105,6 +111,26 @@ type Fused = {
 }
 
 type NativeFuse = { fuseRegisterPlan: (json: string) => number }
+
+/**
+ * The hooked read lane's results of upstream's steps it ran in JS before the request is built
+ * (`./hooked.ts`): `select`, the collection's `select` function resolved (`resolveSelect`, then
+ * `sanitizeSelect`); `access`, the result of upstream's `executeAccess` of the collection's read
+ * access (without `overrideAccess`); `validated`, upstream's `validateSortQuery` /
+ * `validateQueryPaths` of the sort and `where` ran (the request then needs the `where` shape
+ * only, not `id` paths).
+ */
+export type HookedResolved = {
+  access?: { value: unknown }
+  /**
+   * The read runs the collection's `beforeRead` and the `afterRead` field traversal natively: the
+   * plan's traversal holds every function it runs (`hookedFieldsNative`) and nothing populates
+   * (`./hooked.ts` checks both before any step runs in JS).
+   */
+  nativeAfterRead?: boolean
+  select: unknown
+  validated?: boolean
+}
 
 /** Keys of the operation args each drop-in destructures (all must be data properties). */
 const argKeys: Record<Op, readonly string[]> = {
@@ -328,6 +354,7 @@ const prepare = (
   args: Any,
   isOperationResult = false,
   isHooked = false,
+  resolved?: HookedResolved,
 ): Prepared | undefined => {
   if (!isPlainObject(args)) {
     return guard('args:object')
@@ -368,6 +395,10 @@ const prepare = (
     }
     return undefined
   }
+  // the hooked lane reads with the select the collection's `select` function resolved
+  if (isHooked && !resolved && op !== 'count' && typeof config(collection).select === 'function') {
+    return guard('hooked:select:function')
+  }
   if (isUploadsOff && plan.beforeRead && !isOperationResult && op !== 'count') {
     count(stats.ineligible, 'hooks:beforeRead')
     return undefined
@@ -376,6 +407,17 @@ const prepare = (
   let accessResult: unknown
   if (isOperationResult) {
     accessResult = true
+  } else if (!overrideAccess && resolved?.access) {
+    // `executeAccess` ran in JS: `true`, a where constraint, or (`disableErrors`) a falsy result
+    // other than `false`, combined like upstream combines it
+    const value = resolved.access.value
+    if (typeof value === 'object' && value !== null) {
+      if (!isInertTree(value, true)) {
+        return guard('access:where')
+      }
+      noteAccessWhere(plan.access)
+    }
+    accessResult = value
   } else if (!overrideAccess) {
     const evaluated = compiledAccess(
       plan.access,
@@ -429,7 +471,7 @@ const compiledFieldAccess = (
 }
 
 /** `afterRead`'s `depth` (`parseInt(String(depth))`, `defaultDepth`, capped at `maxDepth`). */
-const afterReadDepth = (incomingDepth: unknown, config: Any): number => {
+export const afterReadDepth = (incomingDepth: unknown, config: Any): number => {
   let depth =
     incomingDepth || incomingDepth === 0 ? parseInt(String(incomingDepth), 10) : config.defaultDepth
   if (depth > config.maxDepth) {
@@ -572,8 +614,13 @@ const isRequestValue = (value: unknown) =>
  * `isText`: the text lane's call (`fusedOperationText`), which does not populate. `isHooked`: the
  * hooked read lane's call (`raw`: the `payload.db.find` result, `afterRead` runs in JS).
  */
-const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | undefined => {
-  const prepared = prepare('find', args, false, isHooked)
+const buildFindRequest = (
+  args: Any,
+  isText = false,
+  isHooked = false,
+  resolved?: HookedResolved,
+): Fused | undefined => {
+  const prepared = prepare('find', args, false, isHooked, resolved)
   if (!prepared) {
     return undefined
   }
@@ -587,12 +634,13 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     limit,
     page,
     pagination = true,
-    select,
+    select: argsSelect,
     showHiddenFields,
     sort: incomingSort,
     trash = false,
     where,
   } = args
+  const select: Any = resolved ? resolved.select : argsSelect
   if (includeLockStatus) {
     return guard('includeLockStatus')
   }
@@ -632,11 +680,16 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
   }
   // without overrideAccess `validateSortQuery` / `validateQueryPaths` check field permissions
   // (more access calls): only queries they do not check
-  if (!overrideAccess && rawSort) {
+  if (!overrideAccess && rawSort && !resolved?.validated) {
     return guard('access:sort')
   }
   if (
-    !isAcceptedWhere({ fields: config.flattenedFields, idOnly: !overrideAccess, payload, where })
+    !isAcceptedWhere({
+      fields: config.flattenedFields,
+      idOnly: !overrideAccess && !resolved?.validated,
+      payload,
+      where,
+    })
   ) {
     return guard('where')
   }
@@ -719,7 +772,7 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
   if (typeof db === 'string') {
     return guard(db)
   }
-  if (isHooked) {
+  if (isHooked && !resolved?.nativeAfterRead) {
     return {
       hooked: { db: { args: findArgs, method: 'find' }, fullWhere },
       op: 'find',
@@ -729,6 +782,12 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
       target,
       txn,
     }
+  }
+  if (
+    isHooked &&
+    (!plan.hookedFieldsNative || (depth && currentDepth <= depth && plan.hasRelations))
+  ) {
+    return guard('hooked:native')
   }
   const fieldAccess = compiledFieldAccess(prepared, fieldAccessIDs)
   if (typeof fieldAccess === 'string') {
@@ -747,6 +806,17 @@ const buildFindRequest = (args: Any, isText = false, isHooked = false): Fused | 
     select,
     showHiddenFields: Boolean(showHiddenFields),
   }).slice(0, -1)}${population ? `,"pop":${population.json}` : ''}}`
+  if (isHooked) {
+    return {
+      hooked: { db: { args: findArgs, method: 'find' }, fullWhere, native: true },
+      op: 'find',
+      payload: db.payload,
+      replayJoins: joinQuery.replay,
+      request,
+      target,
+      txn,
+    }
+  }
   return {
     op: 'find',
     payload: db.payload,
@@ -822,8 +892,9 @@ const buildFindByIDRequest = (
   storedAccess?: unknown,
   requestText?: RequestText,
   isHooked = false,
+  resolved?: HookedResolved,
 ): Fused | undefined => {
-  const prepared = prepare('findByID', args, isOperationResult, isHooked)
+  const prepared = prepare('findByID', args, isOperationResult, isHooked, resolved)
   if (!prepared) {
     return undefined
   }
@@ -837,10 +908,11 @@ const buildFindByIDRequest = (
     flattenLocales,
     includeLockStatus,
     joins,
-    select,
+    select: argsSelect,
     showHiddenFields,
     trash = false,
   } = args
+  const select: Any = resolved ? resolved.select : argsSelect
   if (data !== undefined) {
     return guard('data')
   }
@@ -1016,8 +1088,12 @@ export const fuseFindByID = (args: Any, exact: Exact): Promise<Any> | undefined 
   return fused && runFused(withProjection(fused, args), args, exact)
 }
 
-const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
-  const prepared = prepare('count', args, false, isHooked)
+const buildCountRequest = (
+  args: Any,
+  isHooked = false,
+  resolved?: HookedResolved,
+): Fused | undefined => {
+  const prepared = prepare('count', args, false, isHooked, resolved)
   if (!prepared) {
     return undefined
   }
@@ -1027,7 +1103,12 @@ const buildCountRequest = (args: Any, isHooked = false): Fused | undefined => {
     return guard('args:values')
   }
   if (
-    !isAcceptedWhere({ fields: config.flattenedFields, idOnly: !overrideAccess, payload, where })
+    !isAcceptedWhere({
+      fields: config.flattenedFields,
+      idOnly: !overrideAccess && !resolved?.validated,
+      payload,
+      where,
+    })
   ) {
     return guard('where')
   }
@@ -1636,15 +1717,17 @@ export const fusedPageRequest = (
 
 /**
  * The hooked read lane (`./hooked.ts`): the request of `op` on the arguments the
- * `beforeOperation` hooks returned (`undefined`: a guard failed), the native call and the mode.
+ * `beforeOperation` hooks returned and what the lane resolved in JS (`undefined`: a guard
+ * failed), the native call and the mode.
  */
 export const hookedRequestBuilders: Record<
   Exclude<Op, 'findGlobal'>,
-  (args: Any) => Fused | undefined
+  (args: Any, resolved?: HookedResolved) => Fused | undefined
 > = {
-  count: (args) => buildCountRequest(args, true),
-  find: (args) => buildFindRequest(args, false, true),
-  findByID: (args) => buildFindByIDRequest(args, false, false, undefined, undefined, true),
+  count: (args, resolved) => buildCountRequest(args, true, resolved),
+  find: (args, resolved) => buildFindRequest(args, false, true, resolved),
+  findByID: (args, resolved) =>
+    buildFindByIDRequest(args, false, false, undefined, undefined, true, resolved),
 }
 export { mode as fuseMode, runNative as runFusedNative }
 
