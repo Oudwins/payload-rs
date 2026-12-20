@@ -131,13 +131,23 @@ const isCandidate = (op: Op, args: Any) => {
   const isAccessRefused = !args.overrideAccess && isReadAccessRefused(collection)
   // the same for a `select` function (only the native `afterRead` read resolves it in JS)
   const isSelectFunction = op !== 'count' && typeof collection.config?.select === 'function'
-  if (
-    (isAccessRefused || isSelectFunction) &&
-    (op !== 'find' || isNativeOff || neverNative.has(collection))
-  ) {
+  const needsNative = isAccessRefused || isSelectFunction
+  if (needsNative && (op !== 'find' || isNativeOff || neverNative.has(collection))) {
+    return false
+  }
+  // a call that populates with the caller's arguments (`beforeOperation` hooks rarely change the
+  // depth) runs on the exact lane whole: no plan lookup, no hooks in JS before it
+  const isPopulating = needsNative && populatesAtDepth(args, payload)
+  if (isPopulating && hasRelations.get(collection) === true) {
     return false
   }
   const plan = getHookedCollectionPlan(collection, payload)
+  if (needsNative && plan.eligible) {
+    hasRelations.set(collection, (plan as Any).hasRelations)
+    if (isPopulating && (plan as Any).hasRelations) {
+      return false
+    }
+  }
   if (!plan.eligible) {
     count(stats.ineligible, `hooked:${plan.reason}`)
     return false
@@ -213,15 +223,25 @@ const isNativeAfterRead = (op: Op, args: Any) => {
   if (!hasNativeFields(plan, args)) {
     return false
   }
-  if (!(plan as Any).hasRelations) {
-    return true
-  }
+  return !(plan as Any).hasRelations || !populatesAtDepth(args, payload)
+}
+
+/**
+ * `afterRead` would populate relationship fields with these arguments (`depth &&
+ * currentDepth <= depth`), or the depth is not a number the request accepts.
+ */
+const populatesAtDepth = (args: Any, payload: Any) => {
   const depth = afterReadDepth(args.depth, payload.config)
   const currentDepth = args.currentDepth || 1
   return (
-    typeof currentDepth === 'number' && Number.isFinite(depth) && !(depth && currentDepth <= depth)
+    typeof currentDepth !== 'number' ||
+    !Number.isFinite(depth) ||
+    Boolean(depth && currentDepth <= depth)
   )
 }
+
+/** `hasRelations` of a collection's hooked plan when last built (a stale value only costs speed). */
+const hasRelations = new WeakMap<object, boolean>()
 
 /**
  * The request's guards accept the call with the arguments the `beforeOperation` hooks returned,
