@@ -54,6 +54,13 @@ export type CollectionPlan =
        * (the first one found, as the reason the fused lanes give), run in JS by `./hooked.ts`.
        */
       hooked?: string
+      /**
+       * A hooked plan whose read hooks are all collection `beforeOperation` / `afterRead` /
+       * `afterOperation` hooks or a `select` function: the native read can run the collection's
+       * `beforeRead` (its own upload one, if any) and the `afterRead` field traversal of the plan,
+       * which then holds every function of that traversal (`./hooked.ts` native `afterRead`).
+       */
+      hookedFieldsNative?: boolean
       /** The registered native plan, created on first use (`registerPlan`). */
       id?: number
       json: string
@@ -83,6 +90,8 @@ type Builder = {
   fieldPopulate: Set<string>
   hasRelations: boolean
   hooked?: string
+  /** a read hook the native traversal would not run: a field's, a user `beforeRead` */
+  hookedFields?: string
   payload: Any
   relations: Set<string>
   /** `config.upload` of an upload collection (its URL hooks read it). */
@@ -93,11 +102,14 @@ type Builder = {
 }
 
 /** A read hook: ineligible, or recorded on a hooked plan. */
-const readHook = (builder: Builder, reason: string) => {
+const readHook = (builder: Builder, reason: string, isOperationLevel = false) => {
   if (!builder.allowHooks) {
     ineligible(reason)
   }
   builder.hooked ??= reason
+  if (!isOperationLevel) {
+    builder.hookedFields ??= reason
+  }
 }
 
 /** Records `object[key]` (and the length of arrays it holds) as an assumption of the plan. */
@@ -110,7 +122,12 @@ const watch = (builder: Builder, object: Any, key: PropertyKey): unknown => {
   return value
 }
 
-const watchEmptyHooks = (builder: Builder, owner: Any, names: readonly string[]) => {
+const watchEmptyHooks = (
+  builder: Builder,
+  owner: Any,
+  names: readonly string[],
+  isOperationLevel = false,
+) => {
   const hooks = watch(builder, owner, 'hooks') as Any
   if (hooks === undefined || hooks === null) {
     return
@@ -124,7 +141,7 @@ const watchEmptyHooks = (builder: Builder, owner: Any, names: readonly string[])
       if (!Array.isArray(list)) {
         ineligible(`hooks:${name}`)
       }
-      readHook(builder, `hooks:${name}`)
+      readHook(builder, `hooks:${name}`, isOperationLevel)
     }
   }
 }
@@ -516,6 +533,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
       builder,
       config,
       readHooks.filter((name) => name !== 'beforeRead'),
+      true,
     )
     const hooks = watch(builder, config, 'hooks') as Any
     const beforeReadHooks = hooks ? (watch(builder, hooks, 'beforeRead') as Any) : undefined
@@ -542,7 +560,8 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
       ineligible('hooks:beforeRead')
     }
     if (typeof watch(builder, config, 'select') === 'function') {
-      ineligible('select:function')
+      // the hooked read lane calls it in JS (`resolveSelect`, where upstream calls it)
+      readHook(builder, 'select:function', true)
     }
     const joins = watch(builder, config, 'joins') as Any
     // only the MongoDB backend runs the join aggregations (src/fuse/mongo.ts `joinStages`)
@@ -576,6 +595,7 @@ const buildPlan = (config: Any, payload: Any, allowHooks = false): CollectionPla
       fieldPopulate: [...builder.fieldPopulate],
       hasRelations: builder.hasRelations,
       hooked: builder.hooked,
+      hookedFieldsNative: builder.hooked !== undefined && builder.hookedFields === undefined,
       json,
       relations: [...builder.relations],
       volatile: builder.volatile,

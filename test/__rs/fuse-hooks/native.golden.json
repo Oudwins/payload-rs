@@ -1,0 +1,2377 @@
+[
+  {
+    "name": "articles depth 1 (media at their leaf depth)",
+    "log": [
+      "articles.beforeOperation read depth=1/undefined",
+      "articles.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=1/2",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt",
+      "articles.afterRead second title findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterRead first title findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterOperation find docs=second title,first title"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "second title",
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "caption": "",
+            "meta": {
+              "size": null
+            },
+            "related": "<media:beta two.txt>",
+            "url": "/api/media/file/gamma.txt",
+            "filename": "gamma.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:gamma.txt>",
+            "original": {
+              "filename": "gamma.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/gamma.txt"
+            },
+            "tags": [],
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": "alpha",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "alpha credit",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": "<media:beta two.txt>",
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "alpha",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "alpha credit",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:second title>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "first title",
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "alt": "",
+            "caption": "",
+            "tags": [
+              {
+                "label": "one",
+                "ref": "<media:alpha.txt>",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two",
+                "id": "<generated id>"
+              }
+            ],
+            "related": "<media:alpha.txt>",
+            "owner": "<reader>",
+            "url": "/api/media/file/beta%20two.txt",
+            "filename": "beta two.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:beta two.txt>",
+            "original": {
+              "filename": "beta two.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/beta%20two.txt"
+            },
+            "meta": {
+              "size": 3
+            },
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": "alpha",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "alpha credit",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": "<media:beta two.txt>",
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "alpha",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "alpha credit",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:first title>"
+        }
+      ],
+      "totalDocs": 2,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "articles depth 2 (media leaves under media)",
+    "log": [
+      "articles.beforeOperation read depth=2/undefined",
+      "articles.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=2/2",
+      "media.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=2/3",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:beta two.txt>\",\"<media:alpha.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:beta two.txt>\",\"<media:alpha.txt>\"]}}]}",
+      "media.afterOperation find docs=beta two.txt,alpha.txt",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt",
+      "articles.afterRead second title findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterRead first title findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterOperation find docs=second title,first title"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "second title",
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "caption": "",
+            "meta": {
+              "size": null
+            },
+            "related": {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": "",
+              "caption": "",
+              "tags": [
+                {
+                  "label": "one",
+                  "ref": "<media:alpha.txt>",
+                  "id": "<generated id>"
+                },
+                {
+                  "label": "two",
+                  "id": "<generated id>"
+                }
+              ],
+              "related": "<media:alpha.txt>",
+              "owner": "<reader>",
+              "url": "/api/media/file/beta%20two.txt",
+              "filename": "beta two.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:beta two.txt>",
+              "original": {
+                "filename": "beta two.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/beta%20two.txt"
+              },
+              "meta": {
+                "size": 3
+              },
+              "thumbnailURL": null
+            },
+            "url": "/api/media/file/gamma.txt",
+            "filename": "gamma.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:gamma.txt>",
+            "original": {
+              "filename": "gamma.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/gamma.txt"
+            },
+            "tags": [],
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": "alpha",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "alpha credit",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": {
+                      "createdAt": "<createdAt>",
+                      "updatedAt": "<updatedAt>",
+                      "alt": "alpha",
+                      "caption": "alpha caption",
+                      "meta": {
+                        "credit": "alpha credit",
+                        "size": 1
+                      },
+                      "url": "/api/media/file/alpha.txt",
+                      "filename": "alpha.txt",
+                      "mimeType": "text/plain",
+                      "filesize": 12,
+                      "original": {
+                        "filename": "alpha-original.txt",
+                        "mimeType": "text/plain",
+                        "filesize": 3,
+                        "url": "/api/media/file/alpha-original.txt"
+                      },
+                      "id": "<media:alpha.txt>",
+                      "tags": [],
+                      "thumbnailURL": null
+                    },
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": {
+                  "createdAt": "<createdAt>",
+                  "updatedAt": "<updatedAt>",
+                  "alt": "alpha",
+                  "caption": "alpha caption",
+                  "meta": {
+                    "credit": "alpha credit",
+                    "size": 1
+                  },
+                  "url": "/api/media/file/alpha.txt",
+                  "filename": "alpha.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 12,
+                  "original": {
+                    "filename": "alpha-original.txt",
+                    "mimeType": "text/plain",
+                    "filesize": 3,
+                    "url": "/api/media/file/alpha-original.txt"
+                  },
+                  "id": "<media:alpha.txt>",
+                  "tags": [],
+                  "thumbnailURL": null
+                },
+                "owner": {
+                  "createdAt": "<createdAt>",
+                  "updatedAt": "<updatedAt>",
+                  "name": "reader",
+                  "email": "reader@payloadcms.com",
+                  "id": "<reader>",
+                  "collection": "readers",
+                  "sessions": "<sessions>"
+                },
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "alpha",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "alpha credit",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:second title>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "first title",
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "alt": "",
+            "caption": "",
+            "tags": [
+              {
+                "label": "one",
+                "ref": {
+                  "createdAt": "<createdAt>",
+                  "updatedAt": "<updatedAt>",
+                  "alt": "alpha",
+                  "caption": "alpha caption",
+                  "meta": {
+                    "credit": "alpha credit",
+                    "size": 1
+                  },
+                  "url": "/api/media/file/alpha.txt",
+                  "filename": "alpha.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 12,
+                  "original": {
+                    "filename": "alpha-original.txt",
+                    "mimeType": "text/plain",
+                    "filesize": 3,
+                    "url": "/api/media/file/alpha-original.txt"
+                  },
+                  "id": "<media:alpha.txt>",
+                  "tags": [],
+                  "thumbnailURL": null
+                },
+                "id": "<generated id>"
+              },
+              {
+                "label": "two",
+                "id": "<generated id>"
+              }
+            ],
+            "related": {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": "alpha",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "alpha credit",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            "owner": {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "name": "reader",
+              "email": "reader@payloadcms.com",
+              "id": "<reader>",
+              "collection": "readers",
+              "sessions": "<sessions>"
+            },
+            "url": "/api/media/file/beta%20two.txt",
+            "filename": "beta two.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:beta two.txt>",
+            "original": {
+              "filename": "beta two.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/beta%20two.txt"
+            },
+            "meta": {
+              "size": 3
+            },
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": "alpha",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "alpha credit",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": {
+                      "createdAt": "<createdAt>",
+                      "updatedAt": "<updatedAt>",
+                      "alt": "alpha",
+                      "caption": "alpha caption",
+                      "meta": {
+                        "credit": "alpha credit",
+                        "size": 1
+                      },
+                      "url": "/api/media/file/alpha.txt",
+                      "filename": "alpha.txt",
+                      "mimeType": "text/plain",
+                      "filesize": 12,
+                      "original": {
+                        "filename": "alpha-original.txt",
+                        "mimeType": "text/plain",
+                        "filesize": 3,
+                        "url": "/api/media/file/alpha-original.txt"
+                      },
+                      "id": "<media:alpha.txt>",
+                      "tags": [],
+                      "thumbnailURL": null
+                    },
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": {
+                  "createdAt": "<createdAt>",
+                  "updatedAt": "<updatedAt>",
+                  "alt": "alpha",
+                  "caption": "alpha caption",
+                  "meta": {
+                    "credit": "alpha credit",
+                    "size": 1
+                  },
+                  "url": "/api/media/file/alpha.txt",
+                  "filename": "alpha.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 12,
+                  "original": {
+                    "filename": "alpha-original.txt",
+                    "mimeType": "text/plain",
+                    "filesize": 3,
+                    "url": "/api/media/file/alpha-original.txt"
+                  },
+                  "id": "<media:alpha.txt>",
+                  "tags": [],
+                  "thumbnailURL": null
+                },
+                "owner": {
+                  "createdAt": "<createdAt>",
+                  "updatedAt": "<updatedAt>",
+                  "name": "reader",
+                  "email": "reader@payloadcms.com",
+                  "id": "<reader>",
+                  "collection": "readers",
+                  "sessions": "<sessions>"
+                },
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "alpha",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "alpha credit",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:first title>"
+        }
+      ],
+      "totalDocs": 2,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "articles depth 1 de, populate select",
+    "log": [
+      "articles.beforeOperation read depth=1/undefined",
+      "articles.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=1/2",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead gamma.txt findMany=true keys=meta,filename,id,tags query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead beta two.txt findMany=true keys=alt,tags,filename,id,meta query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=alt,meta,filename,id,tags query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt",
+      "articles.afterRead second title findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterRead first title findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterOperation find docs=second title,first title"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "second title",
+          "caption": "",
+          "cover": {
+            "meta": {},
+            "filename": "gamma.txt",
+            "id": "<media:gamma.txt>",
+            "tags": [],
+            "caption": ""
+          },
+          "gallery": [
+            {
+              "alt": "Alpha",
+              "meta": {
+                "credit": "alpha credit"
+              },
+              "filename": "alpha.txt",
+              "id": "<media:alpha.txt>",
+              "tags": []
+            },
+            {
+              "meta": {},
+              "filename": "gamma.txt",
+              "id": "<media:gamma.txt>",
+              "tags": [],
+              "caption": ""
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "filename": "beta two.txt",
+                "id": "<media:beta two.txt>",
+                "meta": {},
+                "caption": ""
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "alt": "Alpha",
+                "meta": {
+                  "credit": "alpha credit"
+                },
+                "filename": "alpha.txt",
+                "id": "<media:alpha.txt>",
+                "tags": []
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:second title>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "first title",
+          "caption": "",
+          "cover": {
+            "tags": [
+              {
+                "label": "one",
+                "ref": "<media:alpha.txt>",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two",
+                "id": "<generated id>"
+              }
+            ],
+            "filename": "beta two.txt",
+            "id": "<media:beta two.txt>",
+            "meta": {},
+            "caption": ""
+          },
+          "gallery": [
+            {
+              "alt": "Alpha",
+              "meta": {
+                "credit": "alpha credit"
+              },
+              "filename": "alpha.txt",
+              "id": "<media:alpha.txt>",
+              "tags": []
+            },
+            {
+              "meta": {},
+              "filename": "gamma.txt",
+              "id": "<media:gamma.txt>",
+              "tags": [],
+              "caption": ""
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "filename": "beta two.txt",
+                "id": "<media:beta two.txt>",
+                "meta": {},
+                "caption": ""
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "alt": "Alpha",
+                "meta": {
+                  "credit": "alpha credit"
+                },
+                "filename": "alpha.txt",
+                "id": "<media:alpha.txt>",
+                "tags": []
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:first title>"
+        }
+      ],
+      "totalDocs": 2,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "articles depth 1 fr, no fallback",
+    "log": [
+      "articles.beforeOperation read depth=1/undefined",
+      "articles.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=1/2",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt",
+      "articles.afterRead undefined findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterRead undefined findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterOperation find docs=undefined,undefined"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "caption": "",
+            "meta": {
+              "size": null
+            },
+            "related": "<media:beta two.txt>",
+            "url": "/api/media/file/gamma.txt",
+            "filename": "gamma.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:gamma.txt>",
+            "original": {
+              "filename": "gamma.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/gamma.txt"
+            },
+            "tags": [],
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "crédit alpha",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": "<media:beta two.txt>",
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "bêta",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "crédit alpha",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:second title>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "alt": "bêta",
+            "caption": "",
+            "tags": [
+              {
+                "label": "one",
+                "ref": "<media:alpha.txt>",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two",
+                "id": "<generated id>"
+              }
+            ],
+            "related": "<media:alpha.txt>",
+            "owner": "<reader>",
+            "url": "/api/media/file/beta%20two.txt",
+            "filename": "beta two.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:beta two.txt>",
+            "original": {
+              "filename": "beta two.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/beta%20two.txt"
+            },
+            "meta": {
+              "size": 3
+            },
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "alpha caption",
+              "meta": {
+                "credit": "crédit alpha",
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": "<media:beta two.txt>",
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "bêta",
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "crédit alpha",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:first title>"
+        }
+      ],
+      "totalDocs": 2,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "articles depth 1 locale all",
+    "log": [
+      "articles.beforeOperation read depth=1/undefined",
+      "articles.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=1/2",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:gamma.txt>\",\"<media:alpha.txt>\",\"<media:beta two.txt>\"]}}]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt",
+      "articles.afterRead [object Object] findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterRead [object Object] findMany=true keys=createdAt,updatedAt,title,caption,cover,gallery,sections,id query={\"and\":[]}",
+      "articles.afterOperation find docs=[object Object],[object Object]"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": {
+            "en": "second title"
+          },
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "caption": "",
+            "meta": {
+              "size": null
+            },
+            "related": "<media:beta two.txt>",
+            "url": "/api/media/file/gamma.txt",
+            "filename": "gamma.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:gamma.txt>",
+            "original": {
+              "filename": "gamma.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/gamma.txt"
+            },
+            "tags": [],
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": {
+                "en": "alpha",
+                "de": "Alpha"
+              },
+              "caption": "alpha caption",
+              "meta": {
+                "credit": {
+                  "en": "alpha credit",
+                  "fr": "crédit alpha"
+                },
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": "<media:beta two.txt>",
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": {
+                  "en": "",
+                  "fr": "bêta"
+                },
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": {
+                  "en": "alpha",
+                  "de": "Alpha"
+                },
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": {
+                    "en": "alpha credit",
+                    "fr": "crédit alpha"
+                  },
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:second title>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": {
+            "en": "first title"
+          },
+          "caption": "",
+          "cover": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "alt": {
+              "en": "",
+              "fr": "bêta"
+            },
+            "caption": "",
+            "tags": [
+              {
+                "label": "one",
+                "ref": "<media:alpha.txt>",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two",
+                "id": "<generated id>"
+              }
+            ],
+            "related": "<media:alpha.txt>",
+            "owner": "<reader>",
+            "url": "/api/media/file/beta%20two.txt",
+            "filename": "beta two.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:beta two.txt>",
+            "original": {
+              "filename": "beta two.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/beta%20two.txt"
+            },
+            "meta": {
+              "size": 3
+            },
+            "thumbnailURL": null
+          },
+          "gallery": [
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "alt": {
+                "en": "alpha",
+                "de": "Alpha"
+              },
+              "caption": "alpha caption",
+              "meta": {
+                "credit": {
+                  "en": "alpha credit",
+                  "fr": "crédit alpha"
+                },
+                "size": 1
+              },
+              "url": "/api/media/file/alpha.txt",
+              "filename": "alpha.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "original": {
+                "filename": "alpha-original.txt",
+                "mimeType": "text/plain",
+                "filesize": 3,
+                "url": "/api/media/file/alpha-original.txt"
+              },
+              "id": "<media:alpha.txt>",
+              "tags": [],
+              "thumbnailURL": null
+            },
+            {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "caption": "",
+              "meta": {
+                "size": null
+              },
+              "related": "<media:beta two.txt>",
+              "url": "/api/media/file/gamma.txt",
+              "filename": "gamma.txt",
+              "mimeType": "text/plain",
+              "filesize": 12,
+              "id": "<media:gamma.txt>",
+              "original": {
+                "filename": "gamma.txt",
+                "filesize": 12,
+                "mimeType": "text/plain",
+                "url": "/api/media/file/gamma.txt"
+              },
+              "tags": [],
+              "thumbnailURL": null
+            }
+          ],
+          "sections": [
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": {
+                  "en": "",
+                  "fr": "bêta"
+                },
+                "caption": "",
+                "tags": [
+                  {
+                    "label": "one",
+                    "ref": "<media:alpha.txt>",
+                    "id": "<generated id>"
+                  },
+                  {
+                    "label": "two",
+                    "id": "<generated id>"
+                  }
+                ],
+                "related": "<media:alpha.txt>",
+                "owner": "<reader>",
+                "url": "/api/media/file/beta%20two.txt",
+                "filename": "beta two.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "id": "<media:beta two.txt>",
+                "original": {
+                  "filename": "beta two.txt",
+                  "filesize": 12,
+                  "mimeType": "text/plain",
+                  "url": "/api/media/file/beta%20two.txt"
+                },
+                "meta": {
+                  "size": 3
+                },
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "image": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": {
+                  "en": "alpha",
+                  "de": "Alpha"
+                },
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": {
+                    "en": "alpha credit",
+                    "fr": "crédit alpha"
+                  },
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            }
+          ],
+          "id": "<article:first title>"
+        }
+      ],
+      "totalDocs": 2,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "media depth 0",
+    "log": [
+      "media.beforeOperation read depth=0/undefined",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={\"and\":[]}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "caption": "",
+          "meta": {
+            "size": null
+          },
+          "related": "<media:beta two.txt>",
+          "url": "/api/media/file/gamma.txt",
+          "filename": "gamma.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:gamma.txt>",
+          "original": {
+            "filename": "gamma.txt",
+            "filesize": 12,
+            "mimeType": "text/plain",
+            "url": "/api/media/file/gamma.txt"
+          },
+          "tags": [],
+          "thumbnailURL": null
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "",
+          "caption": "",
+          "tags": [
+            {
+              "label": "one",
+              "ref": "<media:alpha.txt>",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two",
+              "id": "<generated id>"
+            }
+          ],
+          "related": "<media:alpha.txt>",
+          "owner": "<reader>",
+          "url": "/api/media/file/beta%20two.txt",
+          "filename": "beta two.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:beta two.txt>",
+          "original": {
+            "filename": "beta two.txt",
+            "filesize": 12,
+            "mimeType": "text/plain",
+            "url": "/api/media/file/beta%20two.txt"
+          },
+          "meta": {
+            "size": 3
+          },
+          "thumbnailURL": null
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "alpha",
+          "caption": "alpha caption",
+          "meta": {
+            "credit": "alpha credit",
+            "size": 1
+          },
+          "url": "/api/media/file/alpha.txt",
+          "filename": "alpha.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "original": {
+            "filename": "alpha-original.txt",
+            "mimeType": "text/plain",
+            "filesize": 3,
+            "url": "/api/media/file/alpha-original.txt"
+          },
+          "id": "<media:alpha.txt>",
+          "tags": [],
+          "thumbnailURL": null
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "media depth 0 select, where, sort",
+    "log": [
+      "media.beforeOperation read depth=0/undefined",
+      "media.access user=reader@payloadcms.com",
+      "media.access user=reader@payloadcms.com",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead gamma.txt findMany=true keys=filename,id,tags query={\"and\":[{\"caption\":{\"like\":\"a\"}}]}",
+      "media.afterRead beta two.txt findMany=true keys=alt,tags,filename,id query={\"and\":[{\"caption\":{\"like\":\"a\"}}]}",
+      "media.afterRead alpha.txt findMany=true keys=alt,filename,id,tags query={\"and\":[{\"caption\":{\"like\":\"a\"}}]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt"
+    ],
+    "result": {
+      "docs": [
+        {
+          "filename": "gamma.txt",
+          "id": "<media:gamma.txt>",
+          "tags": [],
+          "caption": ""
+        },
+        {
+          "alt": "",
+          "tags": [
+            {
+              "label": "one",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two",
+              "id": "<generated id>"
+            }
+          ],
+          "filename": "beta two.txt",
+          "id": "<media:beta two.txt>",
+          "caption": ""
+        },
+        {
+          "alt": "alpha",
+          "filename": "alpha.txt",
+          "id": "<media:alpha.txt>",
+          "tags": []
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "media depth 0 exclude select, showHiddenFields",
+    "log": [
+      "media.beforeOperation read depth=0/undefined",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead undefined findMany=true keys=createdAt,updatedAt,meta,related,url,mimeType,filesize,id,tags,original,thumbnailURL query={\"and\":[]}",
+      "media.afterRead undefined findMany=true keys=createdAt,updatedAt,alt,tags,related,owner,url,mimeType,filesize,id,meta,original,thumbnailURL query={\"and\":[]}",
+      "media.afterRead undefined findMany=true keys=createdAt,updatedAt,alt,secret,meta,url,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[]}",
+      "media.afterOperation find docs=undefined,undefined,undefined"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "meta": {
+            "size": null
+          },
+          "related": "<media:beta two.txt>",
+          "url": null,
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:gamma.txt>",
+          "tags": [],
+          "original": {
+            "url": null
+          },
+          "thumbnailURL": null,
+          "caption": ""
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "",
+          "tags": [
+            {
+              "label": "one",
+              "ref": "<media:alpha.txt>",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two",
+              "id": "<generated id>"
+            }
+          ],
+          "related": "<media:alpha.txt>",
+          "owner": "<reader>",
+          "url": null,
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:beta two.txt>",
+          "meta": {
+            "size": 3
+          },
+          "original": {
+            "url": null
+          },
+          "thumbnailURL": null,
+          "caption": ""
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "alpha",
+          "secret": "alpha secret",
+          "meta": {
+            "credit": "alpha credit",
+            "size": 1
+          },
+          "url": null,
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "original": {
+            "filename": "alpha-original.txt",
+            "mimeType": "text/plain",
+            "filesize": 3,
+            "url": "/api/media/file/alpha-original.txt"
+          },
+          "id": "<media:alpha.txt>",
+          "tags": [],
+          "thumbnailURL": null,
+          "caption": ""
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "media depth 0 without a user (access false, disableErrors)",
+    "log": ["media.beforeOperation read depth=0/undefined", "media.access user=undefined"],
+    "result": {
+      "docs": [],
+      "hasNextPage": false,
+      "hasPrevPage": false,
+      "nextPage": null,
+      "page": 1,
+      "pagingCounter": 1,
+      "prevPage": null,
+      "totalDocs": 0,
+      "totalPages": 1
+    }
+  },
+  {
+    "name": "media depth 0 without a user throws",
+    "log": ["media.beforeOperation read depth=0/undefined", "media.access user=undefined"],
+    "result": "thrown Forbidden: You are not allowed to perform this action."
+  },
+  {
+    "name": "media depth 1 (populates: JS traversal)",
+    "log": [
+      "media.beforeOperation read depth=1/undefined",
+      "media.access user=reader@payloadcms.com",
+      "media.beforeOperation read depth=1/2",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:beta two.txt>\",\"<media:alpha.txt>\"]}}]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[{\"id\":{\"in\":[\"<media:beta two.txt>\",\"<media:alpha.txt>\"]}}]}",
+      "media.afterOperation find docs=beta two.txt,alpha.txt",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={\"and\":[]}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[]}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={\"and\":[]}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "caption": "",
+          "meta": {
+            "size": null
+          },
+          "related": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "alt": "",
+            "caption": "",
+            "tags": [
+              {
+                "label": "one",
+                "ref": "<media:alpha.txt>",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two",
+                "id": "<generated id>"
+              }
+            ],
+            "related": "<media:alpha.txt>",
+            "owner": "<reader>",
+            "url": "/api/media/file/beta%20two.txt",
+            "filename": "beta two.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "id": "<media:beta two.txt>",
+            "original": {
+              "filename": "beta two.txt",
+              "filesize": 12,
+              "mimeType": "text/plain",
+              "url": "/api/media/file/beta%20two.txt"
+            },
+            "meta": {
+              "size": 3
+            },
+            "thumbnailURL": null
+          },
+          "url": "/api/media/file/gamma.txt",
+          "filename": "gamma.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:gamma.txt>",
+          "original": {
+            "filename": "gamma.txt",
+            "filesize": 12,
+            "mimeType": "text/plain",
+            "url": "/api/media/file/gamma.txt"
+          },
+          "tags": [],
+          "thumbnailURL": null
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "",
+          "caption": "",
+          "tags": [
+            {
+              "label": "one",
+              "ref": {
+                "createdAt": "<createdAt>",
+                "updatedAt": "<updatedAt>",
+                "alt": "alpha",
+                "caption": "alpha caption",
+                "meta": {
+                  "credit": "alpha credit",
+                  "size": 1
+                },
+                "url": "/api/media/file/alpha.txt",
+                "filename": "alpha.txt",
+                "mimeType": "text/plain",
+                "filesize": 12,
+                "original": {
+                  "filename": "alpha-original.txt",
+                  "mimeType": "text/plain",
+                  "filesize": 3,
+                  "url": "/api/media/file/alpha-original.txt"
+                },
+                "id": "<media:alpha.txt>",
+                "tags": [],
+                "thumbnailURL": null
+              },
+              "id": "<generated id>"
+            },
+            {
+              "label": "two",
+              "id": "<generated id>"
+            }
+          ],
+          "related": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "alt": "alpha",
+            "caption": "alpha caption",
+            "meta": {
+              "credit": "alpha credit",
+              "size": 1
+            },
+            "url": "/api/media/file/alpha.txt",
+            "filename": "alpha.txt",
+            "mimeType": "text/plain",
+            "filesize": 12,
+            "original": {
+              "filename": "alpha-original.txt",
+              "mimeType": "text/plain",
+              "filesize": 3,
+              "url": "/api/media/file/alpha-original.txt"
+            },
+            "id": "<media:alpha.txt>",
+            "tags": [],
+            "thumbnailURL": null
+          },
+          "owner": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "name": "reader",
+            "email": "reader@payloadcms.com",
+            "id": "<reader>",
+            "collection": "readers",
+            "sessions": "<sessions>"
+          },
+          "url": "/api/media/file/beta%20two.txt",
+          "filename": "beta two.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:beta two.txt>",
+          "original": {
+            "filename": "beta two.txt",
+            "filesize": 12,
+            "mimeType": "text/plain",
+            "url": "/api/media/file/beta%20two.txt"
+          },
+          "meta": {
+            "size": 3
+          },
+          "thumbnailURL": null
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "alpha",
+          "caption": "alpha caption",
+          "meta": {
+            "credit": "alpha credit",
+            "size": 1
+          },
+          "url": "/api/media/file/alpha.txt",
+          "filename": "alpha.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "original": {
+            "filename": "alpha-original.txt",
+            "mimeType": "text/plain",
+            "filesize": 3,
+            "url": "/api/media/file/alpha-original.txt"
+          },
+          "id": "<media:alpha.txt>",
+          "tags": [],
+          "thumbnailURL": null
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "media overrideAccess depth 0",
+    "log": [
+      "media.beforeOperation read depth=0/undefined",
+      "media.afterRead gamma.txt findMany=true keys=createdAt,updatedAt,caption,meta,related,url,filename,mimeType,filesize,id,original,tags,thumbnailURL query={}",
+      "media.afterRead beta two.txt findMany=true keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={}",
+      "media.afterRead alpha.txt findMany=true keys=createdAt,updatedAt,alt,caption,meta,url,filename,mimeType,filesize,original,id,tags,thumbnailURL query={}",
+      "media.afterOperation find docs=gamma.txt,beta two.txt,alpha.txt"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "caption": "",
+          "meta": {
+            "size": null
+          },
+          "related": "<media:beta two.txt>",
+          "url": "/api/media/file/gamma.txt",
+          "filename": "gamma.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:gamma.txt>",
+          "original": {
+            "filename": "gamma.txt",
+            "filesize": 12,
+            "mimeType": "text/plain",
+            "url": "/api/media/file/gamma.txt"
+          },
+          "tags": [],
+          "thumbnailURL": null
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "",
+          "caption": "",
+          "tags": [
+            {
+              "label": "one",
+              "ref": "<media:alpha.txt>",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two",
+              "id": "<generated id>"
+            }
+          ],
+          "related": "<media:alpha.txt>",
+          "owner": "<reader>",
+          "url": "/api/media/file/beta%20two.txt",
+          "filename": "beta two.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "id": "<media:beta two.txt>",
+          "original": {
+            "filename": "beta two.txt",
+            "filesize": 12,
+            "mimeType": "text/plain",
+            "url": "/api/media/file/beta%20two.txt"
+          },
+          "meta": {
+            "size": 3
+          },
+          "thumbnailURL": null
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "alt": "alpha",
+          "caption": "alpha caption",
+          "meta": {
+            "credit": "alpha credit",
+            "size": 1
+          },
+          "url": "/api/media/file/alpha.txt",
+          "filename": "alpha.txt",
+          "mimeType": "text/plain",
+          "filesize": 12,
+          "original": {
+            "filename": "alpha-original.txt",
+            "mimeType": "text/plain",
+            "filesize": 3,
+            "url": "/api/media/file/alpha-original.txt"
+          },
+          "id": "<media:alpha.txt>",
+          "tags": [],
+          "thumbnailURL": null
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "media findByID depth 0",
+    "log": [
+      "media.beforeOperation read depth=0/undefined",
+      "media.access user=reader@payloadcms.com",
+      "media.afterRead beta two.txt findMany=undefined keys=createdAt,updatedAt,alt,caption,tags,related,owner,url,filename,mimeType,filesize,id,original,meta,thumbnailURL query={\"and\":[{\"id\":{\"equals\":\"<media:beta two.txt>\"}}]}",
+      "media.afterOperation findByID doc=beta two.txt"
+    ],
+    "result": {
+      "createdAt": "<createdAt>",
+      "updatedAt": "<updatedAt>",
+      "alt": "",
+      "caption": "",
+      "tags": [
+        {
+          "label": "one",
+          "ref": "<media:alpha.txt>",
+          "id": "<generated id>"
+        },
+        {
+          "label": "two",
+          "id": "<generated id>"
+        }
+      ],
+      "related": "<media:alpha.txt>",
+      "owner": "<reader>",
+      "url": "/api/media/file/beta%20two.txt",
+      "filename": "beta two.txt",
+      "mimeType": "text/plain",
+      "filesize": 12,
+      "id": "<media:beta two.txt>",
+      "original": {
+        "filename": "beta two.txt",
+        "filesize": 12,
+        "mimeType": "text/plain",
+        "url": "/api/media/file/beta%20two.txt"
+      },
+      "meta": {
+        "size": 3
+      },
+      "thumbnailURL": null
+    }
+  },
+  {
+    "name": "media count",
+    "log": [
+      "media.beforeOperation count depth=undefined/undefined",
+      "media.access user=reader@payloadcms.com",
+      "media.afterOperation count doc=undefined"
+    ],
+    "result": {
+      "totalDocs": 3
+    }
+  }
+]
