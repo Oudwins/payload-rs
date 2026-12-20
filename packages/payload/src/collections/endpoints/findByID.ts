@@ -1,10 +1,9 @@
 import type { PayloadHandler } from '../../config/types.js'
 
 import { getRequestCollectionWithID } from '../../utilities/getRequestEntity.js'
-import { httpStatus } from '../../utilities/httpStatus.js'
 import { parseParams } from '../../utilities/parseParams/index.js'
 import { findByIDOperation } from '../operations/findByID.js'
-import { corsHeaders, fusedResponse } from './fusedResponse.js'
+import { corsHeaders, fusedResponse, jsonResponse } from './fusedResponse.js'
 
 export const findByIDHandler: PayloadHandler = async (req) => {
   const { data: dataArg } = req
@@ -34,10 +33,7 @@ export const findByIDHandler: PayloadHandler = async (req) => {
     exact: async () => {
       const result = await findByIDOperation(operationArgs)
 
-      return Response.json(result, {
-        headers: headers(),
-        status: httpStatus.OK,
-      })
+      return jsonResponse(result, headers)
     },
     headers,
     operation: 'findByID',

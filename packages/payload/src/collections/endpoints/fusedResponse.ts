@@ -143,6 +143,28 @@ export const fusedResponse = async ({
 }
 
 /**
+ * `Response.json(result, { headers: headers(), status: 200 })` with the body built once: the
+ * UTF-8 bytes of `JSON.stringify(result)` as the stream's one chunk (`bytesBody`), without the copy
+ * of the bytes `Response.json` makes (`extractBody` of a `Uint8Array`), and `Response.json`'s
+ * headers (`jsonHeaders`). The headers are decided before the serialization, as the handler's
+ * arguments evaluate; a result `JSON.stringify` does not serialize goes through `Response.json`,
+ * which throws its error.
+ */
+export const jsonResponse = (result: unknown, headers: () => Headers) => {
+  const responseHeaders = jsonHeaders(headers)
+  const text = JSON.stringify(result) as string | undefined
+
+  if (text === undefined) {
+    return Response.json(result, { headers: responseHeaders, status: httpStatus.OK })
+  }
+
+  return new Response(bytesBody(encoder.encode(text)), {
+    headers: responseHeaders,
+    status: httpStatus.OK,
+  })
+}
+
+/**
  * The body stream undici builds for a `Uint8Array` body (`extractBody`: a byte stream holding the
  * bytes as one chunk, closed a microtask later; no content type), without its two copies of the
  * bytes: the chunk is `bytes` itself, whose buffer the stream takes over (`bytes` must be the only
