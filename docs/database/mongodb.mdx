@@ -69,6 +69,7 @@ mongooseAdapter({
 - **Secondaries.** With a `readPreference` other than `primary`, a read may reach a secondary that has not applied a write yet; such reads are not cached for 5 seconds after a write to one of their collections. A secondary lagging further behind can still have its result cached until the next write.
 - **Transactions.** Reads inside a transaction (`req.transactionID`) always go to the database.
 - **Redis unavailable.** While either Redis connection is down, or the subscription is not confirmed, the cache is off and empty: reads go to the database. Writes this process could not publish meanwhile are followed by a message telling every process to drop everything once Redis is back.
+- **Requirements.** The cache needs the Rust engine's driver lane and the adapter's own mongoose connection (it turns on the driver's `monitorCommands`); it opens that connection eagerly even with `PAYLOAD_MONGO_DRIVER=lazy`. Reads the lane does not serve (the fused read lanes, reads that fall back to mongoose) are not cached.
 - **Memory.** At most `maxBytes` of results (default 128 MiB) are kept, least recently used dropped first.
 
 <Banner type="warning">
