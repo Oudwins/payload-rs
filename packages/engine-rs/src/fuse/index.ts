@@ -86,6 +86,12 @@ type Fused = {
   hooked?: {
     db: { args: Record<string, unknown>; method: 'count' | 'find' | 'findOne' }
     fullWhere: unknown
+    /**
+     * The request also runs the collection's `beforeRead` (its own upload one) and the `afterRead`
+     * field traversal natively (`HookedResolved.nativeAfterRead`): its documents are the ones the
+     * collection `afterRead` hooks receive.
+     */
+    native?: boolean
   }
   op: Op
   payload: unknown
@@ -116,6 +122,12 @@ type NativeFuse = { fuseRegisterPlan: (json: string) => number }
  */
 export type HookedResolved = {
   access?: { value: unknown }
+  /**
+   * The read runs the collection's `beforeRead` and the `afterRead` field traversal natively: the
+   * plan's traversal holds every function it runs (`hookedFieldsNative`) and nothing populates
+   * (`./hooked.ts` checks both before any step runs in JS).
+   */
+  nativeAfterRead?: boolean
   select: unknown
   validated?: boolean
 }
@@ -459,7 +471,7 @@ const compiledFieldAccess = (
 }
 
 /** `afterRead`'s `depth` (`parseInt(String(depth))`, `defaultDepth`, capped at `maxDepth`). */
-const afterReadDepth = (incomingDepth: unknown, config: Any): number => {
+export const afterReadDepth = (incomingDepth: unknown, config: Any): number => {
   let depth =
     incomingDepth || incomingDepth === 0 ? parseInt(String(incomingDepth), 10) : config.defaultDepth
   if (depth > config.maxDepth) {
@@ -760,7 +772,7 @@ const buildFindRequest = (
   if (typeof db === 'string') {
     return guard(db)
   }
-  if (isHooked) {
+  if (isHooked && !resolved?.nativeAfterRead) {
     return {
       hooked: { db: { args: findArgs, method: 'find' }, fullWhere },
       op: 'find',
@@ -770,6 +782,12 @@ const buildFindRequest = (
       target,
       txn,
     }
+  }
+  if (
+    isHooked &&
+    (!plan.hookedFieldsNative || (depth && currentDepth <= depth && plan.hasRelations))
+  ) {
+    return guard('hooked:native')
   }
   const fieldAccess = compiledFieldAccess(prepared, fieldAccessIDs)
   if (typeof fieldAccess === 'string') {
@@ -788,6 +806,17 @@ const buildFindRequest = (
     select,
     showHiddenFields: Boolean(showHiddenFields),
   }).slice(0, -1)}${population ? `,"pop":${population.json}` : ''}}`
+  if (isHooked) {
+    return {
+      hooked: { db: { args: findArgs, method: 'find' }, fullWhere, native: true },
+      op: 'find',
+      payload: db.payload,
+      replayJoins: joinQuery.replay,
+      request,
+      target,
+      txn,
+    }
+  }
   return {
     op: 'find',
     payload: db.payload,

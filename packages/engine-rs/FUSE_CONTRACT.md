@@ -604,6 +604,26 @@ hook runs where upstream runs it.
   exact lane; a guard refusing the request after them continues on the exact lane, which runs them
   again (`guards['hooked:after-js']`). The lane's silent refusals are counted:
   `ineligible['hooked:<reason>']`, `guards['hooked:transaction' | 'hooked:<target>']`.
+  Before any of these steps the lane builds the request once as if they returned the call's own
+  `select`, `true` and the unchanged `where` (`isServedBeforeJS`): a call refused then continues on
+  the exact lane after `beforeOperation` only (`guards['hooked:before-js']`), so only a step's own
+  result (a non-inert access constraint, a select that is not a tree, a rewritten `where`) can
+  still lead to `hooked:after-js`.
+- **Native `afterRead`** (round 5, `PAYLOAD_RS_FUSE_HOOKED_NATIVE=off` turns it off): a find whose
+  hooked plan records only operation-level read hooks (collection `beforeOperation` / `afterRead` /
+  `afterOperation`, a `select` function: `hookedFieldsNative`; a user `beforeRead` or any field
+  hook, rich text hook or field read access without `overrideAccess` keeps the JS traversal) and
+  that populates nothing (`depth && currentDepth <= depth` false after `beforeOperation`, or no
+  relationship fields) reads with the fused request of section 2 without `raw`: the collection's
+  own `beforeRead` (upload legacy file data) and the `afterRead` field traversal run natively,
+  and the documents go straight to the collection `afterRead` hooks, then `afterOperation`. No
+  user function runs between the read access and those hooks, so the order of everything inside
+  the operation is upstream's (D1 covers the fewer ticks). A collection read access the compiler
+  refused makes a find a candidate only for this mode; the decision (depth, `isServedBeforeJS`)
+  is taken after `beforeOperation` and before the access runs, else the exact lane continues. A
+  native bail reads with `adapterRead` and runs the `beforeRead` hooks and the JS traversal. In
+  shadow mode the adapter's documents always take that JS path, are compared with the native ones
+  (`lane: 'hooked-native'`) and are the ones returned. Hits: `hits['find:hooked-native']`.
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks

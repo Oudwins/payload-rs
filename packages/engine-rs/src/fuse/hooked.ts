@@ -39,6 +39,7 @@ import { isCompileRefused } from '../compile/compileFunction.js'
 import { compileGuardsInstalled } from '../compile/guard.js'
 import { hookedAfterRead } from './hookedAfterRead.js'
 import {
+  afterReadDepth,
   fuseMode,
   hookedRequestBuilders,
   isAcceptedRequest,
@@ -60,6 +61,13 @@ type Op = 'count' | 'find' | 'findByID'
 const isOff = process.env.PAYLOAD_RS_FUSE_HOOKED === 'off'
 
 /**
+ * `PAYLOAD_RS_FUSE_HOOKED_NATIVE=off` turns off the native `afterRead` of the lane's finds
+ * (`nativeAfterRead`): their documents get the `beforeRead` hooks and the `afterRead` field
+ * traversal in JS, and a find whose read access the compiler refused runs on the exact lane.
+ */
+const isNativeOff = process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE === 'off'
+
+/**
  * `PAYLOAD_RS_FUSE_HOOKED_TRIM=off` (a measurement switch): the request is also built from the
  * caller's arguments before the `beforeOperation` hooks, as a guard (WP-AN's order).
  */
@@ -77,7 +85,7 @@ export const hookedRead = (
   args: Any,
   continueExact: ContinueExact,
 ): Promise<Any> | undefined => {
-  if (isOff || fuseMode === 'off' || !isCandidate(args)) {
+  if (isOff || fuseMode === 'off' || !isCandidate(op, args)) {
     return undefined
   }
   if (isTrimmed && args.collection.config?.hooks?.beforeOperation?.length) {
@@ -101,22 +109,23 @@ export const hookedRead = (
 }
 
 /** The call's collection has hooks on its read path and could be read on a fused target now. */
-const isCandidate = (args: Any) => {
+const isCandidate = (op: Op, args: Any) => {
   if (!isPlainObject(args)) {
     return false
   }
   const collection: Any = args.collection
   const req: Any = args.req
-  if (
-    typeof collection !== 'object' ||
-    collection === null ||
-    (!args.overrideAccess && isReadAccessRefused(collection)) ||
-    !isAcceptedRequest(req)
-  ) {
+  if (typeof collection !== 'object' || collection === null || !isAcceptedRequest(req)) {
     return false
   }
   const payload = req.payload
   if (typeof payload !== 'object' || payload === null) {
+    return false
+  }
+  // a read access the compiler refused: only a find the lane can read with its native
+  // `afterRead` (decided again after the `beforeOperation` hooks, before any other step)
+  const isAccessRefused = !args.overrideAccess && isReadAccessRefused(collection)
+  if (isAccessRefused && (op !== 'find' || isNativeOff || neverNative.has(collection))) {
     return false
   }
   const plan = getHookedCollectionPlan(collection, payload)
@@ -125,6 +134,12 @@ const isCandidate = (args: Any) => {
     return false
   }
   if (plan.hooked === undefined) {
+    return false
+  }
+  if (isAccessRefused && !hasNativeFields(plan, args)) {
+    // without `overrideAccess` that holds for every call until the config changes; a change that
+    // would make it native only goes unnoticed (the exact lane serves the calls)
+    neverNative.add(collection)
     return false
   }
   const target = getFusedTarget(payload.db)
@@ -148,6 +163,71 @@ const isCandidate = (args: Any) => {
 const isResolvedInJS = (op: Op, args: Any) =>
   !args?.overrideAccess ||
   (op !== 'count' && typeof args?.collection?.config?.select === 'function')
+
+/**
+ * Collections whose read access the compiler refused and whose hooked plan has no native
+ * `afterRead` without `overrideAccess` (`hasNativeFields`): their calls skip the plan lookup.
+ */
+const neverNative = new WeakSet<object>()
+
+/**
+ * The plan's `afterRead` field traversal runs natively for this call: the plan holds every
+ * function of it (`hookedFieldsNative`), and without `overrideAccess` no field read access is
+ * needed.
+ */
+const hasNativeFields = (plan: Any, args: Any) =>
+  plan.eligible &&
+  plan.hookedFieldsNative === true &&
+  (Boolean(args.overrideAccess) || plan.fieldAccess.length === 0)
+
+/**
+ * A find whose documents the native read returns after the collection's `beforeRead` and the
+ * `afterRead` field traversal (`HookedResolved.nativeAfterRead`): `hasNativeFields` and nothing to
+ * populate (`depth && currentDepth <= depth` false, or no relationship fields), on the arguments
+ * the `beforeOperation` hooks returned.
+ */
+const isNativeAfterRead = (op: Op, args: Any) => {
+  if (op !== 'find' || isNativeOff) {
+    return false
+  }
+  const payload = args.req.payload
+  const plan = getHookedCollectionPlan(args.collection, payload)
+  if (!hasNativeFields(plan, args)) {
+    return false
+  }
+  if (!(plan as Any).hasRelations) {
+    return true
+  }
+  const depth = afterReadDepth(args.depth, payload.config)
+  const currentDepth = args.currentDepth || 1
+  return (
+    typeof currentDepth === 'number' && Number.isFinite(depth) && !(depth && currentDepth <= depth)
+  )
+}
+
+/**
+ * The request's guards accept the call with the arguments the `beforeOperation` hooks returned,
+ * before any step runs in JS (a refusal after them would run those steps again on the exact
+ * lane): the request built as if `select` were the call's own, the read access returned `true`
+ * and the paths were validated.
+ */
+const isServedBeforeJS = (op: Op, args: Any, nativeAfterRead: boolean) => {
+  try {
+    const config = args.collection.config
+    const hooked = hookedRequestBuilders[op](args, {
+      access: args.overrideAccess ? undefined : { value: true },
+      nativeAfterRead,
+      select:
+        op === 'count'
+          ? undefined
+          : sanitizeSelect({ fields: config.flattenedFields, select: args.select }),
+      validated: !args.overrideAccess,
+    })?.hooked
+    return hooked !== undefined && Boolean(hooked.native) === nativeAfterRead
+  } catch {
+    return false
+  }
+}
 
 /** The operation's result when the read access returned `false` (`disableErrors`). */
 const deniedResult = (op: Op, args: Any) =>
@@ -193,7 +273,18 @@ const resolveAndRead = async (op: Op, args: Any, continueExact: ContinueExact): 
     count(stats.guards, 'hooked:draft')
     return continueExact(args)
   }
+  const nativeAfterRead = isNativeAfterRead(op, args) && isServedBeforeJS(op, args, true)
+  if (
+    !nativeAfterRead &&
+    ((!overrideAccess && isReadAccessRefused(args.collection)) ||
+      !isServedBeforeJS(op, args, false))
+  ) {
+    // the steps run on the exact lane (nothing ran in JS but the `beforeOperation` hooks)
+    count(stats.guards, 'hooked:before-js')
+    return continueExact(args)
+  }
   const resolved: HookedResolved = {
+    nativeAfterRead,
     select:
       op === 'count'
         ? undefined
@@ -322,6 +413,9 @@ const readAndFinish = async (
   continueExact: ContinueExact,
   resolved?: HookedResolved,
 ): Promise<Any> => {
+  if (fused.hooked!.native) {
+    return readNativeAndFinish(args, fused, resolved!)
+  }
   let read = await (fuseMode === 'shadow' ? shadowRead(fused, args) : nativeRead(fused))
   if (read === undefined) {
     if (!resolved) {
@@ -349,6 +443,56 @@ const readAndFinish = async (
     overrideAccess: args.overrideAccess,
     result: read,
   })
+}
+
+/**
+ * A find read with its native `afterRead` (`hooked.native`): the documents go to the collection
+ * `afterRead` hooks. A native bail reads with the operation's own database call and runs the
+ * `beforeRead` hooks and the field traversal in JS. Shadow mode runs that JS path on the adapter's
+ * result too, compares the documents with the native ones and continues with its own.
+ */
+const readNativeAndFinish = async (args: Any, fused: FusedRead, resolved: HookedResolved) => {
+  const fullWhere = fused.hooked!.fullWhere
+  const text = await runFusedNative(fused)
+  const bailed = text.charCodeAt(0) === 33 /* ! */
+  if (bailed) {
+    count(stats.bails, `hooked:${text.slice(1)}`)
+  }
+  if (bailed || fuseMode === 'shadow') {
+    const { op, request, target } = fused
+    const report = (difference: Record<string, unknown>) =>
+      recordDiff({ ...difference, lane: 'hooked-native', op, request })
+    const read = await adapterRead(
+      fused,
+      args,
+      bailed
+        ? undefined
+        : (call) =>
+            target.shadowExact
+              ? target.shadowExact(fused.payload, call, report, fused.txn !== undefined)
+              : call(),
+    )
+    count(stats.hits, bailed ? 'find:hooked' : 'find:hooked-native')
+    fused.replayJoins?.(args.joins)
+    return findTail(args, read, fullWhere, resolved, {
+      compare: bailed
+        ? undefined
+        : (result: Any) => {
+            const exactText = canonical(result)
+            const fusedText = canonical(JSON.parse(text))
+            if (exactText !== fusedText) {
+              report({ kind: 'result', ...firstDifference(exactText, fusedText) })
+            }
+          },
+      isAfterRead: false,
+    })
+  }
+  count(stats.hits, 'find:hooked-native')
+  if (fused.txn !== undefined) {
+    count(stats.transactions, 'find:hooked-native')
+  }
+  fused.replayJoins?.(args.joins)
+  return findTail(args, JSON.parse(text), fullWhere, resolved, { isAfterRead: true })
 }
 
 /** The native read's result, or `undefined` when it bailed. */
@@ -423,6 +567,12 @@ const findTail = async (
   result: Any,
   fullWhere: Any,
   resolved: HookedResolved | undefined,
+  native?: {
+    /** shadow mode: compares the result after the field traversal with the native one */
+    compare?: (result: Any) => void
+    /** the read ran the `beforeRead` hooks and the `afterRead` field traversal natively */
+    isAfterRead: boolean
+  },
 ) => {
   const {
     collection: { config: collectionConfig },
@@ -444,7 +594,7 @@ const findTail = async (
       })
 
   // beforeRead - Collection
-  if (collectionConfig?.hooks?.beforeRead?.length) {
+  if (!native?.isAfterRead && collectionConfig?.hooks?.beforeRead?.length) {
     result.docs = await Promise.all(
       result.docs.map(async (doc: Any) => {
         let docRef = doc
@@ -475,27 +625,30 @@ const findTail = async (
   }
 
   // afterRead - Fields
-  result.docs = await Promise.all(
-    result.docs.map(async (doc: Any) =>
-      hookedAfterRead({
-        collection: collectionConfig,
-        context: req.context,
-        currentDepth,
-        depth: depth!,
-        doc,
-        draft: draftsEnabled!,
-        fallbackLocale: fallbackLocale!,
-        findMany: true,
-        global: null,
-        locale: locale!,
-        overrideAccess: overrideAccess!,
-        populate,
-        req,
-        select,
-        showHiddenFields: showHiddenFields!,
-      }),
-    ),
-  )
+  if (!native?.isAfterRead) {
+    result.docs = await Promise.all(
+      result.docs.map(async (doc: Any) =>
+        hookedAfterRead({
+          collection: collectionConfig,
+          context: req.context,
+          currentDepth,
+          depth: depth!,
+          doc,
+          draft: draftsEnabled!,
+          fallbackLocale: fallbackLocale!,
+          findMany: true,
+          global: null,
+          locale: locale!,
+          overrideAccess: overrideAccess!,
+          populate,
+          req,
+          select,
+          showHiddenFields: showHiddenFields!,
+        }),
+      ),
+    )
+  }
+  native?.compare?.(result)
 
   // afterRead - Collection
   if (collectionConfig?.hooks?.afterRead?.length) {
