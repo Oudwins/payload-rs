@@ -496,7 +496,10 @@ impl std::hash::Hasher for FnvHasher {
 type FnvMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<FnvHasher>>;
 
 thread_local! {
-  static KEYS: std::cell::RefCell<FnvMap<String, Slot>> = std::cell::RefCell::new(FnvMap::default());
+  /// Never dropped by the thread-local destructor: on `process.exit` the JS engine is already torn
+  /// down when libc runs it (no env cleanup hooks ran), and freeing a slot then calls into it.
+  static KEYS: std::mem::ManuallyDrop<std::cell::RefCell<FnvMap<String, Slot>>> =
+    std::mem::ManuallyDrop::new(std::cell::RefCell::new(FnvMap::default()));
 }
 
 /// Internalized property-key string for `name` (engine-side names only). ASCII names are

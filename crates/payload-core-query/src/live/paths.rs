@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::hash::BuildHasherDefault;
 
@@ -133,8 +134,11 @@ type Recording = Option<Vec<(Weak, u32)>>;
 
 thread_local! {
   static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
-  static PLANS: RefCell<(HashMap<(Units, Units), Vec<PathPlan>, BuildHasherDefault<FnvHasher>>, usize)> =
-    RefCell::new((HashMap::default(), 0));
+  /// Never dropped by the thread-local destructor: on `process.exit` Node.js runs no env cleanup
+  /// hooks and tears the JS engine down before libc runs the destructors, so releasing the plans'
+  /// values there (string slots) calls into a dead engine and crashes the exit.
+  static PLANS: ManuallyDrop<RefCell<(HashMap<(Units, Units), Vec<PathPlan>, BuildHasherDefault<FnvHasher>>, usize)>> =
+    ManuallyDrop::new(RefCell::new((HashMap::default(), 0)));
 }
 
 fn record(fields: Local, length: u32) {
