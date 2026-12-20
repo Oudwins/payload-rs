@@ -38,6 +38,7 @@
  * takes: a hit reaches its caller in its own macrotask, like a lane result, never synchronously or
  * as an already resolved promise.
  */
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 
 import { setAfterSettle } from '../busyPoll.js'
@@ -285,7 +286,10 @@ export class ReadCache {
   private isSubscribed = false
   /** the time of the latest successful epoch poll (`performance.now()`) */
   private lastPollAt = -Infinity
-  /** reads may come from secondaries: the time of each collection's latest write (`ALL`: any) */
+  /**
+   * reads may come from secondaries: the time (`performance.now()`) of each collection's latest
+   * write (`ALL`: any)
+   */
   private readonly lastWrites?: Map<string, number>
   private readonly maxBytes: number
   /** Node driver writes in flight: request id -> what they may change */
@@ -332,7 +336,8 @@ export class ReadCache {
     this.maxBytes = Math.max(0, Number(options.maxBytes ?? defaultMaxBytes) || 0)
     this.channel = `payload:read-cache:${database}`
     this.epochKey = `${this.channel}:epoch`
-    this.podID = `${process.pid}.${Date.now().toString(36)}.${(podCounter++).toString(36)}.${Math.random().toString(36).slice(2)}`
+    // (no Date.now / Math.random: the engine's shadow traces record and replay those)
+    this.podID = `${process.pid}.${(podCounter++).toString(36)}.${randomBytes(8).toString('hex')}`
     caches.add(this)
     binding.trackWrites!(true)
     setAfterSettle(takeAllWrites)
@@ -342,7 +347,7 @@ export class ReadCache {
   private bump(names: readonly string[]) {
     this.stats.invalidations++
     if (this.lastWrites) {
-      const now = Date.now()
+      const now = performance.now()
       for (const name of names) {
         this.lastWrites.set(name, now)
       }
@@ -442,7 +447,7 @@ export class ReadCache {
    */
   private isLagging(names: readonly string[], startedAt: number) {
     const since = startedAt - readCacheTuning.secondaryLagMs
-    return [ALL, ...names].some((name) => (this.lastWrites!.get(name) ?? 0) > since)
+    return [ALL, ...names].some((name) => (this.lastWrites!.get(name) ?? -Infinity) > since)
   }
 
   private isServing() {
@@ -596,7 +601,7 @@ export class ReadCache {
       this.isActive = isActive
       if (isActive && this.lastWrites) {
         // writes made while the cache was off are unknown
-        this.lastWrites.set(ALL, Date.now())
+        this.lastWrites.set(ALL, performance.now())
       }
     }
   }
@@ -677,7 +682,7 @@ export class ReadCache {
     const epoch = this.epoch
     const names = [...collections]
     const gens = names.map((name) => this.gen(name))
-    const startedAt = Date.now()
+    const startedAt = this.lastWrites ? performance.now() : 0
     const promise = call()
     promise.then(
       (value) => {
