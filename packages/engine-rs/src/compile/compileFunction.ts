@@ -197,6 +197,12 @@ export const getCompiledFunction = (fn: AnyFunction): CompiledFunction | undefin
   return entry && 'ok' in entry ? entry : undefined
 }
 
+/** Whether the compiler refused `fn` (a memoized result, final), without compiling it. */
+export const isCompileRefused = (fn: AnyFunction): boolean => {
+  const entry = compiled.get(fn)
+  return entry !== undefined && 'ok' in entry && !entry.ok
+}
+
 const compileInner = (fn: AnyFunction, label: string, depth: number): CompiledFunction => {
   const existing = compiled.get(fn)
   if (existing) {

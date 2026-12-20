@@ -28,6 +28,8 @@ import { buildBeforeOperation } from '../../../payload/src/collections/operation
 import { callUserFunction } from '../../../payload/src/utilities/callUserFunction.js'
 import { sanitizeSelect } from '../../../payload/src/utilities/sanitizeSelect.js'
 import { skipCompilation } from '../../../payload/src/utilities/skipCompilation.js'
+import { isCompileRefused } from '../compile/compileFunction.js'
+import { compileGuardsInstalled } from '../compile/guard.js'
 import { hookedAfterRead } from './hookedAfterRead.js'
 import {
   fuseMode,
@@ -92,7 +94,12 @@ const isCandidate = (args: Any) => {
   }
   const collection: Any = args.collection
   const req: Any = args.req
-  if (typeof collection !== 'object' || collection === null || !isAcceptedRequest(req)) {
+  if (
+    typeof collection !== 'object' ||
+    collection === null ||
+    (!args.overrideAccess && isReadAccessRefused(collection)) ||
+    !isAcceptedRequest(req)
+  ) {
     return false
   }
   const payload = req.payload
@@ -106,6 +113,17 @@ const isCandidate = (args: Any) => {
   const target = getFusedTarget(payload.db)
   // a transaction user code may share stays on the exact lane (a Rust-owned one is served)
   return typeof target !== 'string' && isServedTransaction(req, target)
+}
+
+/**
+ * Without `overrideAccess`, the lane serves a call only with the collection's read access
+ * compiled (`prepare`'s `compiledAccess`, after the `beforeOperation` hooks): known before the
+ * plan's checks when the function is one the compiler refused (final) or no compile guards are
+ * installed. The call then runs on the exact lane whole (its `beforeOperation` hooks included).
+ */
+const isReadAccessRefused = (collection: Any) => {
+  const read = collection.config?.access?.read
+  return typeof read !== 'function' || !compileGuardsInstalled() || isCompileRefused(read)
 }
 
 /** The `beforeOperation` hooks, then the read of what they returned (or the exact lane). */
