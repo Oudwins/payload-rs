@@ -57,6 +57,10 @@ export const eagerReason = (adapter: Any, mongoose: Any): string | undefined => 
   if (adapter.mongoMemoryServer) {
     return 'mongoMemoryServer'
   }
+  if (adapter.readCache) {
+    // the read cache watches the open connection's client (readCache.ts)
+    return 'readCache'
+  }
   if (
     adapter.connectOptions?.bufferCommands === false ||
     mongoose.get('bufferCommands') === false

@@ -47,6 +47,37 @@ export default buildConfig({
 | `useBigIntForNumberIDs`           | Set to `true` to use `BigInt` for custom ID fields of type `'number'`. Useful for databases that don't support `double` or `int32` IDs. Defaults to `false`.                                                                                                                                                 |
 | `useJoinAggregations`             | Set to `false` to disable join aggregations (which use correlated subqueries) and instead populate join fields via multiple `find` queries. Defaults to `true`.                                                                                                                                              |
 | `usePipelineInSortLookup`         | Set to `false` to disable the use of `pipeline` in the `$lookup` aggregation in sorting. Defaults to `true`.                                                                                                                                                                                                 |
+| `readCache`                       | Opt-in cross-request cache of read results, invalidated through Redis: `{ redis: <url or ioredis client>, maxBytes?: number }`. Off by default. See [Read cache](#read-cache).                                                                                                                               |
+
+## Read cache
+
+With the Rust engine's MongoDB driver lane, `readCache` keeps the results of its database reads (`find`, `findOne`, `count`, join aggregations, `findDistinct`) across requests and serves them again until a write may have changed them. Only the database round trip is skipped: hooks and access control run on every request, and every hit is parsed into fresh objects from the same output a database read produces, so a hit returns exactly what a miss would.
+
+```ts
+mongooseAdapter({
+  url: process.env.DATABASE_URL,
+  readCache: { redis: process.env.REDIS_URL, maxBytes: 128 * 1024 * 1024 },
+})
+```
+
+`PAYLOAD_MONGO_READ_CACHE=<redis url>` (and `PAYLOAD_MONGO_READ_CACHE_MAX_BYTES`) turns it on for adapters that do not set `readCache`.
+
+- **Key.** A result is kept per read method and its exact query (filter, sort, projection, pagination, locale, collation). Each entry records the collections the read touched: its own, plus every `$lookup` / `$unionWith` collection of a join aggregation.
+- **Invalidation.** Every write through Payload bumps a generation of the collections it touches, in this process when it starts and again when it ends: creates, updates, deletes, upserts, bulk operations, drafts and versions, globals, jobs, preferences, migrations and any write on `payload.db.collections`, `payload.db.versions` or `payload.db.connection` (seen through the MongoDB driver's command monitoring, which the cache turns on), and the Rust engine's own writes. Writes in a transaction invalidate when they run and again when the transaction commits. A read only fills the cache if none of its collections changed while it ran.
+- **Other processes.** Every write is published on Redis (pub/sub channel `payload:read-cache:<database>`) once it ended, and every process sharing the Redis server drops its entries of those collections when the message arrives. Pub/sub costs nothing per read; checking generations in Redis on every read would add a Redis round trip (about 60 µs on loopback) to every cached read.
+- **Consistency window.** A process can serve a result for at most the Redis delivery time (well under a millisecond on a local network) after another process's write ended. Writes made in this process are never served stale.
+- **Secondaries.** With a `readPreference` other than `primary`, a read may reach a secondary that has not applied a write yet; such reads are not cached for 5 seconds after a write to one of their collections. A secondary lagging further behind can still have its result cached until the next write.
+- **Transactions.** Reads inside a transaction (`req.transactionID`) always go to the database.
+- **Redis unavailable.** While either Redis connection is down, or the subscription is not confirmed, the cache is off and empty: reads go to the database. Writes this process could not publish meanwhile are followed by a message telling every process to drop everything once Redis is back.
+- **Memory.** At most `maxBytes` of results (default 128 MiB) are kept, least recently used dropped first.
+
+<Banner type="warning">
+  Writes that bypass Payload are not seen: another application or a `mongosh`
+  session writing to the same database, a separate `MongoClient`, TTL index
+  expiry. Results they change keep being served until a Payload write touches
+  the same collection. Only enable the cache when every write goes through
+  Payload.
+</Banner>
 
 ## Access to Mongoose models
 

@@ -9,6 +9,7 @@ pub mod client;
 pub mod json;
 pub mod transform;
 pub mod value;
+pub mod written;
 
 use mongodb::bson::{Bson, Document};
 use mongodb::options::{Collation, Hint};

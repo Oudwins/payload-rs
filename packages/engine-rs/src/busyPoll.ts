@@ -38,13 +38,31 @@ const poll = () => {
   }
 }
 
+/**
+ * Runs after each polled call settles, ahead of its caller's continuation (the read cache takes
+ * the Rust client's write notes there: mongo-driver/readCache.ts); unset without a read cache.
+ */
+let afterSettle: (() => void) | undefined
+
+export const setAfterSettle = (hook: (() => void) | undefined) => {
+  afterSettle = hook
+}
+
 const settle = () => {
   pending--
+  afterSettle?.()
+}
+
+const settled = () => {
+  afterSettle?.()
 }
 
 /** `promise` (returned as is), with the event loop polled while it is pending. */
 export const busyPoll = <Result>(promise: Promise<Result>) => {
   if (!isEnabled) {
+    if (afterSettle) {
+      void promise.then(settled, settled)
+    }
     return promise
   }
   pending++

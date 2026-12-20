@@ -147,6 +147,19 @@ export interface Args {
    */
   mongoMemoryServer?: MongoMemoryReplSet
   prodMigrations?: MongooseMigration[]
+  /**
+   * Opt-in cross-request cache of the Rust driver lane's read results, invalidated per collection
+   * by every write made through Payload, in this process and (through Redis pub/sub) in every other
+   * process sharing `redis`. Writes made to MongoDB behind Payload's back are not seen. Needs the
+   * Rust engine's driver lane; `PAYLOAD_MONGO_READ_CACHE=<redis url>` turns it on when unset here.
+   * See the MongoDB docs ("Read cache") for its semantics and consistency window.
+   */
+  readCache?: {
+    /** Upper bound of the cached results' size in bytes (least recently used dropped first). @default 134217728 (128 MiB) */
+    maxBytes?: number
+    /** A Redis URL, or an ioredis client (the cache uses two `duplicate()`s of it). */
+    redis: { duplicate(options?: Record<string, unknown>): unknown } | string
+  }
 
   transactionOptions?: false | TransactionOptions
 
@@ -259,6 +272,12 @@ export function mongooseAdapter({
   migrationDir: migrationDirArg,
   mongoMemoryServer,
   prodMigrations,
+  readCache = process.env.PAYLOAD_MONGO_READ_CACHE
+    ? {
+        maxBytes: Number(process.env.PAYLOAD_MONGO_READ_CACHE_MAX_BYTES) || undefined,
+        redis: process.env.PAYLOAD_MONGO_READ_CACHE,
+      }
+    : undefined,
   transactionOptions = {},
   url,
   useAlternativeDropDatabase = false,
@@ -329,6 +348,7 @@ export function mongooseAdapter({
       payload,
       prodMigrations,
       queryDrafts,
+      readCache,
       rollbackTransaction,
       updateGlobal,
       updateGlobalVersion,

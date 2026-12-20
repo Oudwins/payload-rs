@@ -33,6 +33,11 @@ export const connect: Connect = async function connect(
     connectionOptions.autoIndex = false
   }
 
+  if (this.readCache) {
+    // the read cache sees the writes of this connection through the driver's command monitoring
+    connectionOptions.monitorCommands = true
+  }
+
   try {
     if (!this.connection) {
       this.connection = await mongoose.createConnection(urlToConnect, connectionOptions).asPromise()

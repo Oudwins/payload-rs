@@ -311,3 +311,58 @@ pub fn mongo_driver_transform(plan: u32, docs: BufferSlice, lean_with_id: bool, 
     Err(error) => format!("!{error}"),
   }
 }
+
+/// Turns on (or off) the notes of what the Rust client's commands may change, for the JS read
+/// cache (crates/payload-mongo-driver/src/written.rs).
+#[napi]
+pub fn mongo_driver_track_writes(on: bool) {
+  payload_mongo_driver::written::track(on);
+}
+
+/// Takes the notes of `client` (written.rs): `null` when there are none, `"*"` when anything may
+/// have changed, else the collection names as a JSON array.
+#[napi]
+pub fn mongo_driver_take_writes(client: u32) -> Option<String> {
+  let touched = payload_mongo_driver::written::take(client)?;
+  Some(if touched.all { "*".to_string() } else { serde_json::to_string(&touched.names).unwrap_or_else(|_| "*".to_string()) })
+}
+
+/// A value already on the JS thread (resolved as it is).
+struct Held(napi::sys::napi_value);
+
+impl ToNapiValue for Held {
+  unsafe fn to_napi_value(_env: napi::sys::napi_env, value: Self) -> Result<napi::sys::napi_value> {
+    Ok(value.0)
+  }
+}
+
+/// `settle(holder)`: a promise resolved with `holder.value`, settled like every lane call's
+/// promise (queued on the environment's settle port, crate::settle: one wake-up of the JS thread,
+/// its own callback scope) without any I/O. The read cache's hits resolve through it, so a hit
+/// reaches its caller on the same macrotask path as a lane result.
+#[napi]
+pub fn mongo_driver_settle<'env>(env: &'env Env, holder: Object<'env>) -> Result<Object<'env>> {
+  let mut reference = std::ptr::null_mut();
+  let status = unsafe { napi::sys::napi_create_reference(env.raw(), holder.raw(), 1, &mut reference) };
+  if status != napi::sys::Status::napi_ok {
+    return Err(Error::new(Status::GenericFailure, "settle: napi_create_reference failed"));
+  }
+  let reference = reference as usize;
+  let (deferred, promise) = crate::settle::create::<Held>(env)?;
+  deferred.resolve(Box::new(move |env| {
+    let raw = env.raw();
+    let reference = reference as napi::sys::napi_ref;
+    let mut holder = std::ptr::null_mut();
+    let mut value = std::ptr::null_mut();
+    unsafe {
+      napi::sys::napi_get_reference_value(raw, reference, &mut holder);
+      napi::sys::napi_delete_reference(raw, reference);
+    }
+    let status = unsafe { napi::sys::napi_get_named_property(raw, holder, c"value".as_ptr(), &mut value) };
+    if status != napi::sys::Status::napi_ok {
+      return Err(Error::new(Status::GenericFailure, "settle: holder without value"));
+    }
+    Ok(Held(value))
+  }));
+  Ok(promise)
+}

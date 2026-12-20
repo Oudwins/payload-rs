@@ -19,7 +19,16 @@ export type DriverBinding = {
   findOne: (client: number, plan: number, args: Uint8Array) => Promise<string>
   paginate: (client: number, plan: number, args: Uint8Array) => Promise<string>
   registerPlan: (planJson: string) => number
+  /**
+   * A promise resolved with `holder.value`, settled on the engine's settle port like every lane
+   * call (the read cache's hits: readCache.ts). Absent on an addon without it.
+   */
+  settle?: (holder: { value: string | Uint8Array }) => Promise<string | Uint8Array>
   stats: () => number[]
+  /** The Rust client's write notes (written.rs): `null`, `"*"` or a JSON array of collections. */
+  takeWrites?: (client: number) => null | string
+  /** Turns the Rust client's write notes on / off. */
+  trackWrites?: (on: boolean) => void
   /** The read transform of `raw: true` documents (concatenated BSON): JSON documents or `!reason`. */
   transform: (
     plan: number,
@@ -56,7 +65,10 @@ type DriverAddon = {
   mongoDriverFindOne?: DriverBinding['findOne']
   mongoDriverPaginate?: DriverBinding['paginate']
   mongoDriverRegisterPlan?: DriverBinding['registerPlan']
+  mongoDriverSettle?: DriverBinding['settle']
   mongoDriverStats?: DriverBinding['stats']
+  mongoDriverTakeWrites?: DriverBinding['takeWrites']
+  mongoDriverTrackWrites?: DriverBinding['trackWrites']
   mongoDriverTransform?: DriverBinding['transform']
   mongoDriverTxnBegin?: DriverBinding['txnBegin']
   mongoDriverTxnCommand?: DriverBinding['txnCommand']
@@ -92,7 +104,10 @@ export const getDriverBinding = (): DriverBinding | null => {
     findOne: busyPolled(addon.mongoDriverFindOne!),
     paginate: busyPolled(addon.mongoDriverPaginate!),
     registerPlan: addon.mongoDriverRegisterPlan!,
+    settle: addon.mongoDriverSettle ? busyPolled(addon.mongoDriverSettle) : undefined,
     stats: addon.mongoDriverStats!,
+    takeWrites: addon.mongoDriverTakeWrites,
+    trackWrites: addon.mongoDriverTrackWrites,
     transform: addon.mongoDriverTransform!,
     txnBegin: addon.mongoDriverTxnBegin!,
     txnCommand: busyPolled(addon.mongoDriverTxnCommand!),

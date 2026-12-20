@@ -40,6 +40,7 @@ import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlo
 import { isTracing, traceDriverOperation, untraced } from '../shadow-mongo/trace.js'
 import { type DriverBinding } from './binding.js'
 import { buildTransformPlan } from './plan.js'
+import { type ReadCache, readCollections, type ReadMethod } from './readCache.js'
 import { RustSession } from './rustTxn.js'
 import { verifyMode, verifyResult } from './verify.js'
 
@@ -55,6 +56,8 @@ export type DriverLane = {
   paginate: Any
   /** `entity key -> plan id | null`, per kind. */
   plans: Map<string, WeakMap<object, null | number>>
+  /** The adapter's read cache (readCache.ts), when configured. */
+  readCache?: ReadCache
   /** The client's read preference mode (Node driver spelling, `primary` when none is set). */
   readPreference: string
   /** The replica set the client's topology names (`null`: none, transactions off). */
@@ -576,6 +579,28 @@ const serializeArgs = (lane: DriverLane, args: Record<string, unknown>) =>
   })
 
 /**
+ * The lane read `method` with `args` on the Rust client, through the read cache when the adapter
+ * has one and the read runs outside any transaction (readCache.ts).
+ */
+const driverRead = <Method extends ReadMethod>(
+  lane: DriverLane,
+  method: Method,
+  plan: number,
+  args: Record<string, unknown>,
+): ReturnType<DriverBinding[Method]> => {
+  const bytes = serializeArgs(lane, args)
+  const call = (): Any =>
+    method === 'count' || method === 'aggregateRaw'
+      ? lane.binding[method as 'count'](lane.clientID, bytes)
+      : lane.binding[method as 'paginate'](lane.clientID, plan, bytes)
+  const cache = lane.readCache
+  if (cache === undefined || lane.txn !== undefined || lane.session) {
+    return call()
+  }
+  return cache.read(method, plan, bytes, readCollections(args), call) as Any
+}
+
+/**
  * Reads inside a mongoose transaction stay on the lane, with Node driver I/O in the session
  * (`PAYLOAD_MONGO_DRIVER_SESSION_IO=false`: they run on the mongoose lane instead).
  */
@@ -879,7 +904,7 @@ const lanePaginate = async (
   const [rawCount, docs] = outcome(
     lane.session
       ? await sessionPaginate(lane, Model, plan, args, countCast, findCast)
-      : await lane.binding.paginate(lane.clientID, plan, serializeArgs(lane, args)),
+      : await driverRead(lane, 'paginate', plan, args),
   )
   if (trace) {
     if (countCast) {
@@ -1039,7 +1064,7 @@ const laneAggregatePaginate = async ({
   const [countResult, docs] = outcome(
     lane.session
       ? await sessionAggregate(lane, Model, plan, args, countCast)
-      : await lane.binding.aggregate(lane.clientID, plan, serializeArgs(lane, args)),
+      : await driverRead(lane, 'aggregate', plan, args),
   )
   if (trace) {
     traceDriverOperation(args.collection, 'aggregate', [
@@ -1288,7 +1313,7 @@ const laneFindOne = async (lane: DriverLane, Model: Any, cast: Any, plan: number
   const result = outcome(
     lane.session
       ? await sessionFindOne(lane, Model, plan, args, cast)
-      : await lane.binding.findOne(lane.clientID, plan, serializeArgs(lane, args)),
+      : await driverRead(lane, 'findOne', plan, args),
   )
   if (trace) {
     traceDriverOperation(args.collection, 'findOne', [cast.filter, cast.options])
@@ -1356,7 +1381,7 @@ const laneCount = async ({
   if (isTracing()) {
     traceCount(args.collection, countCast)
   }
-  const totalDocs = outcome(await lane.binding.count(lane.clientID, serializeArgs(lane, args)))
+  const totalDocs = outcome(await driverRead(lane, 'count', -1, args))
   return { totalDocs }
 }
 
@@ -1734,8 +1759,10 @@ const isDiscriminatorModel = (Model: Any) =>
  */
 const driverAggregate = async (lane: DriverLane, Model: Any, stages: Any[]) => {
   const collection = Model.collection.collectionName
-  const args = serializeArgs(lane, { collection, pipeline: stages })
-  const bytes = await lane.binding.aggregateRaw(lane.clientID, args).catch((error: Error) => {
+  const bytes = await driverRead(lane, 'aggregateRaw', -1, {
+    collection,
+    pipeline: stages,
+  }).catch((error: Error) => {
     throw new Fallback(`driver: ${error.message}`)
   })
   if (isTracing()) {

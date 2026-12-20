@@ -23,6 +23,7 @@ use tokio::runtime::Runtime;
 use crate::json::{write_object, write_value};
 use crate::transform::{Flags, Plan, ReadShape, transform_read};
 use crate::value::{Bail, V, decode_document};
+use crate::written;
 
 /// Why a driver lane call did not produce a result: the JS glue re-runs it on the mongoose lane
 /// (reads are idempotent), which yields upstream's result or error.
@@ -521,7 +522,11 @@ pub async fn command(
 ) -> std::result::Result<Document, String> {
   let state = client(client_id).map_err(|e| serde_json::json!({ "message": e.to_string() }).to_string())?;
   let database = state.client.database(database.as_deref().unwrap_or(&state.default_database));
-  database.run_command(command).await.map_err(|error| {
+  let touched = written::of_document(&command);
+  written::note(client_id, &touched);
+  let reply = database.run_command(command).await;
+  written::note(client_id, &touched);
+  reply.map_err(|error| {
     let mut out = serde_json::json!({ "message": error.to_string() });
     if let mongodb::error::ErrorKind::Command(command_error) = error.kind.as_ref() {
       out["code"] = serde_json::json!(command_error.code);
@@ -538,6 +543,18 @@ pub async fn command(
 struct Txn {
   client: u32,
   session: Arc<tokio::sync::Mutex<Option<ClientSession>>>,
+  /// what its commands may change (noted again when it commits: `written`)
+  touched: Mutex<written::Touched>,
+}
+
+impl Txn {
+  /// Notes `touched` for a command of this transaction (when it starts / ends).
+  fn note(&self, touched: &written::Touched) {
+    if !touched.is_empty() {
+      written::note(self.client, touched);
+      self.touched.lock().expect("txn touched").add(touched);
+    }
+  }
 }
 
 static NEXT_TXN: AtomicU32 = AtomicU32::new(1);
@@ -554,7 +571,7 @@ fn txn(id: u32) -> Option<Arc<Txn>> {
 /// Registers a transaction on `client`; returns its id.
 pub fn txn_begin(client: u32) -> u32 {
   let id = NEXT_TXN.fetch_add(1, Ordering::Relaxed);
-  txns().lock().expect("txns").insert(id, Arc::new(Txn { client, session: Default::default() }));
+  txns().lock().expect("txns").insert(id, Arc::new(Txn { client, session: Default::default(), touched: Default::default() }));
   id
 }
 
@@ -593,7 +610,10 @@ pub async fn txn_end(id: u32, commit: bool) -> std::result::Result<(), String> {
   let Some(session) = guard.as_mut() else {
     return Ok(());
   };
+  let touched = if commit { txn.touched.lock().expect("txn touched").clone() } else { Default::default() };
+  written::note(txn.client, &touched);
   let outcome = if commit { session.commit_transaction().await } else { session.abort_transaction().await };
+  written::note(txn.client, &touched);
   guard.take();
   outcome.map_err(|error| command_error_json(&error))
 }
@@ -602,11 +622,15 @@ pub async fn txn_end(id: u32, commit: bool) -> std::result::Result<(), String> {
 /// code?, codeName?, errorLabels? }`.
 pub async fn txn_command(id: u32, database: Option<String>, command: Document) -> std::result::Result<Document, String> {
   let message = |e: LaneError| serde_json::json!({ "message": e.to_string() }).to_string();
-  let client_id = txn(id).ok_or_else(|| message(LaneError::Bail("unknown transaction")))?.client;
-  let state = client(client_id).map_err(message)?;
+  let owner = txn(id).ok_or_else(|| message(LaneError::Bail("unknown transaction")))?;
+  let state = client(owner.client).map_err(message)?;
   let mut session = txn_session(id).await.map_err(message)?;
   let database = state.client.database(database.as_deref().unwrap_or(&state.default_database));
-  database.run_command(command).session(session.get()).await.map_err(|error| command_error_json(&error))
+  let touched = written::of_document(&command);
+  owner.note(&touched);
+  let reply = database.run_command(command).session(session.get()).await;
+  owner.note(&touched);
+  reply.map_err(|error| command_error_json(&error))
 }
 
 fn command_error_json(error: &mongodb::error::Error) -> String {
@@ -773,11 +797,15 @@ pub async fn txn_command_raw(
   command: RawDocumentBuf,
 ) -> std::result::Result<Document, String> {
   let message = |e: LaneError| serde_json::json!({ "message": e.to_string() }).to_string();
-  let client_id = txn(id).ok_or_else(|| message(LaneError::Bail("unknown transaction")))?.client;
-  let state = client(client_id).map_err(message)?;
+  let owner = txn(id).ok_or_else(|| message(LaneError::Bail("unknown transaction")))?;
+  let state = client(owner.client).map_err(message)?;
   let mut session = txn_session(id).await.map_err(message)?;
   let database = state.client.database(database.as_deref().unwrap_or(&state.default_database));
-  database.run_raw_command(command).session(session.get()).await.map_err(|error| command_error_json(&error))
+  let touched = written::of_raw(&command);
+  owner.note(&touched);
+  let reply = database.run_raw_command(command).session(session.get()).await;
+  owner.note(&touched);
+  reply.map_err(|error| command_error_json(&error))
 }
 
 /// The name of the database commands for `database` run on (`None`: the client's default).
@@ -795,7 +823,11 @@ pub async fn command_raw(
 ) -> std::result::Result<Document, String> {
   let state = client(client_id).map_err(|e| serde_json::json!({ "message": e.to_string() }).to_string())?;
   let database = state.client.database(database.as_deref().unwrap_or(&state.default_database));
-  database.run_raw_command(command).await.map_err(|error| command_error_json(&error))
+  let touched = written::of_raw(&command);
+  written::note(client_id, &touched);
+  let reply = database.run_raw_command(command).await;
+  written::note(client_id, &touched);
+  reply.map_err(|error| command_error_json(&error))
 }
 
 /// What a lane write ([`write`]) resolves with after a successful command.

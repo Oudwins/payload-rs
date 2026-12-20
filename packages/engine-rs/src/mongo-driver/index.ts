@@ -14,6 +14,7 @@ import { resolveDbMongodbMongoose } from '../mongo-live/host.js'
 import { getDriverBinding } from './binding.js'
 import { createLaneMethod, type DriverLane, laneMethods, laneStats } from './lane.js'
 import { connectLazily, createAdapterView, eagerReason, isMongooseUnopened } from './lazy.js'
+import { ReadCache, readCacheOptionsOf } from './readCache.js'
 import {
   installRustTransactions,
   isRustTransactionEnabled,
@@ -157,7 +158,12 @@ const createLane = async (adapter: Any) => {
     clientless[result.reason] = (clientless[result.reason] ?? 0) + 1
     return undefined
   }
-  let info: { id: number; readPreference: string; replicaSet: null | string }
+  let info: {
+    defaultDatabase: string
+    id: number
+    readPreference: string
+    replicaSet: null | string
+  }
   try {
     info = JSON.parse(await binding.connect(adapter.url, JSON.stringify(result.spec)))
   } catch {
@@ -169,13 +175,26 @@ const createLane = async (adapter: Any) => {
   const requireFromDbMongodb = createRequire(
     new URL('../../../db-mongodb/package.json', import.meta.url),
   )
-  const lane = {
+  const readCacheOptions = readCacheOptionsOf(adapter, binding)
+  let readCache: ReadCache | undefined
+  if (readCacheOptions) {
+    readCache = new ReadCache(
+      binding,
+      info.id,
+      readCacheOptions,
+      info.defaultDatabase,
+      info.readPreference,
+    )
+    readCache.start(readCacheOptions.redis)
+  }
+  const lane: DriverLane = {
     binding,
     BSON: mongoose.mongo.BSON,
     clientID: info.id,
     mongoose,
     paginate: requireFromDbMongodb('mongoose-paginate-v2').paginate,
     plans: new Map(),
+    readCache,
     readPreference: info.readPreference,
     replicaSet: info.replicaSet,
     view: createAdapterView(adapter),
@@ -223,14 +242,22 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
   const upstreamConnect = adapter.connect
   adapter.connect = async function connect(this: Any, ...args: Any[]) {
     const hotReload = Boolean(args[0]?.hotReload)
-    if (lanes.has(this)) {
+    const existing = lanes.get(this)
+    if (existing) {
       // a reconnect (hot reload): mongoose only if it was opened
-      return isMongooseUnopened(this) ? undefined : upstreamConnect.apply(this, args)
+      if (isMongooseUnopened(this) || !existing.readCache) {
+        return isMongooseUnopened(this) ? undefined : upstreamConnect.apply(this, args)
+      }
+      await upstreamConnect.apply(this, args)
+      existing.readCache.watchNodeClient(this.connection?.getClient?.())
+      return
     }
     const eager = eagerReason(this, resolveDbMongodbMongoose())
     if (eager) {
       connects[`eager: ${eager}`] = (connects[`eager: ${eager}`] ?? 0) + 1
       const [, eagerLane] = await Promise.all([upstreamConnect.apply(this, args), createLane(this)])
+      // the read cache sees mongoose's writes through its client's command monitoring
+      eagerLane?.readCache?.watchNodeClient(this.connection?.getClient?.())
       if (isVersionsIndexOn && eagerLane) {
         await awaitVersionsIndexes({ adapter: this, lane: eagerLane })
       }
@@ -252,6 +279,7 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const lane = lanes.get(this)
     if (lane) {
       lanes.delete(this)
+      lane.readCache?.close()
       await lane.binding.close(lane.clientID)
       // closes the (maybe never opened) mongoose connection without opening it
       return upstreamDestroy.apply(lane.view, args)
