@@ -14,7 +14,7 @@ import { resolveDbMongodbMongoose } from '../mongo-live/host.js'
 import { getDriverBinding } from './binding.js'
 import { createLaneMethod, type DriverLane, laneMethods, laneStats } from './lane.js'
 import { connectLazily, createAdapterView, eagerReason, isMongooseUnopened } from './lazy.js'
-import { ReadCache, readCacheOptionsOf } from './readCache.js'
+import { ReadCache, readCacheOptionsOf, readCacheStats } from './readCache.js'
 import {
   installRustTransactions,
   isRustTransactionEnabled,
@@ -36,6 +36,7 @@ const clientless: Record<string, number> = {}
 export const getDriverLaneStats = () => {
   const binding = getDriverBinding()
   const [calls, served, bailed] = binding?.stats() ?? [0, 0, 0]
+  const readCache = readCacheStats()
   return {
     clientless: { ...clientless },
     clients: { bailed, calls, served },
@@ -43,6 +44,7 @@ export const getDriverLaneStats = () => {
     fallback: laneStats.fallback,
     inTransaction: laneStats.inTransaction,
     ...(isRustTransactionEnabled ? { rustTransactions: rustTransactionStats } : {}),
+    ...(readCache ? { readCache } : {}),
     served: laneStats.served,
     ...(verifyMode() !== 'off' ? { verify: verifyStats } : {}),
   }

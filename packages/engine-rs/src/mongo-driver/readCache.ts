@@ -131,11 +131,12 @@ export const pipelineCollections = (pipeline: unknown, into: Set<string>): boole
     if (Array.isArray(value)) {
       return value.every(visit)
     }
-    if (
-      value === null ||
-      typeof value !== 'object' ||
-      Object.getPrototypeOf(value) !== Object.prototype
-    ) {
+    if (value === null || typeof value !== 'object') {
+      return true
+    }
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null) {
+      // ObjectId, Date, Buffer, RegExp...: values, not stages
       return true
     }
     for (const key of Object.keys(value)) {
@@ -175,6 +176,20 @@ const redisClass = () =>
 
 /** The read caches of this process (the Rust notes are per client, taken for each). */
 const caches = new Set<ReadCache>()
+
+/** The counters of this process's read caches, summed (`undefined`: none). */
+export const readCacheStats = () => {
+  if (caches.size === 0) {
+    return undefined
+  }
+  const sum: Record<string, number> = {}
+  for (const cache of caches) {
+    for (const [key, value] of Object.entries({ ...cache.stats, ...cache.size() })) {
+      sum[key] = (sum[key] ?? 0) + value
+    }
+  }
+  return sum
+}
 
 /** Takes the Rust client's write notes of every cache (after each engine call settles). */
 const takeAllWrites = () => {
