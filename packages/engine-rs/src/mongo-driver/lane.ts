@@ -42,6 +42,7 @@ import { type DriverBinding } from './binding.js'
 import { buildTransformPlan } from './plan.js'
 import { type ReadCache, readCollections, type ReadMethod } from './readCache.js'
 import { RustSession } from './rustTxn.js'
+import { type Speculation } from './speculate.js'
 import { verifyMode, verifyResult } from './verify.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- mirrors untyped upstream code */
@@ -62,11 +63,15 @@ export type DriverLane = {
   readPreference: string
   /** The replica set the client's topology names (`null`: none, transactions off). */
   replicaSet: null | string
+  /** The request of the call (set only with `speculation`). */
+  req?: Any
   /**
    * The mongoose transaction session of the call: its I/O runs on the Node driver in that session
    * (`raw: true` documents, transformed in Rust) instead of on the Rust client.
    */
   session?: Any
+  /** The adapter's speculative reads (speculate.ts), when configured. */
+  speculation?: Speculation
   /** The Rust-owned transaction the call's reads run in (rustTxn.ts, prototype). */
   txn?: number
   /** The adapter for the lane's own calls of upstream helpers (lazy.ts `createAdapterView`). */
@@ -580,7 +585,8 @@ const serializeArgs = (lane: DriverLane, args: Record<string, unknown>) =>
 
 /**
  * The lane read `method` with `args` on the Rust client, through the read cache when the adapter
- * has one and the read runs outside any transaction (readCache.ts).
+ * has one and the read runs outside any transaction (readCache.ts), and from an early read of the
+ * request when the adapter speculates (speculate.ts).
  */
 const driverRead = <Method extends ReadMethod>(
   lane: DriverLane,
@@ -594,7 +600,16 @@ const driverRead = <Method extends ReadMethod>(
       ? lane.binding[method as 'count'](lane.clientID, bytes)
       : lane.binding[method as 'paginate'](lane.clientID, plan, bytes)
   const cache = lane.readCache
-  if (cache === undefined || lane.txn !== undefined || lane.session) {
+  if (lane.txn !== undefined || lane.session) {
+    return call()
+  }
+  if (lane.speculation && lane.req) {
+    const collections = readCollections(args)
+    return lane.speculation.read(lane.req, method, plan, bytes, collections, () =>
+      cache === undefined ? call() : cache.read(method, plan, bytes, collections, call),
+    ) as Any
+  }
+  if (cache === undefined) {
     return call()
   }
   return cache.read(method, plan, bytes, readCollections(args), call) as Any
@@ -2166,7 +2181,11 @@ export const createLaneMethod = ({
     try {
       const result = await implementation.call(
         lane.view,
-        session ? { ...lane, session } : lane,
+        session
+          ? { ...lane, session }
+          : lane.speculation && args?.req
+            ? { ...lane, req: args.req }
+            : lane,
         args,
       )
       laneStats.served[method] = (laneStats.served[method] ?? 0) + 1

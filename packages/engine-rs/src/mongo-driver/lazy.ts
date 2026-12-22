@@ -61,6 +61,10 @@ export const eagerReason = (adapter: Any, mongoose: Any): string | undefined => 
     // the read cache watches the open connection's client (readCache.ts)
     return 'readCache'
   }
+  if (adapter.speculativeReads) {
+    // so does the write fence of the speculative reads (speculate.ts)
+    return 'speculativeReads'
+  }
   if (
     adapter.connectOptions?.bufferCommands === false ||
     mongoose.get('bufferCommands') === false

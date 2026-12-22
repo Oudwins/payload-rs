@@ -48,6 +48,7 @@ export default buildConfig({
 | `useJoinAggregations`             | Set to `false` to disable join aggregations (which use correlated subqueries) and instead populate join fields via multiple `find` queries. Defaults to `true`.                                                                                                                                              |
 | `usePipelineInSortLookup`         | Set to `false` to disable the use of `pipeline` in the `$lookup` aggregation in sorting. Defaults to `true`.                                                                                                                                                                                                 |
 | `readCache`                       | Opt-in cross-request cache of read results, invalidated through Redis: `{ redis: <url or ioredis client>, maxBytes?: number }`. Off by default. See [Read cache](#read-cache).                                                                                                                               |
+| `speculativeReads`                | Opt-in: send a REST `GET` request's database reads early, as the previous request with the same signature made them, and use an early result only when the read is byte-for-byte the same and nothing it reads was written since. Off by default. See [Speculative reads](#speculative-reads).               |
 
 ## Read cache
 
@@ -79,6 +80,24 @@ mongooseAdapter({
   the same collection. Only enable the cache when every write goes through
   Payload.
 </Banner>
+
+## Speculative reads
+
+With the Rust engine's MongoDB driver lane, `speculativeReads: true` (or `PAYLOAD_MONGO_SPECULATIVE_READS=true` for adapters that do not set it) overlaps a request's database round trips with its JavaScript work. A REST API `GET` request records the reads the driver lane makes for it (`find`, `findOne`, `count`, join aggregations, `findDistinct`) as their exact commands. The next request with the same signature (path and query string, and its credentials: the `Authorization` header and the auth cookie) sends the recorded commands to MongoDB early, starting at its own first read, while access control, hooks and population run as always. When the request then makes a read, it uses the early result only if the command is byte-for-byte the one sent early and no write to any collection the read touches has been seen since the early read was sent; otherwise the read runs as it would without the option.
+
+```ts
+mongooseAdapter({
+  url: process.env.DATABASE_URL,
+  speculativeReads: true,
+})
+```
+
+- **What is the same.** Every hook, access check and query build runs, in the same order. A used result is the output of the very command the request makes, parsed into fresh objects, and it reaches the caller on the same path as a database read (never synchronously, never in the macrotask that asked for it). An early read that fails, or that is never asked for, is dropped silently: errors only ever come from the request's own reads. Reads inside a transaction, local API calls and requests other than REST `GET`s never use early results.
+- **Write fence.** The same write tracking as the [read cache](#read-cache): every write through Payload in this process (mongoose's writes through command monitoring, which the option turns on and which opens the mongoose connection eagerly with `PAYLOAD_MONGO_DRIVER=lazy`, and the Rust engine's own writes), at its start and end, including a write made by the request itself, for example in a hook. With `readCache` configured, the writes other processes publish through Redis count too, and nothing is sent early while the cache is not serving (Redis unreachable).
+- **Consistency: a read may observe the database at any point after the request started.** Without the option a read observes the database at some point after it was issued. With it, a read can observe it as of when its early read was sent: at the earliest the request's first database read. The difference is limited to writes Payload in this process did not see: a write by another process (or behind Payload's back: `mongosh`, a separate `MongoClient`, TTL expiry) that committed after the early read was sent and before the request issued the read is not seen by that read; without the option it would be. With `readCache`, another process's write is seen once its Redis message arrived (normally well under a millisecond on a local network). Writes made through Payload in this process are always seen.
+- **Cost.** Early reads are extra database work only when they go unused: a request whose reads differ from the previous one with its signature (data changed, a hook that varies a query). A signature whose early reads went mostly unused stops speculating for the next 1, 2, 4, up to 64 requests. With `readCache`, a read the cache would serve is not sent early, and an early read fills the cache like any read.
+- **Requirements.** The Rust engine's driver lane; reads it does not serve (the fused read lanes, reads that fall back to mongoose) are neither recorded nor sent early. Without the driver lane `connect` logs a warning and nothing is sent early.
+- **Limits.** At most 4 early reads per request and 8 per process are in flight (the rest of the connection pool stays with the requests' own reads), at most 32 MiB of landed, not yet used results per request, and 1024 signatures with at most 16 MiB of recorded commands (least recently used dropped first).
 
 ## Access to Mongoose models
 

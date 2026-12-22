@@ -20,6 +20,7 @@ import {
   isRustTransactionEnabled,
   rustTransactionStats,
 } from './rustTxn.js'
+import { Speculation, speculationStats, speculativeReadsOf } from './speculate.js'
 import { verifyMode, verifyStats } from './verify.js'
 import { awaitVersionsIndexes, isVersionsIndexOn } from './versionsIndex.js'
 import { createWriteMethod, writeMethods } from './writes.js'
@@ -46,9 +47,13 @@ export const getDriverLaneStats = () => {
     ...(isRustTransactionEnabled ? { rustTransactions: rustTransactionStats } : {}),
     ...(readCache ? { readCache } : {}),
     served: laneStats.served,
+    ...(speculationStats.requests > 0 ? { speculation: { ...speculationStats } } : {}),
     ...(verifyMode() !== 'off' ? { verify: verifyStats } : {}),
   }
 }
+
+/** The write tracking (readCache.ts) of each lane that has one: its read cache, or a tracking-only one. */
+const writeTrackers = new WeakMap<DriverLane, ReadCache>()
 
 /** The adapter's lane, if its driver client is up. */
 export const getDriverLane = (adapter: object): DriverLane | undefined => lanes.get(adapter)
@@ -178,9 +183,11 @@ const createLane = async (adapter: Any) => {
     new URL('../../../db-mongodb/package.json', import.meta.url),
   )
   const readCacheOptions = readCacheOptionsOf(adapter, binding)
+  const isSpeculating = speculativeReadsOf(adapter, binding)
   let readCache: ReadCache | undefined
+  let writes: ReadCache | undefined
   if (readCacheOptions) {
-    readCache = new ReadCache(
+    readCache = writes = new ReadCache(
       binding,
       info.id,
       readCacheOptions,
@@ -188,12 +195,23 @@ const createLane = async (adapter: Any) => {
       info.readPreference,
     )
     readCache.start(readCacheOptions.redis)
-    const cache = readCache
+  } else if (isSpeculating) {
+    // tracking only: the write fence of the speculative reads
+    writes = new ReadCache(
+      binding,
+      info.id,
+      { maxBytes: 0, redis: undefined },
+      info.defaultDatabase,
+      info.readPreference,
+    )
+  }
+  if (writes) {
+    const tracker = writes
     // db-mongodb's connect hands it mongoose's client as soon as it is open (before it drops the
     // database or runs migrations)
     Object.defineProperty(adapter, readCacheWatcherKey, {
       configurable: true,
-      value: (client: unknown) => cache.watchNodeClient(client),
+      value: (client: unknown) => tracker.watchNodeClient(client),
     })
   }
   const lane: DriverLane = {
@@ -206,7 +224,12 @@ const createLane = async (adapter: Any) => {
     readCache,
     readPreference: info.readPreference,
     replicaSet: info.replicaSet,
+    speculation:
+      isSpeculating && writes ? new Speculation(binding, info.id, writes, readCache) : undefined,
     view: createAdapterView(adapter),
+  }
+  if (writes) {
+    writeTrackers.set(lane, writes)
   }
   lanes.set(adapter, lane)
   return lane
@@ -254,23 +277,26 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const existing = lanes.get(this)
     if (existing) {
       // a reconnect (hot reload): mongoose only if it was opened
-      if (isMongooseUnopened(this) || !existing.readCache) {
+      const writes = writeTrackers.get(existing)
+      if (isMongooseUnopened(this) || !writes) {
         return isMongooseUnopened(this) ? undefined : upstreamConnect.apply(this, args)
       }
       await upstreamConnect.apply(this, args)
-      existing.readCache.watchNodeClient(this.connection?.getClient?.())
+      writes.watchNodeClient(this.connection?.getClient?.())
       return
     }
     const eager = eagerReason(this, resolveDbMongodbMongoose())
     if (eager) {
       connects[`eager: ${eager}`] = (connects[`eager: ${eager}`] ?? 0) + 1
       let eagerLane: DriverLane | undefined
-      if (this.readCache) {
+      if (this.readCache || this.speculativeReads) {
         // the read cache (and its watcher of mongoose's writes) exists before upstream's connect
         // writes anything (PAYLOAD_DROP_DATABASE, prodMigrations)
         eagerLane = await createLane(this)
         await upstreamConnect.apply(this, args)
-        eagerLane?.readCache?.watchNodeClient(this.connection?.getClient?.())
+        if (eagerLane) {
+          writeTrackers.get(eagerLane)?.watchNodeClient(this.connection?.getClient?.())
+        }
       } else {
         ;[, eagerLane] = await Promise.all([upstreamConnect.apply(this, args), createLane(this)])
       }
@@ -295,9 +321,10 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
     const lane = lanes.get(this)
     if (lane) {
       lanes.delete(this)
-      if (lane.readCache) {
+      const writes = writeTrackers.get(lane)
+      if (writes) {
         delete this[readCacheWatcherKey]
-        await lane.readCache.close()
+        await writes.close()
       }
       await lane.binding.close(lane.clientID)
       // closes the (maybe never opened) mongoose connection without opening it

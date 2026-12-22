@@ -160,6 +160,16 @@ export interface Args {
     /** A Redis URL, or an ioredis client (the cache uses two `duplicate()`s of it). */
     redis: { duplicate(options?: Record<string, unknown>): unknown } | string
   }
+  /**
+   * Opt-in: the Rust engine's driver lane sends a `GET` request's database reads early, as the
+   * previous request with the same path, query and credentials made them, and uses an early result
+   * only when the request's read is byte-for-byte the same and nothing it reads was written since.
+   * A read may then observe the database at any point after the request started. Needs the Rust
+   * engine's driver lane; `PAYLOAD_MONGO_SPECULATIVE_READS=true` turns it on when unset here. See the
+   * MongoDB docs ("Speculative reads").
+   * @default false
+   */
+  speculativeReads?: boolean
 
   transactionOptions?: false | TransactionOptions
 
@@ -280,6 +290,7 @@ export function mongooseAdapter({
         redis: process.env.PAYLOAD_MONGO_READ_CACHE,
       }
     : undefined,
+  speculativeReads = process.env.PAYLOAD_MONGO_SPECULATIVE_READS === 'true',
   transactionOptions = {},
   url,
   useAlternativeDropDatabase = false,
@@ -352,6 +363,7 @@ export function mongooseAdapter({
       queryDrafts,
       readCache,
       rollbackTransaction,
+      speculativeReads,
       updateGlobal,
       updateGlobalVersion,
       updateOne,

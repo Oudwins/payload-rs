@@ -47,13 +47,19 @@ import { type DriverBinding } from './binding.js'
 /* eslint-disable @typescript-eslint/no-explicit-any -- driver events / redis clients are untyped here */
 type Any = any
 
-/** The adapter option (`mongooseAdapter({ readCache })`). */
+/**
+ * The adapter option (`mongooseAdapter({ readCache })`). Without `redis` (speculative reads
+ * without the cache: speculate.ts) it only tracks the writes of this process and caches nothing.
+ */
 export type ReadCacheOptions = {
   /** Upper bound of the cached results' size, in bytes (least recently used dropped first). */
   maxBytes?: number
   /** A Redis URL, or an ioredis client (the cache uses two `duplicate()`s of it). */
   redis: Any
 }
+
+/** The write generations of a read's collections when it started (`ReadCache.stamp`). */
+export type Stamp = { epoch: number; gens: number[]; names: readonly string[] }
 
 export const defaultMaxBytes = 128 * 1024 * 1024
 
@@ -93,7 +99,7 @@ const ALL = '*'
  * Collections Payload itself reads with time-keyed queries (the jobs runner's `waitUntil` /
  * processing filters) and writes on every run: caching them only churns the cache.
  */
-const uncachedCollections = new Set(['payload-jobs'])
+export const uncachedCollections = new Set(['payload-jobs'])
 
 /** Commands that change no document (crates/payload-mongo-driver/src/written.rs `READS`). */
 const readCommands = new Set([
@@ -215,7 +221,8 @@ export const pipelineCollections = (pipeline: unknown, into: Set<string>): boole
   return visit(pipeline)
 }
 
-const isBail = (value: Value) => typeof value === 'string' && value.charCodeAt(0) === 33 /* ! */
+export const isBail = (value: Value) =>
+  typeof value === 'string' && value.charCodeAt(0) === 33 /* ! */
 
 /** A string's heap size: one byte per char when every char is Latin-1, else two. */
 const valueBytes = (value: Value) =>
@@ -224,6 +231,10 @@ const valueBytes = (value: Value) =>
     : /[\u0100-\uffff]/.test(value)
       ? value.length * 2
       : value.length
+
+/** The cache key of a lane read (method, transform plan, argument bytes). */
+export const readKey = (method: ReadMethod, plan: number, args: Uint8Array) =>
+  `${method}\u0000${plan}\u0000${Buffer.from(args.buffer, args.byteOffset, args.byteLength).toString('latin1')}`
 
 /** A value as cached / handed out: bytes are copied (js-bson `Binary` values view them). */
 const own = (value: Value): Value => (typeof value === 'string' ? value : value.slice())
@@ -247,6 +258,9 @@ export const readCacheStats = () => {
   }
   const sum: Record<string, number> = {}
   for (const cache of caches) {
+    if (cache.isLocal) {
+      continue
+    }
     for (const [key, value] of Object.entries({ ...cache.stats, ...cache.size() })) {
       sum[key] = (sum[key] ?? 0) + value
     }
@@ -308,6 +322,8 @@ export class ReadCache {
   private subscriber: Any
 
   isActive = false
+  /** Without Redis: tracks this process's writes for speculate.ts, caches nothing. */
+  readonly isLocal: boolean
 
   /** Hit / miss / fill counters (tests, the engine stats file). */
   readonly stats = {
@@ -330,7 +346,8 @@ export class ReadCache {
     database: string,
     readPreference: string,
   ) {
-    if (readPreference !== 'primary') {
+    this.isLocal = options.redis === undefined
+    if (readPreference !== 'primary' && !this.isLocal) {
       this.lastWrites = new Map()
     }
     this.maxBytes = Math.max(0, Number(options.maxBytes ?? defaultMaxBytes) || 0)
@@ -451,7 +468,10 @@ export class ReadCache {
   }
 
   private isServing() {
-    return this.isActive && performance.now() - this.lastPollAt <= readCacheTuning.leaseMs
+    return (
+      this.isActive &&
+      (this.isLocal || performance.now() - this.lastPollAt <= readCacheTuning.leaseMs)
+    )
   }
 
   /** Epochs went missing: drop everything, account for them. */
@@ -553,6 +573,9 @@ export class ReadCache {
 
   /** Records `names` as written: published now, or as soon as Redis is reachable. */
   private publish(names: readonly string[]) {
+    if (this.isLocal) {
+      return
+    }
     for (const name of names) {
       this.pending.add(name)
     }
@@ -592,10 +615,11 @@ export class ReadCache {
   private update() {
     const isActive =
       !this.isClosed &&
-      this.isPublisherReady &&
-      this.isSubscribed &&
       this.isNodeWatched &&
-      performance.now() - this.lastPollAt <= readCacheTuning.leaseMs
+      (this.isLocal ||
+        (this.isPublisherReady &&
+          this.isSubscribed &&
+          performance.now() - this.lastPollAt <= readCacheTuning.leaseMs))
     if (isActive !== this.isActive) {
       this.clear()
       this.isActive = isActive
@@ -639,6 +663,31 @@ export class ReadCache {
   }
 
   /**
+   * Whether the read `key` would be served from the cache now (a filled entry none of whose
+   * collections changed since).
+   */
+  has(key: string) {
+    this.takeWrites()
+    const entry = this.entries.get(key)
+    return (
+      entry !== undefined &&
+      this.isServing() &&
+      entry.epoch === this.epoch &&
+      entry.names.every((name, i) => this.gen(name) === entry.gens[i])
+    )
+  }
+
+  /** Whether none of the stamp's collections changed since it was taken (speculate.ts). */
+  isUnchanged(stamp: Stamp) {
+    this.takeWrites()
+    return (
+      this.isServing() &&
+      stamp.epoch === this.epoch &&
+      stamp.names.every((name, i) => this.gen(name) === stamp.gens[i])
+    )
+  }
+
+  /**
    * The lane read `call` would make, served from the cache when the same read (method, plan,
    * argument bytes) was filled and none of `collections` changed since; `collections` `null`: not
    * cacheable.
@@ -663,7 +712,7 @@ export class ReadCache {
       this.stats.bypassed++
       return call()
     }
-    const key = `${method}\u0000${plan}\u0000${Buffer.from(args.buffer, args.byteOffset, args.byteLength).toString('latin1')}`
+    const key = readKey(method, plan, args)
     const entry = this.entries.get(key)
     if (entry !== undefined) {
       if (
@@ -714,6 +763,21 @@ export class ReadCache {
   /** Entries / bytes held (tests). */
   size() {
     return { bytes: this.bytes, entries: this.entries.size }
+  }
+
+  /**
+   * The write generations of `names` now, for `isUnchanged` (speculate.ts); `undefined` while
+   * writes cannot be told (not watching mongoose, Redis down: the cache is not serving).
+   */
+  stamp(names: readonly string[]): Stamp | undefined {
+    this.takeWrites()
+    if (!this.isServing()) {
+      this.update()
+      if (!this.isServing()) {
+        return undefined
+      }
+    }
+    return { epoch: this.epoch, gens: names.map((name) => this.gen(name)), names }
   }
 
   /** Connects the Redis publisher and subscriber (the cache turns on once both are up). */

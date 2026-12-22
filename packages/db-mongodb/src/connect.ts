@@ -33,8 +33,9 @@ export const connect: Connect = async function connect(
     connectionOptions.autoIndex = false
   }
 
-  if (this.readCache) {
-    // the read cache sees the writes of this connection through the driver's command monitoring
+  if (this.readCache || this.speculativeReads) {
+    // the read cache (and the speculative reads' write fence) sees the writes of this connection
+    // through the driver's command monitoring
     connectionOptions.monitorCommands = true
   }
 
@@ -43,7 +44,7 @@ export const connect: Connect = async function connect(
     const watch = (this as unknown as Record<symbol, ((client: unknown) => void) | undefined>)[
       Symbol.for('payload.mongo.readCacheWatcher')
     ]
-    if (this.readCache && watch) {
+    if ((this.readCache || this.speculativeReads) && watch) {
       watch(this.connection.getClient())
     }
     return Boolean(watch)
@@ -59,9 +60,9 @@ export const connect: Connect = async function connect(
     }
 
     await this.connection.openUri(urlToConnect, connectionOptions)
-    if (this.readCache && !watchReadCache()) {
+    if ((this.readCache || this.speculativeReads) && !watchReadCache()) {
       this.payload.logger.warn(
-        'readCache is set but not active: it needs the Rust engine with the MongoDB driver lane (reads are not cached)',
+        `${this.readCache ? 'readCache' : 'speculativeReads'} is set but not active: it needs the Rust engine with the MongoDB driver lane`,
       )
     }
 
