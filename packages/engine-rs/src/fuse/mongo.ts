@@ -146,6 +146,9 @@ export const registerFusedMongoTarget = ({
         method === 'findGlobal' && current.findGlobal !== methods.findGlobal
           ? 'mongo:adapter-methods:findGlobal'
           : encode(lane, method, args, isWriteRead, isFindLiteral),
+      get readsCached() {
+        return lane.readCache?.isActive === true
+      },
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
       run: (requestJson, payload, txn) => {
         const { bytes, client, plan } = payload as MongoPayload

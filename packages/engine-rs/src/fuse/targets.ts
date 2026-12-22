@@ -25,6 +25,11 @@ export type FusedTarget = {
     isFindLiteral?: boolean,
   ) => { db: string; payload: unknown } | string
   /**
+   * The exact lane's reads of this backend outside a transaction are served by an active
+   * cross-request read cache now (MongoDB: the adapter's `readCache`), which `run`'s reads bypass.
+   */
+  readonly readsCached?: boolean
+  /**
    * Population: what the backend's nested finds of collection `slug` need besides their args
    * (`Related.backend` natively), or the reason they cannot run fused.
    */

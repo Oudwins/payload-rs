@@ -629,6 +629,13 @@ hook runs where upstream runs it.
   batch (`where: { id: { in } }`) of fewer than `PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS` (default 64)
   IDs, or a call that populates with the caller's arguments (performance only: the native read's
   fixed cost outweighs the traversal it saves on small batches).
+- **Read cache**: the lane's reads go to the backend from Rust (`run`), past the MongoDB driver
+  lane's cross-request read cache (`readCache`), which serves only the exact lane. While the
+  adapter's cache is active (`FusedTarget.readsCached`), a call outside a transaction is not a
+  candidate (`guards['hooked:read-cache']`) and runs on the exact lane whole (performance only:
+  on the bench's replay shapes the native reads cost more than the cached reads and the JS steps
+  they replace). `test/__rs/fuse-hooks/nativeReadCache.int.spec.ts` checks the calls and results
+  against an instance without the cache.
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks

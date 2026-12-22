@@ -170,6 +170,12 @@ const isCandidate = (op: Op, args: Any) => {
     count(stats.guards, `hooked:${target}`)
     return false
   }
+  // the exact lane reads through the adapter's read cache, the lane's native read would not
+  // (bench replay shapes with the cache: the native reads cost more than the JS steps they save)
+  if (target.readsCached && !req.transactionID) {
+    count(stats.guards, 'hooked:read-cache')
+    return false
+  }
   // a transaction user code may share stays on the exact lane (a Rust-owned one is served)
   if (!isServedTransaction(req, target)) {
     count(stats.guards, 'hooked:transaction')
