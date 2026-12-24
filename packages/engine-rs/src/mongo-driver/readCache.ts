@@ -698,6 +698,8 @@ export class ReadCache {
     args: Uint8Array,
     collections: null | readonly string[],
     call: () => Promise<T>,
+    /** `readKey(method, plan, args)`, when the caller has it */
+    key?: string,
   ): Promise<T> {
     this.takeWrites()
     if (!this.isServing()) {
@@ -712,7 +714,7 @@ export class ReadCache {
       this.stats.bypassed++
       return call()
     }
-    const key = readKey(method, plan, args)
+    key ??= readKey(method, plan, args)
     const entry = this.entries.get(key)
     if (entry !== undefined) {
       if (

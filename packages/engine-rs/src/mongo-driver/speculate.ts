@@ -58,7 +58,7 @@ export const speculationTuning = {
    * the JS thread) above which nothing is sent early: the process is saturated, early reads would
    * only add work
    */
-  maxActiveRequests: 8,
+  maxActiveRequests: 4,
   /** recorded command bytes per command (a larger command is not recorded) */
   maxCommandBytes: 64 * 1024,
   /** recorded commands per request */
@@ -195,13 +195,13 @@ export class Speculation {
         ? this.binding[command.method as 'count'](this.clientID, bytes)
         : this.binding[command.method as 'paginate'](this.clientID, command.plan, bytes)
     return this.cache
-      ? this.cache.read(command.method, command.plan, bytes, command.collections, send)
+      ? this.cache.read(command.method, command.plan, bytes, command.collections, send, command.key)
       : send()
   }
 
-  private discard<T>(read: () => Promise<T>) {
+  private discard<T>(read: (key?: string) => Promise<T>, key: string) {
     speculationStats.discarded++
-    return read()
+    return read(key)
   }
 
   private evict() {
@@ -366,7 +366,7 @@ export class Speculation {
     plan: number,
     bytes: Uint8Array,
     collections: readonly string[],
-    read: () => Promise<T>,
+    read: (key?: string) => Promise<T>,
   ): Promise<T> {
     const key = readKey(method, plan, bytes)
     this.record(state, key, method, plan, bytes, collections)
@@ -386,7 +386,7 @@ export class Speculation {
       } else {
         state.taken.add(index)
       }
-      const result = read()
+      const result = read(key)
       // the request's first read starts its early reads (alongside this one, sent first)
       this.pump(state)
       return result
@@ -395,8 +395,8 @@ export class Speculation {
       early.isTaken = true
       return busyPoll(
         early.promise.then(
-          (value) => (this.isUsable(state, early, value) ? (value as T) : this.discard(read)),
-          () => this.discard(read),
+          (value) => (this.isUsable(state, early, value) ? (value as T) : this.discard(read, key)),
+          () => this.discard(read, key),
         ),
       )
     }
@@ -406,7 +406,7 @@ export class Speculation {
     this.pump(state)
     return value !== undefined && this.isUsable(state, early, value)
       ? (this.binding.settle!({ value }) as Promise<T>)
-      : this.discard(read)
+      : this.discard(read, key)
   }
 
   /** The request's speculation state, created (and its early reads started) at its first read. */
@@ -498,7 +498,7 @@ export class Speculation {
     plan: number,
     bytes: Uint8Array,
     collections: null | readonly string[],
-    read: () => Promise<T>,
+    read: (key?: string) => Promise<T>,
   ): Promise<T> {
     const state = collections === null ? null : this.stateOf(req)
     if (state === null) {

@@ -605,8 +605,8 @@ const driverRead = <Method extends ReadMethod>(
   }
   if (lane.speculation && lane.req) {
     const collections = readCollections(args)
-    return lane.speculation.read(lane.req, method, plan, bytes, collections, () =>
-      cache === undefined ? call() : cache.read(method, plan, bytes, collections, call),
+    return lane.speculation.read(lane.req, method, plan, bytes, collections, (key) =>
+      cache === undefined ? call() : cache.read(method, plan, bytes, collections, call, key),
     ) as Any
   }
   if (cache === undefined) {
