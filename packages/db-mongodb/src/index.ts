@@ -159,6 +159,11 @@ export interface Args {
     maxBytes?: number
     /** A Redis URL, or an ioredis client (the cache uses two `duplicate()`s of it). */
     redis: { duplicate(options?: Record<string, unknown>): unknown } | string
+    /**
+     * Upper bound of the REST responses kept for collections and globals with `responseCache`, in
+     * bytes (least recently used dropped first; `0` keeps none). @default 134217728 (128 MiB)
+     */
+    responseMaxBytes?: number
   }
   /**
    * Opt-in: the Rust engine's driver lane sends a `GET` request's database reads early, as the
@@ -288,6 +293,9 @@ export function mongooseAdapter({
           ? Number(process.env.PAYLOAD_MONGO_READ_CACHE_MAX_BYTES)
           : undefined,
         redis: process.env.PAYLOAD_MONGO_READ_CACHE,
+        responseMaxBytes: process.env.PAYLOAD_RESPONSE_CACHE_MAX_BYTES
+          ? Number(process.env.PAYLOAD_RESPONSE_CACHE_MAX_BYTES)
+          : undefined,
       }
     : undefined,
   speculativeReads = process.env.PAYLOAD_MONGO_SPECULATIVE_READS === 'true',

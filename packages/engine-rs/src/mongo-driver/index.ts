@@ -14,7 +14,14 @@ import { resolveDbMongodbMongoose } from '../mongo-live/host.js'
 import { getDriverBinding } from './binding.js'
 import { createLaneMethod, type DriverLane, laneMethods, laneStats } from './lane.js'
 import { connectLazily, createAdapterView, eagerReason, isMongooseUnopened } from './lazy.js'
-import { ReadCache, readCacheOptionsOf, readCacheStats, readCacheWatcherKey } from './readCache.js'
+import {
+  type CachedResponse,
+  ReadCache,
+  readCacheOptionsOf,
+  readCacheStats,
+  readCacheWatcherKey,
+  responseCacheKey,
+} from './readCache.js'
 import {
   installRustTransactions,
   isRustTransactionEnabled,
@@ -195,6 +202,19 @@ const createLane = async (adapter: Any) => {
       info.readPreference,
     )
     readCache.start(readCacheOptions.redis)
+    // Payload's response cache (packages/payload/src/utilities/responseCache.ts) keeps REST
+    // responses of opted-in collections here, fenced like the read cache's entries
+    const cache = readCache
+    Object.defineProperty(adapter, responseCacheKey, {
+      configurable: true,
+      value: {
+        begin: () => cache.beginResponse(),
+        end: (recording: object) => cache.endResponse(recording),
+        get: (key: string) => cache.getResponse(key),
+        set: (key: string, recording: object, response: CachedResponse) =>
+          cache.setResponse(key, recording, response),
+      },
+    })
   } else if (isSpeculating) {
     // tracking only: the write fence of the speculative reads
     writes = new ReadCache(
@@ -324,6 +344,7 @@ export const installDriverLane = (adapter: Any): readonly string[] => {
       const writes = writeTrackers.get(lane)
       if (writes) {
         delete this[readCacheWatcherKey]
+        delete this[responseCacheKey]
         await writes.close()
       }
       await lane.binding.close(lane.clientID)

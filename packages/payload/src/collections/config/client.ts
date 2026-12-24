@@ -26,6 +26,7 @@ export type ServerOnlyCollectionProperties = keyof Pick<
   | 'joins'
   | 'llmInstructions'
   | 'polymorphicJoins'
+  | 'responseCache'
   | 'sanitizedIndexes'
   | 'select'
 >
@@ -89,6 +90,7 @@ const serverOnlyCollectionProperties: Partial<ServerOnlyCollectionProperties>[] 
   'joins',
   'llmInstructions',
   'polymorphicJoins',
+  'responseCache',
   'flattenedFields',
   'indexes',
   'sanitizedIndexes',

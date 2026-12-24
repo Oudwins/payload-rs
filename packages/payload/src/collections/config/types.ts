@@ -830,6 +830,15 @@ export type CollectionConfig<TSlug extends CollectionSlug = any> = {
    * @experimental There may be frequent breaking changes to this API
    */
   orderable?: boolean
+  /**
+   * Opt-in: keep this collection's REST API `GET` responses (find, findByID, count) and serve
+   * them again to the same request (method, URL, headers) without running it, until a write to a
+   * collection the request read. On a hit no hook, access function, auth strategy or population
+   * runs. Needs a database adapter with a response cache: the MongoDB adapter with `readCache`.
+   * See the REST API docs ("Response cache") for what a hit skips.
+   * @default false
+   */
+  responseCache?: boolean
   slug: string
   /**
    * Enable tags hierarchy preset for this collection.

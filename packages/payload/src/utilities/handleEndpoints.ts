@@ -13,6 +13,14 @@ import { formatAdminURL, stripTrailingSlash } from './formatAdminURL.js'
 import { headersWithCors } from './headersWithCors.js'
 import { httpStatus } from './httpStatus.js'
 import { mergeHeaders } from './mergeHeaders.js'
+import {
+  fromRequestBody,
+  keepResponse,
+  lookupResponse,
+  mayCacheResponses,
+  noteResponseCacheConfig,
+  type ResponseCacheRequest,
+} from './responseCache.js'
 import { routeError } from './routeError.js'
 
 /**
@@ -142,6 +150,9 @@ export const handleEndpoints = async ({
       req.data = data
     }
 
+    // (its query or data come from the body: never a cached response, responseCache.ts)
+    Object.defineProperty(req, fromRequestBody, { value: true })
+
     const response = await handleEndpoints({
       basePath,
       config: incomingConfig,
@@ -153,13 +164,35 @@ export const handleEndpoints = async ({
     return response
   }
 
+  // the opt-in response cache (responseCache.ts)
+  let cached: ResponseCacheRequest | undefined
+
   try {
+    if (request.method === 'GET' && mayCacheResponses(incomingConfig)) {
+      // served before anything of the request runs
+      const lookup = await lookupResponse({
+        basePath,
+        config: incomingConfig,
+        path,
+        payloadInstanceCacheKey,
+        request,
+      })
+
+      if (lookup instanceof Response) {
+        return lookup
+      }
+
+      cached = lookup
+    }
+
     req = await createPayloadRequestFromWebRequest({
       canSetHeaders: true,
       config: incomingConfig,
       payloadInstanceCacheKey,
       request,
     })
+
+    noteResponseCacheConfig(incomingConfig, req.payload)
 
     const { payload } = req
     const { config } = payload
@@ -290,21 +323,58 @@ export const handleEndpoints = async ({
 
     const response = await handler(req)
 
+    const headers = headersWithCors({
+      headers: mergeHeaders(req.responseHeaders ?? new Headers(), response.headers),
+      req,
+    })
+
+    if (cached) {
+      const kept = await keepResponse({ cached, handler, headers, req, response })
+
+      if (kept) {
+        return kept
+      }
+    }
+
     return new Response(response.body, {
-      headers: headersWithCors({
-        headers: mergeHeaders(req.responseHeaders ?? new Headers(), response.headers),
-        req,
-      }),
+      headers,
       status: response.status,
       statusText: response.statusText,
     })
   } catch (_err) {
     const err = _err as APIError
-    return routeError({
+
+    if (!cached) {
+      return routeError({
+        collection,
+        config: incomingConfig,
+        err,
+        req: req!,
+      })
+    }
+
+    const response = await routeError({
       collection,
       config: incomingConfig,
       err,
       req: req!,
     })
+
+    return (
+      (response.status === 404 &&
+        (await keepResponse({
+          cached,
+          handler,
+          headers: response.headers,
+          req: req!,
+          response,
+        }))) ||
+      response
+    )
+  } finally {
+    if (cached) {
+      // (no-op once kept)
+      cached.store.end(cached.recording)
+    }
   }
 }

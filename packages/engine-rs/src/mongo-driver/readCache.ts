@@ -37,6 +37,15 @@
  * Hits settle through the engine's settle port (`mongoDriverSettle`), the path every lane result
  * takes: a hit reaches its caller in its own macrotask, like a lane result, never synchronously or
  * as an already resolved promise.
+ *
+ * The response cache (Payload's opt-in per-collection `responseCache`, served by `handleEndpoints`:
+ * packages/payload/src/utilities/responseCache.ts) keeps whole REST responses here, fenced by the
+ * same generations: while a request runs (`beginResponse` .. `setResponse` / `endResponse`), every
+ * read of this process is recorded with the generations of its collections when it was issued
+ * (lane reads and the hooked fused lane's cached reads through `read`, mongoose's reads through
+ * its command monitoring); a read whose collections are unknown (the fused lanes' `run`) makes the
+ * response depend on every write. A response is kept only when none of them changed, no read ran
+ * in a transaction and this process wrote nothing meanwhile, and served while that still holds.
  */
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -56,12 +65,67 @@ export type ReadCacheOptions = {
   maxBytes?: number
   /** A Redis URL, or an ioredis client (the cache uses two `duplicate()`s of it). */
   redis: Any
+  /** Upper bound of the cached REST responses' size (Payload's `responseCache`), in bytes. */
+  responseMaxBytes?: number
 }
 
 /** The write generations of a read's collections when it started (`ReadCache.stamp`). */
 export type Stamp = { epoch: number; gens: number[]; names: readonly string[] }
 
 export const defaultMaxBytes = 128 * 1024 * 1024
+
+/** A REST response as the response cache keeps it (payload's utilities/responseCache.ts). */
+export type CachedResponse = {
+  body: Uint8Array
+  /** wall-clock time (ms) after which it is not served (an expiring credential) */
+  expiresAt?: number
+  headers: [string, string][]
+  status: number
+  statusText: string
+}
+
+/** What one request read while its response was produced (`beginResponse`). */
+type ResponseRecording = {
+  epoch: number
+  /** the generation of each collection read, when it was first read */
+  gens: Map<string, number>
+  /** a read of unknown collections: the response depends on every write */
+  isAll: boolean
+  /** a read inside a transaction */
+  isTransaction: boolean
+  localWrites: number
+  startedAt: number
+  writeSeq: number
+}
+
+type ResponseEntry = {
+  bytes: number
+  epoch: number
+  gens: number[]
+  isAll: boolean
+  names: string[]
+  value: CachedResponse
+  writeSeq: number
+}
+
+/** Mongoose commands that read the collection they name (`getMore`: its `collection`). */
+const nodeReadCommands = new Set(['aggregate', 'count', 'distinct', 'find', 'getMore'])
+
+/** The collections a mongoose read command reads (`null`: unknown). */
+const nodeReadCollections = (name: string, command: Any): null | string[] => {
+  const collection = name === 'getMore' ? command.collection : command[name]
+  if (typeof collection !== 'string') {
+    return null
+  }
+  if (name !== 'aggregate') {
+    return [collection]
+  }
+  const names = new Set([collection])
+  return pipelineCollections(command.pipeline, names) ? [...names] : null
+}
+
+/** Wall-clock milliseconds without `Date.now` (the engine's shadow traces record clock reads). */
+const wallNow = () => performance.timeOrigin + performance.now()
 
 /**
  * Timings (mutable for tests). `pollMs`: the epoch poll (measured ~0.6-0.8 ms of CPU per poll on
@@ -273,6 +337,13 @@ export const readCacheStats = () => {
     for (const [key, value] of Object.entries({ ...cache.stats, ...cache.size() })) {
       sum[key] = (sum[key] ?? 0) + value
     }
+    if (cache.responseStats.fills + cache.responseStats.misses > 0) {
+      const response = { ...cache.responseStats, ...cache.responseSize() }
+      for (const [key, value] of Object.entries(response)) {
+        const name = `response${key[0]!.toUpperCase()}${key.slice(1)}`
+        sum[name] = (sum[name] ?? 0) + value
+      }
+    }
   }
   return sum
 }
@@ -314,6 +385,8 @@ export class ReadCache {
    * write (`ALL`: any)
    */
   private readonly lastWrites?: Map<string, number>
+  /** writes seen from this process (mongoose's, the Rust client's) */
+  private localWrites = 0
   private readonly maxBytes: number
   /** Node driver writes in flight: request id -> what they may change */
   private readonly nodeRequests = new Map<number, { touched: string[]; txn?: string }>()
@@ -328,11 +401,29 @@ export class ReadCache {
   private publisher: Any
   /** Redis write epochs whose message arrived (or that this process published), above the base */
   private readonly received = new Set<number>()
+  /** the requests whose reads are recorded now (`beginResponse`) */
+  private readonly recordings = new Set<ResponseRecording>()
+  private responseBytes = 0
+  private readonly responseMaxBytes: number
+  private readonly responses = new Map<string, ResponseEntry>()
   private subscriber: Any
+  /** every invalidation (any collection, any process) */
+  private writeSeq = 0
 
   isActive = false
   /** Without Redis: tracks this process's writes for speculate.ts, caches nothing. */
   readonly isLocal: boolean
+
+  /** The response cache's counters (`readCacheStats`: prefixed `response`). */
+  readonly responseStats = {
+    dropped: 0,
+    evicted: 0,
+    fills: 0,
+    hits: 0,
+    misses: 0,
+    /** responses kept that depend on every write (a read of unknown collections) */
+    unknownReads: 0,
+  }
 
   /** Hit / miss / fill counters (tests, the engine stats file). */
   readonly stats = {
@@ -360,6 +451,7 @@ export class ReadCache {
       this.lastWrites = new Map()
     }
     this.maxBytes = Math.max(0, Number(options.maxBytes ?? defaultMaxBytes) || 0)
+    this.responseMaxBytes = Math.max(0, Number(options.responseMaxBytes ?? defaultMaxBytes) || 0)
     this.channel = `payload:read-cache:${database}`
     this.epochKey = `${this.channel}:epoch`
     // (no Date.now / Math.random: the engine's shadow traces record and replay those)
@@ -372,6 +464,7 @@ export class ReadCache {
   /** Invalidates the entries of `names` (`ALL`: every entry). */
   private bump(names: readonly string[]) {
     this.stats.invalidations++
+    this.writeSeq++
     if (this.lastWrites) {
       const now = performance.now()
       for (const name of names) {
@@ -390,6 +483,8 @@ export class ReadCache {
   private clear() {
     this.entries.clear()
     this.bytes = 0
+    this.responses.clear()
+    this.responseBytes = 0
     this.epoch++
   }
 
@@ -497,6 +592,7 @@ export class ReadCache {
       return
     }
     this.nodeRequests.delete(event.requestId)
+    this.localWrites++
     this.bump(request.touched)
     this.publish(request.touched)
     if (request.txn !== undefined && event.reply !== undefined && event.failure === undefined) {
@@ -521,14 +617,20 @@ export class ReadCache {
         return
       }
       const names = [...touched]
+      this.localWrites++
       this.bump(names)
       this.nodeRequests.set(requestId, { touched: names, txn })
       return
+    }
+    if (this.recordings.size > 0 && nodeReadCommands.has(commandName)) {
+      // a mongoose read (the mongoose lane, a model in a hook) while responses are recorded
+      this.noteRead(nodeReadCollections(commandName, command), command.autocommit === false)
     }
     const touched = touchedBy(commandName, command)
     if (touched === undefined) {
       return
     }
+    this.localWrites++
     this.bump(touched)
     this.nodeRequests.set(requestId, { touched })
     if (txn !== undefined && command.autocommit === false) {
@@ -609,6 +711,11 @@ export class ReadCache {
     this.bytes -= entry.bytes
   }
 
+  private removeResponse(key: string, entry: ResponseEntry) {
+    this.responses.delete(key)
+    this.responseBytes -= entry.bytes
+  }
+
   private unwatchNodeClient() {
     const watch = this.nodeWatch
     this.nodeWatch = undefined
@@ -637,6 +744,31 @@ export class ReadCache {
         this.lastWrites.set(ALL, performance.now())
       }
     }
+  }
+
+  /**
+   * Starts recording what a request reads for its response (the response cache); `undefined`
+   * while the cache does not serve. Ended by `setResponse` or `endResponse`.
+   */
+  beginResponse(): object | undefined {
+    this.takeWrites()
+    if (!this.isServing()) {
+      this.update()
+      if (!this.isServing()) {
+        return undefined
+      }
+    }
+    const recording: ResponseRecording = {
+      epoch: this.epoch,
+      gens: new Map(),
+      isAll: false,
+      isTransaction: false,
+      localWrites: this.localWrites,
+      startedAt: performance.now(),
+      writeSeq: this.writeSeq,
+    }
+    this.recordings.add(recording)
+    return recording
   }
 
   /** Flushes the pending writes (waiting up to `closeMs` for Redis), then disconnects. */
@@ -671,6 +803,46 @@ export class ReadCache {
     }
   }
 
+  /** Stops recording a request's reads (its response is not kept). */
+  endResponse(recording: object) {
+    this.recordings.delete(recording as ResponseRecording)
+  }
+
+  /**
+   * The response kept under `key`, if the cache serves and nothing its request read changed since
+   * (and its credential has not expired).
+   */
+  getResponse(key: string): CachedResponse | undefined {
+    this.takeWrites()
+    if (!this.isServing()) {
+      this.update()
+      if (!this.isServing()) {
+        return undefined
+      }
+    }
+    const entry = this.responses.get(key)
+    if (entry === undefined) {
+      this.responseStats.misses++
+      return undefined
+    }
+    if (
+      entry.epoch !== this.epoch ||
+      (entry.isAll
+        ? entry.writeSeq !== this.writeSeq
+        : !entry.names.every((name, i) => this.gen(name) === entry.gens[i])) ||
+      (entry.value.expiresAt !== undefined && wallNow() >= entry.value.expiresAt)
+    ) {
+      this.removeResponse(key, entry)
+      this.responseStats.misses++
+      return undefined
+    }
+    // most recently used last
+    this.responses.delete(key)
+    this.responses.set(key, entry)
+    this.responseStats.hits++
+    return entry.value
+  }
+
   /**
    * Whether the read `key` would be served from the cache now (a filled entry none of whose
    * collections changed since).
@@ -697,6 +869,27 @@ export class ReadCache {
   }
 
   /**
+   * A read of `names` (`null`: unknown collections) issued now, by any request: recorded for every
+   * response being produced.
+   */
+  noteRead(names: null | readonly string[], isTransaction: boolean) {
+    for (const recording of this.recordings) {
+      if (isTransaction) {
+        recording.isTransaction = true
+      }
+      if (names === null) {
+        recording.isAll = true
+        continue
+      }
+      for (const name of names) {
+        if (!recording.gens.has(name)) {
+          recording.gens.set(name, this.gen(name))
+        }
+      }
+    }
+  }
+
+  /**
    * The lane read `call` would make, served from the cache when the same read (method, plan,
    * argument bytes) was filled and none of `collections` changed since; `collections` `null`: not
    * cacheable.
@@ -711,6 +904,9 @@ export class ReadCache {
     key?: string,
   ): Promise<T> {
     this.takeWrites()
+    if (this.recordings.size > 0) {
+      this.noteRead(collections, false)
+    }
     if (!this.isServing()) {
       this.update()
     }
@@ -769,6 +965,70 @@ export class ReadCache {
       () => {},
     )
     return promise
+  }
+
+  /** Responses / bytes held (tests). */
+  responseSize() {
+    return { bytes: this.responseBytes, entries: this.responses.size }
+  }
+
+  /**
+   * Keeps `response` under `key` when the recorded request's reads are still current: the cache
+   * served throughout, none of the collections read changed since they were read (any write, for a
+   * read of unknown collections), no read ran in a transaction, this process wrote nothing while
+   * the request ran, and (reads from secondaries) no write to them is recent.
+   */
+  setResponse(key: string, recording: object, response: CachedResponse) {
+    const rec = recording as ResponseRecording
+    this.recordings.delete(rec)
+    this.takeWrites()
+    const names = [...rec.gens.keys()]
+    const gens = [...rec.gens.values()]
+    const bytes =
+      response.body.byteLength +
+      key.length +
+      response.statusText.length +
+      response.headers.reduce((sum, [name, value]) => sum + name.length + value.length, 0)
+    if (
+      !this.isServing() ||
+      rec.epoch !== this.epoch ||
+      rec.isTransaction ||
+      rec.localWrites !== this.localWrites ||
+      (rec.isAll
+        ? rec.writeSeq !== this.writeSeq
+        : names.some((name, i) => this.gen(name) !== gens[i])) ||
+      (this.lastWrites !== undefined &&
+        this.isLagging(rec.isAll ? [...this.lastWrites.keys()] : names, rec.startedAt)) ||
+      bytes > this.responseMaxBytes / 4
+    ) {
+      this.responseStats.dropped++
+      return
+    }
+    const previous = this.responses.get(key)
+    if (previous) {
+      this.removeResponse(key, previous)
+    }
+    this.responses.set(key, {
+      bytes,
+      epoch: rec.epoch,
+      gens,
+      isAll: rec.isAll,
+      names,
+      value: response,
+      writeSeq: rec.writeSeq,
+    })
+    this.responseBytes += bytes
+    this.responseStats.fills++
+    if (rec.isAll) {
+      this.responseStats.unknownReads++
+    }
+    for (const [oldest, old] of this.responses) {
+      if (this.responseBytes <= this.responseMaxBytes) {
+        break
+      }
+      this.removeResponse(oldest, old)
+      this.responseStats.evicted++
+    }
   }
 
   /** Entries / bytes held (tests). */
@@ -868,6 +1128,7 @@ export class ReadCache {
       return
     }
     const names: string[] = notes === ALL ? [ALL] : JSON.parse(notes)
+    this.localWrites++
     this.bump(names)
     this.publish(names)
   }
@@ -922,6 +1183,12 @@ export const readCacheOptionsOf = (
  * mongoose client (db-mongodb connect.ts calls it as soon as the connection is open).
  */
 export const readCacheWatcherKey = Symbol.for('payload.mongo.readCacheWatcher')
+
+/**
+ * The key under which the adapter carries its response cache store (`begin` / `end` / `get` /
+ * `set`), read by Payload's `handleEndpoints` (packages/payload/src/utilities/responseCache.ts).
+ */
+export const responseCacheKey = Symbol.for('payload.responseCache')
 
 /** The collections a lane read touches: its own and its pipeline's (`null`: not cacheable). */
 export const readCollections = (args: Record<string, unknown>): null | string[] => {

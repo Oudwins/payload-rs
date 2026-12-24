@@ -747,6 +747,36 @@ import { headersWithCors } from 'payload'
 }
 ```
 
+## Response Cache
+
+A collection or global can opt in to keeping its REST API `GET` responses and serving them again without running the request, until something the request read is written. It needs a database adapter with a response cache: the [MongoDB adapter's `readCache`](../database/mongodb#read-cache) (with the Rust engine's driver lane). Without one, `responseCache` has no effect.
+
+```ts
+import type { CollectionConfig } from 'payload'
+
+export const Posts: CollectionConfig = {
+  slug: 'posts',
+  responseCache: true,
+  fields: [
+    // ...
+  ],
+}
+```
+
+Globals take the same `responseCache: true`. `PAYLOAD_RESPONSE_CACHE` turns it on without changing the config: `true` (or `*`) for every collection and global, or a comma-separated list of collection and global slugs. The responses kept are bounded by the adapter's `readCache.responseMaxBytes` (default 128 MiB, `PAYLOAD_RESPONSE_CACHE_MAX_BYTES` with `PAYLOAD_MONGO_READ_CACHE`), least recently used dropped first.
+
+- **What is cached.** Responses of `GET /api/<collection>` (find), `GET /api/<collection>/<id>` (findByID), `GET /api/<collection>/count` and `GET /api/globals/<global>`: a `200`, and findByID's `404 Not Found` (the document does not exist or is not readable). Nothing else: other endpoints (custom ones, versions, auth operations), other statuses, `POST` requests with `X-Payload-HTTP-Method-Override: GET` (their query comes from the body), responses that set a cookie, and responses whose request read anything inside a transaction or made the process write anything (a hook that writes, or any concurrent write in the same process: a later request keeps the response). A request carrying a token (`Authorization: JWT` / `Bearer`, the auth cookie) is cached only when it authenticated, and only until the token expires.
+- **Key.** A response is served only to a request with the same method, the same full URL (path and query string: `depth`, `locale`, `fallback-locale`, `draft`, `select`, `populate`, `where`, ...) and the same value of every request header (credentials and cookies, `Accept-Language`, `Origin`, and any header a hook reads). A header that differs per request (a request ID added by a proxy) makes every request a miss.
+- **Renewal.** While a response is produced, every database read of the process is recorded with the collections it reads: the request's own reads, population, joins, the authenticated user's lookup and reads in hooks. A response is served until a write to any of them, through Payload, in this process or (through the read cache's Redis) in another one, with the [read cache](../database/mongodb#read-cache)'s invalidation, consistency window and Redis requirements: while Redis is unreachable nothing is served or kept. A read whose collections cannot be told (the fused read lanes' native population) makes the response depend on every write.
+- **What a hit skips.** A hit returns the kept status, headers and body bytes as the request that produced them returned them, and runs nothing else of the request: no auth strategy (the user lookup), no access control function, no hook (`beforeOperation`, `beforeRead`, `afterRead`, field hooks, `afterOperation`, `afterError`), no population, no database read and no logging. Anything those do besides shaping the response does not happen on a hit: logging, counters, writes, reading the clock (time-based access or values), randomness, reading anything other than the database through Payload (an external API, the file system, process state). A response changes only when a collection the request read is written: only enable it for collections whose read hooks and access functions depend on nothing but the request (method, URL, headers) and the database.
+
+<Banner type="warning">
+  The response cache sees only writes made through Payload, like the read cache:
+  a write behind Payload's back (another application, `mongosh`, a separate
+  `MongoClient`) keeps cached responses until a Payload write touches the same
+  collection.
+</Banner>
+
 ## Method Override for GET Requests
 
 Payload supports a method override feature that allows you to send GET requests using the HTTP POST method. This can be particularly useful in scenarios when the query string in a regular GET request is too long.

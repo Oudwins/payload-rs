@@ -601,6 +601,8 @@ const driverRead = <Method extends ReadMethod>(
       : lane.binding[method as 'paginate'](lane.clientID, plan, bytes)
   const cache = lane.readCache
   if (lane.txn !== undefined || lane.session) {
+    // (a response produced with a transaction's reads is not kept: readCache.ts `noteRead`)
+    cache?.noteRead(null, true)
     return call()
   }
   if (lane.speculation && lane.req) {

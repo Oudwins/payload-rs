@@ -299,6 +299,15 @@ export type GlobalConfig<TSlug extends GlobalSlug = any> = {
         duration: number
       }
     | false
+  /**
+   * Opt-in: keep this global's REST API `GET` response (`/api/globals/<slug>`) and serve it
+   * again to the same request (method, URL, headers) without running it, until a write to a
+   * collection the request read. On a hit no hook, access function, auth strategy or population
+   * runs. Needs a database adapter with a response cache: the MongoDB adapter with `readCache`.
+   * See the REST API docs ("Response cache") for what a hit skips.
+   * @default false
+   */
+  responseCache?: boolean
   slug: string
   /**
    * Options used in typescript generation
