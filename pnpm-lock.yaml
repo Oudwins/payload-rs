@@ -623,6 +623,9 @@ importers:
       '@payloadcms/drizzle':
         specifier: workspace:*
         version: link:../drizzle
+      ioredis:
+        specifier: ^5.4.1
+        version: 5.11.1(supports-color@10.2.2)
       jose:
         specifier: 6.2.12
         version: 6.2.12

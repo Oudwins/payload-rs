@@ -164,6 +164,7 @@
     "@libsql/client": "0.14.0",
     "@payloadcms/db-mongodb": "workspace:*",
     "@payloadcms/drizzle": "workspace:*",
+    "ioredis": "^5.4.1",
     "payload": "workspace:*"
   },
   "peerDependenciesMeta": {
@@ -174,6 +175,9 @@
       "optional": true
     },
     "@payloadcms/drizzle": {
+      "optional": true
+    },
+    "ioredis": {
       "optional": true
     }
   }

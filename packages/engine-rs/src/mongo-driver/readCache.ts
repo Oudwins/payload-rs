@@ -239,9 +239,17 @@ export const readKey = (method: ReadMethod, plan: number, args: Uint8Array) =>
 /** A value as cached / handed out: bytes are copied (js-bson `Binary` values view them). */
 const own = (value: Value): Value => (typeof value === 'string' ? value : value.slice())
 
-/** ioredis, as packages/kv-redis (Payload's Redis KV adapter) depends on it. */
-const redisClass = () =>
-  createRequire(new URL('../../../kv-redis/package.json', import.meta.url))('ioredis').Redis
+/** ioredis (an optional peer dependency), loaded only when the cache is given a Redis URL. */
+const redisClass = () => {
+  try {
+    return createRequire(import.meta.url)('ioredis').Redis
+  } catch (error) {
+    throw new Error(
+      'The mongo adapter\'s `readCache` with a Redis URL needs the "ioredis" package: install it (or pass an ioredis client).',
+      { cause: error },
+    )
+  }
+}
 
 /** Increments the epoch and publishes it with the message (one atomic step). */
 const publishScript = `local e = redis.call('INCR', KEYS[1])
