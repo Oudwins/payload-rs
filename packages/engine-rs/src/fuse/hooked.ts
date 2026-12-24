@@ -481,7 +481,7 @@ const readAndFinish = async (
   if (fused.hooked!.native) {
     return readNativeAndFinish(args, fused, resolved!)
   }
-  let read = await (fuseMode === 'shadow' ? shadowRead(fused, args) : nativeRead(fused))
+  let read = await (fuseMode === 'shadow' ? shadowRead(fused, args) : nativeRead(fused, args.req))
   if (read === undefined) {
     if (!resolved) {
       return continueExact(args)
@@ -518,7 +518,7 @@ const readAndFinish = async (
  */
 const readNativeAndFinish = async (args: Any, fused: FusedRead, resolved: HookedResolved) => {
   const fullWhere = fused.hooked!.fullWhere
-  const text = await runHookedNative(fused)
+  const text = await runHookedNative(fused, args.req)
   const bailed = text.charCodeAt(0) === 33 /* ! */
   if (bailed) {
     count(stats.bails, `hooked:${text.slice(1)}`)
@@ -564,12 +564,12 @@ const readNativeAndFinish = async (args: Any, fused: FusedRead, resolved: Hooked
  * The lane's native read (`runFusedNative`), outside a transaction through the backend's read cache
  * when it has one (`runCached`: the lane's requests read only what their payload encodes), so a
  * request read before is served without its I/O while none of its collections changed, as the
- * exact lane's reads are.
+ * exact lane's reads are; and from an early read of `req` when the backend speculates.
  */
-const runHookedNative = (fused: FusedRead): Promise<string> | string => {
+const runHookedNative = (fused: FusedRead, req: object): Promise<string> | string => {
   if (fused.txn === undefined && fused.target.runCached) {
     try {
-      const cached = fused.target.runCached(fused.request, fused.payload)
+      const cached = fused.target.runCached(fused.request, fused.payload, req)
       if (cached !== undefined) {
         return cached
       }
@@ -581,8 +581,8 @@ const runHookedNative = (fused: FusedRead): Promise<string> | string => {
 }
 
 /** The native read's result, or `undefined` when it bailed. */
-const nativeRead = async (fused: FusedRead) => {
-  const text = await runHookedNative(fused)
+const nativeRead = async (fused: FusedRead, req: object) => {
+  const text = await runHookedNative(fused, req)
   if (text.charCodeAt(0) === 33 /* ! */) {
     count(stats.bails, `hooked:${text.slice(1)}`)
     return undefined
@@ -597,7 +597,7 @@ const nativeRead = async (fused: FusedRead) => {
  */
 const shadowRead = async (fused: FusedRead, args: Any) => {
   const { op, request, target } = fused
-  const text = await runHookedNative(fused)
+  const text = await runHookedNative(fused, args.req)
   if (text.charCodeAt(0) === 33 /* ! */) {
     count(stats.bails, `hooked:${text.slice(1)}`)
     return undefined

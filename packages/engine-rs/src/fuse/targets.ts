@@ -62,10 +62,11 @@ export type FusedTarget = {
    * `run` outside a transaction for a request that reads only what `payload` encodes (the hooked
    * lane's: no population, no field access), through the backend's cross-request read cache
    * (MongoDB: the adapter's `readCache`, which serves the exact lane's reads): the result of the
-   * same request and reads, kept while none of the collections they read changed. `undefined`:
-   * the reads are not cacheable (`run` serves the call).
+   * same request and reads, kept while none of the collections they read changed; with `req` (the
+   * call's request), an early read of it when the backend speculates (MongoDB: the adapter's
+   * `speculativeReads`). `undefined`: the reads are not cacheable (`run` serves the call).
    */
-  runCached?: (requestJson: string, payload?: unknown) => Promise<string> | undefined
+  runCached?: (requestJson: string, payload?: unknown, req?: object) => Promise<string> | undefined
   /**
    * Shadow mode: runs the exact lane (`exact`) and checks what the backend sees of it against
    * `payload` (e.g. the database commands), reporting differences through `report`.

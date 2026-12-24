@@ -183,15 +183,24 @@ export const registerFusedMongoTarget = ({
         const { bytes, client, plan } = payload as MongoPayload
         return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, true))
       },
-      runCached: (requestJson, payload) => {
+      runCached: (requestJson, payload, req) => {
         const { bytes, client, collections, plan } = payload as MongoPayload
         const cache = lane.readCache
-        if (cache === undefined || !collections) {
+        const speculation = req ? lane.speculation : undefined
+        if ((cache === undefined && speculation === undefined) || !collections) {
           return undefined
         }
-        return cache.read('fused', plan, cacheKeyOf(requestJson, bytes), collections, () =>
-          busyPoll(fuseRunMongo(client, plan, requestJson, bytes)),
-        )
+        const key = cacheKeyOf(requestJson, bytes)
+        const read = (readKey?: string): Promise<string> => {
+          const call = () => busyPoll(fuseRunMongo(client, plan, requestJson, bytes))
+          return cache === undefined
+            ? call()
+            : cache.read('fused', plan, key, collections, call, readKey)
+        }
+        // an early read of the request (speculate.ts) when the adapter speculates
+        return req && speculation
+          ? speculation.read(req, 'fused', plan, key, collections, read)
+          : read()
       },
       shadowExact: (payload, exact, report, isInTransaction = false) =>
         shadowExact(lane, (payload as MongoPayload).reads, exact, report, isInTransaction),
@@ -204,6 +213,18 @@ export const registerFusedMongoTarget = ({
           ? session.txn
           : undefined
       },
+    }
+    if (lane.speculation) {
+      // the request's recorded fused reads, sent early (`runCached`'s key: cacheKeyOf)
+      lane.speculation.runFused = (plan, key) => {
+        const length = key.readUInt32LE(0)
+        return fuseRunMongo(
+          lane.clientID,
+          plan,
+          key.toString('utf8', 4, 4 + length),
+          key.subarray(4 + length),
+        )
+      }
     }
     targets.set(current, { lane, target })
     return target
@@ -317,7 +338,8 @@ const encodeRepeated = (
       payload: {
         bytes,
         client: lane.clientID,
-        collections: lane.readCache ? (encodedCollections.get(bytes) ?? null) : null,
+        collections:
+          lane.readCache || lane.speculation ? (encodedCollections.get(bytes) ?? null) : null,
         plan: found.plan,
         reads: undefined,
       },
@@ -587,7 +609,8 @@ const encodeByID = (
       payload: {
         bytes: withID(template, byID.hex),
         client: lane.clientID,
-        collections: lane.readCache ? (encodedCollections.get(template) ?? null) : null,
+        collections:
+          lane.readCache || lane.speculation ? (encodedCollections.get(template) ?? null) : null,
         plan,
         reads: undefined,
       },
@@ -661,9 +684,9 @@ const encodeReads = (
       payload: {
         bytes: lane.BSON.serialize(rest, { ignoreUndefined: false }),
         client: lane.clientID,
-        // only a lane with a read cache uses them (`runCached`)
+        // only a lane with a read cache or speculative reads uses them (`runCached`)
         collections:
-          lane.readCache !== undefined &&
+          (lane.readCache !== undefined || lane.speculation !== undefined) &&
           (method === 'find' || method === 'findOne' || method === 'count')
             ? readsCollections(rest)
             : null,

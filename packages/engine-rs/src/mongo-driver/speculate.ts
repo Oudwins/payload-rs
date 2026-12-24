@@ -1,6 +1,8 @@
 /**
  * Speculative reads of the driver lane (opt-in: the mongo adapter's `speculativeReads`, or
- * `PAYLOAD_MONGO_SPECULATIVE_READS=true`; MongoDB docs "Speculative reads").
+ * `PAYLOAD_MONGO_SPECULATIVE_READS=true`; MongoDB docs "Speculative reads"), and of the hooked
+ * fused lane's native reads (method `fused`, fuse/mongo.ts `runCached`: its key is the read cache's,
+ * the request JSON and the encoded reads; `runFused` sends it).
  *
  * The lane reads of a REST API `GET` request are recorded under its signature: the path and query
  * string, and a hash of its credentials (the `Authorization` header and the auth cookie,
@@ -94,6 +96,8 @@ export const speculationStats = {
   unpredicted: 0,
   /** real reads served by an early result */
   used: 0,
+  /** of `used`: reads of the hooked fused lane (`fused`) */
+  usedFused: 0,
 }
 
 type Command = {
@@ -179,6 +183,12 @@ export class Speculation {
   private readonly signatures = new Map<string, Signature>()
   /** requests waiting for the process-wide limits */
   private readonly waiting = new Set<RequestState>()
+  /**
+   * Sends a recorded `fused` read (the hooked lane's native read, fuse/mongo.ts `runCached`): its
+   * key's argument bytes are the request JSON's length and bytes, then the encoded reads. Set by
+   * the lane's fused target.
+   */
+  runFused?: (plan: number, key: Buffer) => Promise<string>
 
   constructor(
     private readonly binding: DriverBinding,
@@ -191,9 +201,11 @@ export class Speculation {
   private call(command: Command): Promise<Value> {
     const bytes = Buffer.from(command.key.slice(command.offset), 'latin1')
     const send = (): Promise<Value> =>
-      command.method === 'count' || command.method === 'aggregateRaw'
-        ? this.binding[command.method as 'count'](this.clientID, bytes)
-        : this.binding[command.method as 'paginate'](this.clientID, command.plan, bytes)
+      command.method === 'fused'
+        ? this.runFused!(command.plan, bytes)
+        : command.method === 'count' || command.method === 'aggregateRaw'
+          ? this.binding[command.method as 'count'](this.clientID, bytes)
+          : this.binding[command.method as 'paginate'](this.clientID, command.plan, bytes)
     return this.cache
       ? this.cache.read(command.method, command.plan, bytes, command.collections, send, command.key)
       : send()
@@ -217,12 +229,15 @@ export class Speculation {
     }
   }
 
-  private isUsable(state: RequestState, early: Early, value: Value) {
+  private isUsable(state: RequestState, early: Early, value: Value, method: ReadMethod) {
     if (isBail(value) || !this.fence.isUnchanged(early.stamp)) {
       return false
     }
     state.score.used++
     speculationStats.used++
+    if (method === 'fused') {
+      speculationStats.usedFused++
+    }
     return true
   }
 
@@ -395,7 +410,8 @@ export class Speculation {
       early.isTaken = true
       return busyPoll(
         early.promise.then(
-          (value) => (this.isUsable(state, early, value) ? (value as T) : this.discard(read, key)),
+          (value) =>
+            this.isUsable(state, early, value, method) ? (value as T) : this.discard(read, key),
           () => this.discard(read, key),
         ),
       )
@@ -404,7 +420,7 @@ export class Speculation {
     const value = early.value
     early.value = undefined
     this.pump(state)
-    return value !== undefined && this.isUsable(state, early, value)
+    return value !== undefined && this.isUsable(state, early, value, method)
       ? (this.binding.settle!({ value }) as Promise<T>)
       : this.discard(read, key)
   }

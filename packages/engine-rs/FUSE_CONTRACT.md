@@ -638,6 +638,12 @@ hook runs where upstream runs it.
   request and the database, so a hit is the text a miss would return; bails are never kept. A hit
   settles through the settle port like a miss. `test/__rs/fuse-hooks/nativeReadCache.int.spec.ts`
   checks calls and results against an instance without the cache, also after writes.
+- **Speculative reads**: with the adapter's `speculativeReads` (mongo-driver/speculate.ts), the
+  same reads (those `runCached` would cache) are recorded and sent early like the driver lane's
+  reads, under the same key as the cache's (method `fused`, request JSON and encoded reads), with
+  the same rules: a byte-equal key, the write generations of the collections they touch, settling
+  as a lane read, errors and bails never surfacing (the real read runs), nothing outside a REST
+  `GET` or in a transaction. `test/__rs/fuse-hooks/nativeSpeculate.int.spec.ts`.
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks
