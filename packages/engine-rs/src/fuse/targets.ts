@@ -25,11 +25,6 @@ export type FusedTarget = {
     isFindLiteral?: boolean,
   ) => { db: string; payload: unknown } | string
   /**
-   * The exact lane's reads of this backend outside a transaction are served by an active
-   * cross-request read cache now (MongoDB: the adapter's `readCache`), which `run`'s reads bypass.
-   */
-  readonly readsCached?: boolean
-  /**
    * Population: what the backend's nested finds of collection `slug` need besides their args
    * (`Related.backend` natively), or the reason they cannot run fused.
    */
@@ -63,6 +58,14 @@ export type FusedTarget = {
    * as its UTF-8 bytes, a bail as `!<reason>`. Without it the byte lanes take `run`'s text.
    */
   runBytes?: (requestJson: string, payload?: unknown) => Promise<string | Uint8Array<ArrayBuffer>>
+  /**
+   * `run` outside a transaction for a request that reads only what `payload` encodes (the hooked
+   * lane's: no population, no field access), through the backend's cross-request read cache
+   * (MongoDB: the adapter's `readCache`, which serves the exact lane's reads): the result of the
+   * same request and reads, kept while none of the collections they read changed. `undefined`:
+   * the reads are not cacheable (`run` serves the call).
+   */
+  runCached?: (requestJson: string, payload?: unknown) => Promise<string> | undefined
   /**
    * Shadow mode: runs the exact lane (`exact`) and checks what the backend sees of it against
    * `payload` (e.g. the database commands), reporting differences through `report`.

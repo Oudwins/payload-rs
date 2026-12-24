@@ -1,10 +1,11 @@
 /**
  * The hooked read lane with the driver lane's read cache (packages/engine-rs/FUSE_CONTRACT.md
- * section 11, "Native `afterRead`"): the lane's native reads go to MongoDB from Rust and bypass
- * the cache, so with an active cache the calls it would serve run on the exact lane, whose reads
- * the cache serves (`guards['hooked:read-cache']`). Results and the user functions' calls (order
- * and arguments) must be those of an instance without the cache, where the lane serves the same
- * finds natively (`hits['find:hooked-native']`).
+ * section 11, "Read cache"): the lane's native reads go to MongoDB from Rust, so with an active
+ * cache they go through it (`FusedTarget.runCached`, method `fused`): a request read before is
+ * served from the cache while none of its collections changed. Results and the user functions'
+ * calls (order and arguments) must be those of an instance without the cache, which reads the same
+ * finds natively from MongoDB every time, also after a write through the instance and one through
+ * another instance with the cache (delivered through Redis).
  *
  *     PAYLOAD_READ_CACHE_TEST_REDIS=redis://127.0.0.1:6391 PAYLOAD_DATABASE=mongodb MONGODB_URL=... \
  *       pnpm test:int --config test/__rs/mongo-harness/vitest.config.ts test/__rs/fuse-hooks/nativeReadCache.int.spec.ts
@@ -154,7 +155,7 @@ const until = async (condition: () => boolean, what: string, timeout = 10_000) =
 }
 
 describe.skipIf(!redisURL)('hooked read lane with the read cache', () => {
-  it('runs the native reads on the exact lane (through the cache), with the same calls and results', async () => {
+  it('serves the native reads through the cache, with the same calls and results', async () => {
     const database = `${baseName}_nrc${counter++}`
     createdDatabases.push(database)
     const plain = await start(database, true, false)
@@ -237,17 +238,35 @@ describe.skipIf(!redisURL)('hooked read lane with the read cache', () => {
       const nativeHits = (fuseStats.hits['find:hooked-native'] ?? 0) - nativeBefore
       expect(nativeHits).toBeGreaterThanOrEqual(4)
 
-      const guardsBefore = fuseStats.guards['hooked:read-cache'] ?? 0
       const hitsBefore = fuseStats.hits['find:hooked-native'] ?? 0
-      const cacheHitsBefore = cache!.stats.hits
       // a miss (fills the cache), then hits
       expect(await run(cached)).toEqual(expected)
+      const cacheHitsBefore = cache!.stats.hits
       expect(await run(cached)).toEqual(expected)
-      expect((fuseStats.guards['hooked:read-cache'] ?? 0) - guardsBefore).toBeGreaterThanOrEqual(
-        2 * nativeHits,
-      )
-      expect((fuseStats.hits['find:hooked-native'] ?? 0) - hitsBefore).toBe(0)
-      expect(cache!.stats.hits - cacheHitsBefore).toBeGreaterThan(0)
+      expect((fuseStats.hits['find:hooked-native'] ?? 0) - hitsBefore).toBe(2 * nativeHits)
+      expect(cache!.stats.hits - cacheHitsBefore).toBeGreaterThanOrEqual(nativeHits)
+
+      // a write through the cached instance, then one through the other (invalidated via Redis)
+      await cached.db.updateOne({
+        collection: 'media',
+        data: { alt: { en: 'changed here' } },
+        id: media[1]!.id,
+      })
+      expect(await run(cached)).toEqual(await run(plain))
+      // another process with the cache publishes its writes
+      const other = await start(database, false, true)
+      const otherCache = getDriverLane(other.db)?.readCache
+      await until(() => otherCache!.isActive, 'the other read cache to turn on')
+      const received = cache!.stats.received
+      await other.db.updateOne({
+        collection: 'media',
+        data: { alt: { en: 'changed there' } },
+        id: media[2]!.id,
+      })
+      await until(() => cache!.stats.received > received, 'the write message')
+      const after = await run(plain)
+      expect(JSON.stringify(after)).toContain('changed there')
+      expect(await run(cached)).toEqual(after)
     } finally {
       if (minIDs === undefined) {
         delete process.env.PAYLOAD_RS_FUSE_HOOKED_NATIVE_MIN_IDS

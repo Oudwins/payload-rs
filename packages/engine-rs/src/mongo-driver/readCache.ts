@@ -73,7 +73,8 @@ export const readCacheTuning = {
   secondaryLagMs: 5_000,
 }
 
-export type ReadMethod = 'aggregate' | 'aggregateRaw' | 'count' | 'findOne' | 'paginate'
+/** `fused`: a read of the hooked fused lane (fuse/mongo.ts `runCached`): its result JSON. */
+export type ReadMethod = 'aggregate' | 'aggregateRaw' | 'count' | 'findOne' | 'fused' | 'paginate'
 
 type Value = string | Uint8Array
 

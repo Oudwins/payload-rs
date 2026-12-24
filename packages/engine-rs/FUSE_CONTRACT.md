@@ -630,12 +630,14 @@ hook runs where upstream runs it.
   IDs, or a call that populates with the caller's arguments (performance only: the native read's
   fixed cost outweighs the traversal it saves on small batches).
 - **Read cache**: the lane's reads go to the backend from Rust (`run`), past the MongoDB driver
-  lane's cross-request read cache (`readCache`), which serves only the exact lane. While the
-  adapter's cache is active (`FusedTarget.readsCached`), a call outside a transaction is not a
-  candidate (`guards['hooked:read-cache']`) and runs on the exact lane whole (performance only:
-  on the bench's replay shapes the native reads cost more than the cached reads and the JS steps
-  they replace). `test/__rs/fuse-hooks/nativeReadCache.int.spec.ts` checks the calls and results
-  against an instance without the cache.
+  lane's cross-request read cache (`readCache`). With a cache, a read outside a transaction goes
+  through it instead (`FusedTarget.runCached`, cache method `fused`): keyed by the request JSON
+  and the encoded reads, invalidated by the collections those reads touch (`find` / `findOne` /
+  `count` reads without sub-queries; others run uncached). The lane's requests read only what
+  they encode (no population, no field access) and the native core reads nothing else but the
+  request and the database, so a hit is the text a miss would return; bails are never kept. A hit
+  settles through the settle port like a miss. `test/__rs/fuse-hooks/nativeReadCache.int.spec.ts`
+  checks calls and results against an instance without the cache, also after writes.
 - **After the `beforeOperation` hooks ran**, a refused guard or a native bail (`bails['hooked:*']`)
   continues on the exact lane without running them again: the core ops' `find` / `findByID` /
   `count` take a second argument `afterBeforeOperation` (`true`: the arguments are what the hooks

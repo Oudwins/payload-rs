@@ -46,6 +46,7 @@ import {
   mongooseBlocksLane,
   planFor,
 } from '../mongo-driver/lane.js'
+import { readCollections } from '../mongo-driver/readCache.js'
 import { RustSession } from '../mongo-driver/rustTxn.js'
 import { verifyMode } from '../mongo-driver/verify.js'
 import { installDriverTrace, isTracing, runTraced, type TraceEvent } from '../shadow-mongo/trace.js'
@@ -78,8 +79,35 @@ type FuseAddon = {
   }
 }
 
-/** What a request carries to the native call besides its JSON (`reads`: for the shadow check). */
-type MongoPayload = { bytes: Uint8Array; client: number; plan: number; reads: Any }
+/**
+ * What a request carries to the native call besides its JSON (`reads`: for the shadow check;
+ * `collections`: the collections the reads touch, for the read cache, `null` when not known).
+ */
+type MongoPayload = {
+  bytes: Uint8Array
+  client: number
+  collections: null | readonly string[]
+  plan: number
+  reads: Any
+}
+
+/**
+ * The collections the encoded reads of a `find` / `findOne` / `count` touch (`readCollections` of
+ * the driver lane's read cache: the collection and a join pipeline's lookups), `null` for reads
+ * with sub-queries.
+ */
+const readsCollections = (reads: Any): null | readonly string[] =>
+  typeof reads?.collection === 'string' && reads.subqueries === undefined
+    ? readCollections(reads)
+    : null
+
+/** The read cache key bytes of a fused request: its JSON's length and UTF-8 bytes, then its reads. */
+const cacheKeyOf = (requestJson: string, bytes: Uint8Array) => {
+  const json = Buffer.from(requestJson, 'utf8')
+  const length = Buffer.alloc(4)
+  length.writeUInt32LE(json.length)
+  return Buffer.concat([length, json, bytes])
+}
 
 /** A part of the call the lane does not reproduce: the call runs on the exact lane. */
 class Unsupported extends Error {}
@@ -146,9 +174,6 @@ export const registerFusedMongoTarget = ({
         method === 'findGlobal' && current.findGlobal !== methods.findGlobal
           ? 'mongo:adapter-methods:findGlobal'
           : encode(lane, method, args, isWriteRead, isFindLiteral),
-      get readsCached() {
-        return lane.readCache?.isActive === true
-      },
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
       run: (requestJson, payload, txn) => {
         const { bytes, client, plan } = payload as MongoPayload
@@ -157,6 +182,16 @@ export const registerFusedMongoTarget = ({
       runBytes: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload
         return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, true))
+      },
+      runCached: (requestJson, payload) => {
+        const { bytes, client, collections, plan } = payload as MongoPayload
+        const cache = lane.readCache
+        if (cache === undefined || !collections) {
+          return undefined
+        }
+        return cache.read('fused', plan, cacheKeyOf(requestJson, bytes), collections, () =>
+          busyPoll(fuseRunMongo(client, plan, requestJson, bytes)),
+        )
       },
       shadowExact: (payload, exact, report, isInTransaction = false) =>
         shadowExact(lane, (payload as MongoPayload).reads, exact, report, isInTransaction),
@@ -210,7 +245,7 @@ const encode = (
       recordDiff({ collection: args.collection, op: `${method}:${reused.kind}` })
     }
   } else if (typeof encoded !== 'string') {
-    rememberEncoding(lane, method, args, isWriteRead, encoded.payload.bytes, argsKey)
+    rememberEncoding(lane, method, args, isWriteRead, encoded.payload, argsKey)
   }
   if (
     isShadow &&
@@ -236,6 +271,9 @@ const isShadow = process.env.PAYLOAD_RS_FUSE === 'shadow'
  */
 const repeatedEncodings = new WeakMap<object, Map<string, Uint8Array>>()
 const maxRepeatedEncodings = 128
+
+/** `MongoPayload.collections` of the remembered encodings (by-id templates, repeated calls). */
+const encodedCollections = new WeakMap<object, null | readonly string[]>()
 
 const repeatedKey = (
   lane: DriverLane,
@@ -276,7 +314,13 @@ const encodeRepeated = (
   return {
     encoded: {
       db: emptyDb,
-      payload: { bytes, client: lane.clientID, plan: found.plan, reads: undefined },
+      payload: {
+        bytes,
+        client: lane.clientID,
+        collections: lane.readCache ? (encodedCollections.get(bytes) ?? null) : null,
+        plan: found.plan,
+        reads: undefined,
+      },
     },
     kind: 'repeated',
   }
@@ -287,7 +331,7 @@ const rememberEncoding = (
   method: string,
   args: Any,
   isWriteRead: boolean,
-  bytes: Uint8Array,
+  { bytes, collections }: MongoPayload,
   argsKeyOf: () => string | undefined,
 ) => {
   if (
@@ -307,6 +351,9 @@ const rememberEncoding = (
     repeatedEncodings.set(found.Model, encodings)
   }
   encodings.set(found.key, bytes)
+  if (collections) {
+    encodedCollections.set(bytes, collections)
+  }
 }
 
 /**
@@ -526,6 +573,9 @@ const encodeByID = (
     const candidate =
       typeof built === 'string' ? null : toTemplate(Buffer.from(built.payload.bytes))
     template = candidate && candidate.raw.length + candidate.hex.length > 0 ? candidate : null
+    if (template && typeof built !== 'string' && built.payload.collections) {
+      encodedCollections.set(template, built.payload.collections)
+    }
     templates.set(key, template)
   }
   if (!template) {
@@ -534,7 +584,13 @@ const encodeByID = (
   return {
     encoded: {
       db: emptyDb,
-      payload: { bytes: withID(template, byID.hex), client: lane.clientID, plan, reads: undefined },
+      payload: {
+        bytes: withID(template, byID.hex),
+        client: lane.clientID,
+        collections: lane.readCache ? (encodedCollections.get(template) ?? null) : null,
+        plan,
+        reads: undefined,
+      },
     },
     kind: 'byIDTemplate',
   }
@@ -605,6 +661,12 @@ const encodeReads = (
       payload: {
         bytes: lane.BSON.serialize(rest, { ignoreUndefined: false }),
         client: lane.clientID,
+        // only a lane with a read cache uses them (`runCached`)
+        collections:
+          lane.readCache !== undefined &&
+          (method === 'find' || method === 'findOne' || method === 'count')
+            ? readsCollections(rest)
+            : null,
         plan,
         reads: rest,
       },
