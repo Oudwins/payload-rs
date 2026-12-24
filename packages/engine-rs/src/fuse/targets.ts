@@ -59,6 +59,14 @@ export type FusedTarget = {
    */
   runBytes?: (requestJson: string, payload?: unknown) => Promise<string | Uint8Array<ArrayBuffer>>
   /**
+   * `run` outside a transaction for a request that reads only what `payload` encodes (the hooked
+   * lane's: no population, no field access), through the backend's cross-request read cache
+   * (MongoDB: the adapter's `readCache`, which serves the exact lane's reads): the result of the
+   * same request and reads, kept while none of the collections they read changed. `undefined`:
+   * the reads are not cacheable (`run` serves the call).
+   */
+  runCached?: (requestJson: string, payload?: unknown) => Promise<string> | undefined
+  /**
    * Shadow mode: runs the exact lane (`exact`) and checks what the backend sees of it against
    * `payload` (e.g. the database commands), reporting differences through `report`.
    * `isInTransaction`: the call runs in the backend's transaction (`transaction`).

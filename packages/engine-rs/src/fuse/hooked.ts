@@ -518,7 +518,7 @@ const readAndFinish = async (
  */
 const readNativeAndFinish = async (args: Any, fused: FusedRead, resolved: HookedResolved) => {
   const fullWhere = fused.hooked!.fullWhere
-  const text = await runFusedNative(fused)
+  const text = await runHookedNative(fused)
   const bailed = text.charCodeAt(0) === 33 /* ! */
   if (bailed) {
     count(stats.bails, `hooked:${text.slice(1)}`)
@@ -560,9 +560,29 @@ const readNativeAndFinish = async (args: Any, fused: FusedRead, resolved: Hooked
   return findTail(args, JSON.parse(text), fullWhere, resolved, { isAfterRead: true })
 }
 
+/**
+ * The lane's native read (`runFusedNative`), outside a transaction through the backend's read cache
+ * when it has one (`runCached`: the lane's requests read only what their payload encodes), so a
+ * request read before is served without its I/O while none of its collections changed, as the
+ * exact lane's reads are.
+ */
+const runHookedNative = (fused: FusedRead): Promise<string> | string => {
+  if (fused.txn === undefined && fused.target.runCached) {
+    try {
+      const cached = fused.target.runCached(fused.request, fused.payload)
+      if (cached !== undefined) {
+        return cached
+      }
+    } catch {
+      return '!native:error'
+    }
+  }
+  return runFusedNative(fused)
+}
+
 /** The native read's result, or `undefined` when it bailed. */
 const nativeRead = async (fused: FusedRead) => {
-  const text = await runFusedNative(fused)
+  const text = await runHookedNative(fused)
   if (text.charCodeAt(0) === 33 /* ! */) {
     count(stats.bails, `hooked:${text.slice(1)}`)
     return undefined
@@ -577,7 +597,7 @@ const nativeRead = async (fused: FusedRead) => {
  */
 const shadowRead = async (fused: FusedRead, args: Any) => {
   const { op, request, target } = fused
-  const text = await runFusedNative(fused)
+  const text = await runHookedNative(fused)
   if (text.charCodeAt(0) === 33 /* ! */) {
     count(stats.bails, `hooked:${text.slice(1)}`)
     return undefined
