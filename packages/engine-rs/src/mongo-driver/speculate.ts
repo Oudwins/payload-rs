@@ -6,7 +6,8 @@
  * string, and a hash of its credentials (the `Authorization` header and the auth cookie,
  * which decide the auth strategy's read and the access constraints of every later read). A read is
  * recorded as its exact command: read method, transform plan, argument bytes. The next request with
- * that signature sends the recorded commands early on the Rust client, starting at its own first
+ * that signature sends the recorded commands early on the Rust client (following them as they are
+ * recorded when that request still runs), starting at its own first
  * lane read (the auth strategy's): up to `width` at a time, the next one as soon as an earlier one
  * lands, in the recorded order, while the request's JS (access, hooks, population) runs as it
  * always does. Nothing of the app runs early: only the recorded bytes are sent.
@@ -52,15 +53,23 @@ type Value = string | Uint8Array
 
 /** Limits (mutable for tests and experiments). */
 export const speculationTuning = {
+  /**
+   * speculating requests with a real read outstanding (in the database, or landed and waiting for
+   * the JS thread) above which nothing is sent early: the process is saturated, early reads would
+   * only add work
+   */
+  maxActiveRequests: 8,
   /** recorded command bytes per command (a larger command is not recorded) */
   maxCommandBytes: 64 * 1024,
   /** recorded commands per request */
   maxCommands: 512,
+  /** recorded bytes (command keys) per request */
+  maxRecordingBytes: 1024 * 1024,
   /** landed, not yet used early results per request (bytes) */
   maxHeldBytes: 32 * 1024 * 1024,
   /** early reads in flight in the process */
   maxInFlight: 8,
-  /** recorded bytes (keys and commands) of every signature */
+  /** recorded bytes (command keys) of every signature */
   maxRecordedBytes: 16 * 1024 * 1024,
   maxSignatures: 1024,
   /** early reads in flight per request */
@@ -79,6 +88,8 @@ export const speculationStats = {
   requests: 0,
   /** requests whose speculation was skipped (backoff) */
   skipped: 0,
+  /** times sending stopped because `maxActiveRequests` requests had reads outstanding */
+  throttled: 0,
   /** real reads with no recorded command left to match */
   unpredicted: 0,
   /** real reads served by an early result */
@@ -86,13 +97,15 @@ export const speculationStats = {
 }
 
 type Command = {
-  bytes: Uint8Array
   collections: readonly string[]
+  /** `readKey`: the argument bytes are its latin1 text from `offset` */
   key: string
   method: ReadMethod
+  offset: number
   plan: number
 }
 
+/** A request's commands; `isRetired`: no longer the signature's (its bytes are not counted). */
 type Recording = { bytes: number; commands: Command[]; isRetired: boolean }
 
 /** How a request's speculation went (scored when the next request of its signature starts). */
@@ -116,17 +129,25 @@ type Early = {
 }
 
 type RequestState = {
+  /** real reads outstanding */
+  active: number
   early: Map<string, Early[]>
   heldBytes: number
+  /** plan entries indexed in `unfired` */
+  indexed: number
   inFlight: number
   isStopped: boolean
   next: number
+  /**
+   * the previous request's commands: still growing while that request runs (a concurrent request
+   * of the same signature), followed as it grows
+   */
   plan: Command[]
-  planLength: number
   recording: Recording
   score: Score
   /** plan indexes a real read took before they were sent */
-  taken: Uint8Array
+  taken: Set<number>
+  /** plan indexes not sent yet, by command */
   unfired: Map<string, number[]>
   unpredicted: number
 }
@@ -150,6 +171,8 @@ const valueBytes = (value: Value) => (typeof value === 'string' ? value.length :
 
 /** The early reads of one driver client (its lane's `speculation`). */
 export class Speculation {
+  /** requests with a real read outstanding */
+  private activeRequests = 0
   private inFlight = 0
   private recordedBytes = 0
   private readonly requests = new WeakMap<object, null | RequestState>()
@@ -166,12 +189,13 @@ export class Speculation {
   ) {}
 
   private call(command: Command): Promise<Value> {
+    const bytes = Buffer.from(command.key.slice(command.offset), 'latin1')
     const send = (): Promise<Value> =>
       command.method === 'count' || command.method === 'aggregateRaw'
-        ? this.binding[command.method as 'count'](this.clientID, command.bytes)
-        : this.binding[command.method as 'paginate'](this.clientID, command.plan, command.bytes)
+        ? this.binding[command.method as 'count'](this.clientID, bytes)
+        : this.binding[command.method as 'paginate'](this.clientID, command.plan, bytes)
     return this.cache
-      ? this.cache.read(command.method, command.plan, command.bytes, command.collections, send)
+      ? this.cache.read(command.method, command.plan, bytes, command.collections, send)
       : send()
   }
 
@@ -227,7 +251,8 @@ export class Speculation {
 
   /** Sends the plan's next commands, as far as the limits allow. */
   private pump(state: RequestState) {
-    while (!state.isStopped && state.next < state.planLength) {
+    this.sync(state)
+    while (!state.isStopped && state.next < state.indexed) {
       if (
         state.inFlight >= speculationTuning.width ||
         state.heldBytes >= speculationTuning.maxHeldBytes
@@ -239,17 +264,24 @@ export class Speculation {
         this.waiting.add(state)
         return
       }
+      if (this.activeRequests > speculationTuning.maxActiveRequests) {
+        // resumed at its next read / landing, if the load went down by then
+        speculationStats.throttled++
+        this.waiting.delete(state)
+        return
+      }
       const index = state.next++
-      if (state.taken[index]) {
+      if (state.taken.has(index)) {
         continue
       }
       const command = state.plan[index]!
-      const unfired = state.unfired.get(command.key)!
-      unfired.splice(unfired.indexOf(index), 1)
       if (this.cache?.has(command.key)) {
+        // the real read will hit (and take this entry)
         speculationStats.cached++
         continue
       }
+      const unfired = state.unfired.get(command.key)!
+      unfired.splice(unfired.indexOf(index), 1)
       const stamp = this.fence.stamp(command.collections)
       if (stamp === undefined) {
         state.isStopped = true
@@ -271,7 +303,9 @@ export class Speculation {
       list.push(early)
       state.inFlight++
       this.inFlight++
-      state.score.fired++
+      if (state.score.fired++ === 0) {
+        speculationStats.requests++
+      }
       speculationStats.fired++
       promise.then(
         (value) => this.land(state, early, value),
@@ -290,24 +324,35 @@ export class Speculation {
     collections: readonly string[],
   ) {
     const recording = state.recording
+    const size = key.length
     if (
-      recording.isRetired ||
       recording.commands.length >= speculationTuning.maxCommands ||
+      recording.bytes + size > speculationTuning.maxRecordingBytes ||
       bytes.byteLength > speculationTuning.maxCommandBytes ||
       collections.some((name) => uncachedCollections.has(name))
     ) {
       return
     }
-    recording.commands.push({ bytes: new Uint8Array(bytes), collections, key, method, plan })
-    const size = key.length + bytes.byteLength
+    recording.commands.push({
+      collections,
+      key,
+      method,
+      offset: key.length - bytes.byteLength,
+      plan,
+    })
     recording.bytes += size
-    this.recordedBytes += size
-    if (this.recordedBytes > speculationTuning.maxRecordedBytes) {
-      this.evict()
+    if (!recording.isRetired) {
+      this.recordedBytes += size
+      if (this.recordedBytes > speculationTuning.maxRecordedBytes) {
+        this.evict()
+      }
     }
   }
 
-  /** Stops counting a recording (replaced or evicted); requests may still read it. */
+  /**
+   * Stops counting a recording (replaced or evicted): its request keeps recording into it (up to
+   * `maxRecordingBytes`) for the requests following it, and it goes away with them.
+   */
   private retire(recording: Recording) {
     if (!recording.isRetired) {
       recording.isRetired = true
@@ -315,111 +360,31 @@ export class Speculation {
     }
   }
 
-  /** The request's speculation state, created (and its early reads started) at its first read. */
-  private stateOf(req: object): null | RequestState {
-    const existing = this.requests.get(req)
-    if (existing !== undefined) {
-      return existing
-    }
-    const key = signatureOf(req)
-    if (key === null) {
-      this.requests.set(req, null)
-      return null
-    }
-    const recording: Recording = { bytes: 0, commands: [], isRetired: false }
-    let signature = this.signatures.get(key)
-    let plan: Command[] = []
-    if (signature === undefined) {
-      signature = { backoff: 0, penalty: 0, recording }
-    } else {
-      // most recently used last
-      this.signatures.delete(key)
-      const last = signature.last
-      if (last !== undefined && !last.isScored) {
-        last.isScored = true
-        if (last.used * 2 < last.fired) {
-          signature.penalty = Math.min(signature.penalty + 1, 6)
-          signature.backoff = 2 ** (signature.penalty - 1)
-        } else {
-          signature.penalty = 0
-        }
-      }
-      if (signature.backoff > 0) {
-        signature.backoff--
-        speculationStats.skipped++
-      } else {
-        plan = signature.recording.commands
-      }
-      this.retire(signature.recording)
-      signature.recording = recording
-    }
-    this.signatures.set(key, signature)
-    this.evict()
-    const unfired = new Map<string, number[]>()
-    const planLength = plan.length
-    for (let index = 0; index < planLength; index++) {
-      const commandKey = plan[index]!.key
-      const indexes = unfired.get(commandKey)
-      if (indexes === undefined) {
-        unfired.set(commandKey, [index])
-      } else {
-        indexes.push(index)
-      }
-    }
-    const state: RequestState = {
-      early: new Map(),
-      heldBytes: 0,
-      inFlight: 0,
-      isStopped: false,
-      next: 0,
-      plan,
-      planLength,
-      recording,
-      score: { fired: 0, isScored: false, used: 0 },
-      taken: new Uint8Array(planLength),
-      unfired,
-      unpredicted: 0,
-    }
-    if (planLength > 0) {
-      signature.last = state.score
-      speculationStats.requests++
-    }
-    this.requests.set(req, state)
-    return state
-  }
-
-  /**
-   * The lane read `method` of `req` (outside any transaction): an early result of the same command
-   * when one is usable, else `read()` (the read as without speculation).
-   */
-  read<T extends Value>(
-    req: object,
+  private serve<T extends Value>(
+    state: RequestState,
     method: ReadMethod,
     plan: number,
     bytes: Uint8Array,
-    collections: null | readonly string[],
+    collections: readonly string[],
     read: () => Promise<T>,
   ): Promise<T> {
-    const state = collections === null ? null : this.stateOf(req)
-    if (state === null) {
-      return read()
-    }
     const key = readKey(method, plan, bytes)
-    this.record(state, key, method, plan, bytes, collections!)
+    this.record(state, key, method, plan, bytes, collections)
     const early = state.early.get(key)?.shift()
     if (early === undefined) {
+      this.sync(state)
       const index = state.unfired.get(key)?.shift()
       if (index === undefined) {
-        if (state.planLength > 0) {
+        if (state.indexed > 0) {
           speculationStats.unpredicted++
-        }
-        if (state.planLength > 0 && ++state.unpredicted >= 2) {
-          // the request went its own way: send nothing more
-          state.isStopped = true
-          this.waiting.delete(state)
+          if (++state.unpredicted >= 2) {
+            // the request went its own way: send nothing more
+            state.isStopped = true
+            this.waiting.delete(state)
+          }
         }
       } else {
-        state.taken[index] = 1
+        state.taken.add(index)
       }
       const result = read()
       // the request's first read starts its early reads (alongside this one, sent first)
@@ -442,6 +407,114 @@ export class Speculation {
     return value !== undefined && this.isUsable(state, early, value)
       ? (this.binding.settle!({ value }) as Promise<T>)
       : this.discard(read)
+  }
+
+  /** The request's speculation state, created (and its early reads started) at its first read. */
+  private stateOf(req: object): null | RequestState {
+    const existing = this.requests.get(req)
+    if (existing !== undefined) {
+      return existing
+    }
+    const key = signatureOf(req)
+    if (key === null) {
+      this.requests.set(req, null)
+      return null
+    }
+    const recording: Recording = { bytes: 0, commands: [], isRetired: false }
+    let signature = this.signatures.get(key)
+    let plan: Command[] = []
+    let isSkipped = false
+    if (signature === undefined) {
+      signature = { backoff: 0, penalty: 0, recording }
+    } else {
+      // most recently used last
+      this.signatures.delete(key)
+      const last = signature.last
+      if (last !== undefined && !last.isScored) {
+        last.isScored = true
+        if (last.used * 2 < last.fired) {
+          signature.penalty = Math.min(signature.penalty + 1, 6)
+          signature.backoff = 2 ** (signature.penalty - 1)
+        } else {
+          signature.penalty = 0
+        }
+      }
+      if (signature.backoff > 0) {
+        signature.backoff--
+        speculationStats.skipped++
+        isSkipped = true
+      } else {
+        // the previous request's: complete, or followed while it grows
+        plan = signature.recording.commands
+      }
+      this.retire(signature.recording)
+      signature.recording = recording
+    }
+    this.signatures.set(key, signature)
+    this.evict()
+    const state: RequestState = {
+      active: 0,
+      early: new Map(),
+      heldBytes: 0,
+      indexed: 0,
+      inFlight: 0,
+      isStopped: false,
+      next: 0,
+      plan,
+      recording,
+      score: { fired: 0, isScored: false, used: 0 },
+      taken: new Set(),
+      unfired: new Map(),
+      unpredicted: 0,
+    }
+    if (!isSkipped) {
+      // (a skipped request sends nothing: the backoff goes on from the last one that did)
+      signature.last = state.score
+    }
+    this.requests.set(req, state)
+    return state
+  }
+
+  /** Indexes the plan's entries recorded since (a plan still growing). */
+  private sync(state: RequestState) {
+    const plan = state.plan
+    for (; state.indexed < plan.length; state.indexed++) {
+      const indexes = state.unfired.get(plan[state.indexed]!.key)
+      if (indexes === undefined) {
+        state.unfired.set(plan[state.indexed]!.key, [state.indexed])
+      } else {
+        indexes.push(state.indexed)
+      }
+    }
+  }
+
+  /**
+   * The lane read `method` of `req` (outside any transaction): an early result of the same command
+   * when one is usable, else `read()` (the read as without speculation).
+   */
+  read<T extends Value>(
+    req: object,
+    method: ReadMethod,
+    plan: number,
+    bytes: Uint8Array,
+    collections: null | readonly string[],
+    read: () => Promise<T>,
+  ): Promise<T> {
+    const state = collections === null ? null : this.stateOf(req)
+    if (state === null) {
+      return read()
+    }
+    if (state.active++ === 0) {
+      this.activeRequests++
+    }
+    const result = this.serve(state, method, plan, bytes, collections!, read)
+    const settled = () => {
+      if (--state.active === 0) {
+        this.activeRequests--
+      }
+    }
+    void result.then(settled, settled)
+    return result
   }
 
   /** Signatures / recorded bytes held (tests). */

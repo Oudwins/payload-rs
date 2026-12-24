@@ -453,7 +453,7 @@ describe('driver lane speculative reads', () => {
     }
   })
 
-  it('bounds signatures, recorded bytes, commands per request and held results', async () => {
+  it('bounds signatures, recorded bytes, commands per request, held results and load', async () => {
     const instance = await start()
     await seed(instance.payload)
     const speculation = laneOf(instance.payload).speculation!
@@ -488,6 +488,13 @@ describe('driver lane speculative reads', () => {
     before = stats()
     await get(instance, path)
     expect(delta(before).fired).toBe(0)
+    // a saturated process (more requests with reads outstanding than allowed): nothing early
+    speculationTuning.maxInFlight = tuning.maxInFlight
+    speculationTuning.maxActiveRequests = 0
+    before = stats()
+    await get(instance, path)
+    expect(delta(before).fired).toBe(0)
+    expect(delta(before).throttled).toBeGreaterThan(0)
   })
 
   it('backs off a signature whose early reads go unused', async () => {
@@ -503,6 +510,20 @@ describe('driver lane speculative reads', () => {
     // speculating requests: 2nd, then skips 1 (3rd), 4th, skips 2 (5th, 6th)
     expect(d.requests).toBe(2)
     expect(d.skipped).toBe(3)
+  })
+
+  it('sends nothing early while a configured read cache is not serving (no cross-pod fence)', async () => {
+    // a Redis nobody listens on: the cache never turns on
+    const instance = await start({ readCache: 'redis://127.0.0.1:1' })
+    await seed(instance.payload)
+    expect(laneOf(instance.payload).readCache!.isActive).toBe(false)
+    const reference = await get(instance, path)
+    const before = stats()
+    const again = await get(instance, path)
+    expect(JSON.stringify(again)).toBe(JSON.stringify(reference))
+    const d = delta(before)
+    expect(d.fired).toBe(0)
+    expect(d.used).toBe(0)
   })
 })
 
