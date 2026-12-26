@@ -72,6 +72,7 @@ mongooseAdapter({
 - **Transactions.** Reads inside a transaction (`req.transactionID`) always go to the database.
 - **Requirements.** The cache needs the Rust engine's driver lane and the adapter's own mongoose connection (it turns on the driver's `monitorCommands`); it opens that connection eagerly even with `PAYLOAD_MONGO_DRIVER=lazy`. Without the driver lane `connect` logs a warning and nothing is cached. Reads the lane does not serve (the fused read lanes, reads that fall back to mongoose) are not cached.
 - **Memory.** At most `maxBytes` of results (default 128 MiB, `0` turns caching off) are kept, counted as heap bytes, least recently used dropped first.
+- **Responses.** The read cache also keeps the REST responses of collections and globals with `responseCache` (see [Response Cache](../rest-api/overview#response-cache)), invalidated the same way, at most `responseMaxBytes` of them (default 128 MiB, `PAYLOAD_RESPONSE_CACHE_MAX_BYTES`), least recently used dropped first.
 
 <Banner type="warning">
   Writes that bypass Payload are not seen: another application or a `mongosh`

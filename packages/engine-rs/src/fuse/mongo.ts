@@ -177,10 +177,13 @@ export const registerFusedMongoTarget = ({
       relatedBackend: (slug, args) => relatedBackend(lane, slug, args),
       run: (requestJson, payload, txn) => {
         const { bytes, client, plan } = payload as MongoPayload
+        // (reads of collections the response cache cannot tell: readCache.ts `noteRead`)
+        lane.readCache?.noteRead(null, txn !== undefined)
         return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, undefined, txn))
       },
       runBytes: (requestJson, payload) => {
         const { bytes, client, plan } = payload as MongoPayload
+        lane.readCache?.noteRead(null, false)
         return busyPoll(fuseRunMongo(client, plan, requestJson, bytes, true))
       },
       runCached: (requestJson, payload, req) => {
