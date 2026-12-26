@@ -30,7 +30,28 @@
  * `leaseMs`: a process that cannot see Redis stops serving within `leaseMs`.
  *
  * A read records its collections' generations when it starts and fills only when they are
- * unchanged once it settled, so a result read concurrently with a write is never kept. Reads in a
+ * unchanged once it settled, so a result read concurrently with a write is never kept.
+ *
+ * With a read preference other than `primary` a read may reach a secondary that has not applied a
+ * write yet: the causal fill fence. Every write noted (this process's, another process's message,
+ * an epoch whose message got lost, the cache turning on: writes made while it was off are unknown)
+ * leaves its collections (`ALL`) unsynced until a sync point covers it: the primary's
+ * `operationTime` after a `ping` sent once the note was taken (crates/payload-mongo-driver
+ * causal.rs; the primary has applied every write acknowledged before the ping). A read that may
+ * fill runs with the latest sync point of its collections and `ALL` as its fence: every statement
+ * it sends outside a transaction carries `readConcern.afterClusterTime` = the fence in a causally
+ * consistent session, so the server answering (any member) first applies every write up to it,
+ * that is every write to the read's collections whose note was taken before the read started; a
+ * write noted after that changes a generation, which the fill check and the entry check see. A
+ * read issued while one of its collections is unsynced runs without a fence, does not fill, and
+ * requests a sync (one at a time, sent when a read wants one). Without sync points (an addon
+ * without them, a deployment that reports no operation time) the time rule applies instead: a
+ * read that started within `secondaryLagMs` of a write to its collections (or of the cache
+ * turning on) does not fill. Responses fill under the fence only when every read they recorded was
+ * fenced (a mongoose read, a fused read of unknown collections or a bypassed read is not): else
+ * the time rule.
+ *
+ * Reads in a
  * transaction (a mongoose session or a Rust-owned transaction) bypass the cache, as do reads of
  * the jobs collection (time-keyed polling queries that never repeat).
  *
@@ -93,6 +114,8 @@ type ResponseRecording = {
   isAll: boolean
   /** a read inside a transaction */
   isTransaction: boolean
+  /** a read without a causal fence (a mongoose read, a bypassed or unsynced one): the time rule */
+  isUnfenced: boolean
   localWrites: number
   startedAt: number
   writeSeq: number
@@ -364,6 +387,21 @@ const delay = (ms: number) =>
 
 export class ReadCache {
   private bytes = 0
+  /**
+   * The causal fill fence (reads may come from secondaries, and the addon takes sync points;
+   * `undefined`: the time rule).
+   */
+  private readonly causal?: {
+    /** each collection's (`ALL`: every collection's) latest sync point, packed (causal.rs) */
+    fences: Map<string, bigint>
+    isSyncing: boolean
+    /** the deployment reports no operation time: the time rule from then on */
+    isUnsupported: boolean
+    /** counts the notes */
+    seq: number
+    /** notes no sync point covers yet: collection (`ALL`) -> `seq` of its latest note */
+    unsynced: Map<string, number>
+  }
   private readonly channel: string
   private readonly entries = new Map<string, Entry>()
   /** bumped whenever the cache is cleared / turned off: fills started before it are dropped */
@@ -375,6 +413,8 @@ export class ReadCache {
   private heartbeat?: ReturnType<typeof setInterval>
   private isClosed = false
   private isFlushing = false
+  /** the lease ran out while Redis stayed connected: not serving, entries kept until revalidated */
+  private isLapsed = false
   private isNodeWatched = false
   private isPublisherReady = false
   private isSubscribed = false
@@ -433,10 +473,20 @@ export class ReadCache {
     fills: 0,
     hits: 0,
     invalidations: 0,
+    /** fills refused by the time rule (`secondaryLagMs`) */
+    lagged: 0,
+    /** the lease ran out while Redis stayed connected (an event-loop stall): entries kept */
+    lapses: 0,
     lostMessages: 0,
     misses: 0,
     published: 0,
     received: 0,
+    /** lapses after which every epoch was accounted for: the entries served again */
+    revalidated: 0,
+    /** sync points requested (the causal fill fence) */
+    syncs: 0,
+    /** misses read without a fence (a write not covered by a sync point yet): not filled */
+    unsynced: 0,
   }
 
   constructor(
@@ -449,6 +499,15 @@ export class ReadCache {
     this.isLocal = options.redis === undefined
     if (readPreference !== 'primary' && !this.isLocal) {
       this.lastWrites = new Map()
+      if (binding.syncTime) {
+        this.causal = {
+          fences: new Map(),
+          isSyncing: false,
+          isUnsupported: false,
+          seq: 0,
+          unsynced: new Map(),
+        }
+      }
     }
     this.maxBytes = Math.max(0, Number(options.maxBytes ?? defaultMaxBytes) || 0)
     this.responseMaxBytes = Math.max(0, Number(options.responseMaxBytes ?? defaultMaxBytes) || 0)
@@ -471,6 +530,7 @@ export class ReadCache {
         this.lastWrites.set(name, now)
       }
     }
+    this.noteUnsynced(names)
     if (names.includes(ALL)) {
       this.clear()
       return
@@ -505,6 +565,26 @@ export class ReadCache {
     }
     this.epochBase = polled
     return true
+  }
+
+  /**
+   * The fence of a read of `names` (the causal fill fence): the latest sync point of them and
+   * `ALL`; `null` while a note of one of them is unsynced (a sync is requested).
+   */
+  private fenceOf(names: readonly string[]): bigint | null {
+    const causal = this.causal!
+    let fence = 0n
+    for (const name of [ALL, ...names]) {
+      if (causal.unsynced.has(name)) {
+        this.sync()
+        return null
+      }
+      const at = causal.fences.get(name)
+      if (at !== undefined && at > fence) {
+        fence = at
+      }
+    }
+    return fence
   }
 
   private fill(key: string, entry: Entry) {
@@ -562,9 +642,10 @@ export class ReadCache {
   }
 
   /**
-   * With a read preference other than `primary`, a read may be served by a secondary that has not
-   * applied a write yet: a read that started within `secondaryLagMs` of a write to one of its
-   * collections (or of the cache turning on, when earlier writes are unknown) does not fill.
+   * The time rule (no sync points, or a response with unfenced reads): with a read preference
+   * other than `primary`, a read may be served by a secondary that has not applied a write yet: a
+   * read that started within `secondaryLagMs` of a write to one of its collections (or of the
+   * cache turning on, when earlier writes are unknown) does not fill.
    */
   private isLagging(names: readonly string[], startedAt: number) {
     const since = startedAt - readCacheTuning.secondaryLagMs
@@ -584,6 +665,17 @@ export class ReadCache {
     this.bump([ALL])
     this.received.clear()
     this.epochBase = polled
+  }
+
+  /** `names` were (or may have been) written: unsynced until a sync point covers them. */
+  private noteUnsynced(names: readonly string[]) {
+    const causal = this.causal
+    if (causal) {
+      causal.seq++
+      for (const name of names) {
+        causal.unsynced.set(name, causal.seq)
+      }
+    }
   }
 
   private onCommandEnded(event: Any) {
@@ -659,6 +751,10 @@ export class ReadCache {
         }
         const polled = Number(text ?? 0)
         this.lastPollAt = performance.now()
+        if (this.isLapsed) {
+          this.revalidate(polled)
+          return
+        }
         if (!this.isActive) {
           // turning on: the cache is empty, everything up to here is accounted for
           this.received.clear()
@@ -716,6 +812,70 @@ export class ReadCache {
     this.responseBytes -= entry.bytes
   }
 
+  /**
+   * After a lapse (the lease ran out, Redis stayed connected): serves the kept entries again once
+   * every epoch up to `polled` (read after the lapse) is accounted for, waiting `graceMs` for late
+   * messages; an epoch whose message never arrived drops everything first, as when serving.
+   */
+  private revalidate(polled: number) {
+    const resume = () => {
+      if (this.isLapsed && !this.isClosed) {
+        this.isLapsed = false
+        this.isActive = true
+        this.stats.revalidated++
+        this.update()
+      }
+    }
+    if (this.explain(polled) !== false) {
+      resume()
+      return
+    }
+    void delay(readCacheTuning.graceMs).then(() => {
+      if (!this.isClosed && this.isLapsed && this.explain(polled) === false) {
+        this.lostEpochs(polled)
+      }
+      resume()
+    })
+  }
+
+  /**
+   * Takes a sync point: the primary's operation time after a `ping` (causal.rs `sync_time`), which
+   * covers every note taken before it was sent.
+   */
+  private sync() {
+    const causal = this.causal!
+    if (causal.isSyncing || causal.isUnsupported) {
+      return
+    }
+    causal.isSyncing = true
+    const sentAt = causal.seq
+    this.stats.syncs++
+    this.binding.syncTime!(this.clientID).then(
+      (text) => {
+        causal.isSyncing = false
+        if (text === '') {
+          causal.isUnsupported = true
+          return
+        }
+        if (text.charCodeAt(0) === 33 /* ! */) {
+          return
+        }
+        const time = BigInt(text)
+        for (const [name, seq] of causal.unsynced) {
+          if (seq <= sentAt) {
+            causal.unsynced.delete(name)
+            if (!((causal.fences.get(name) ?? -1n) >= time)) {
+              causal.fences.set(name, time)
+            }
+          }
+        }
+      },
+      () => {
+        causal.isSyncing = false
+      },
+    )
+  }
+
   private unwatchNodeClient() {
     const watch = this.nodeWatch
     this.nodeWatch = undefined
@@ -726,23 +886,41 @@ export class ReadCache {
 
   /**
    * Serves only with Redis up (publisher ready, subscription confirmed, epoch polled within the
-   * lease) and mongoose watched; turning on or off empties the cache.
+   * lease) and mongoose watched; turning on or off empties the cache. When only the lease ran out
+   * (no epoch read for `leaseMs`, e.g. an event-loop stall, with every connection up) the cache
+   * stops serving but keeps its entries: the next epoch read revalidates them (`revalidate`), and
+   * a lost connection meanwhile empties it.
    */
   private update() {
-    const isActive =
+    const isConnected =
       !this.isClosed &&
       this.isNodeWatched &&
-      (this.isLocal ||
-        (this.isPublisherReady &&
-          this.isSubscribed &&
-          performance.now() - this.lastPollAt <= readCacheTuning.leaseMs))
-    if (isActive !== this.isActive) {
-      this.clear()
-      this.isActive = isActive
-      if (isActive && this.lastWrites) {
-        // writes made while the cache was off are unknown
-        this.lastWrites.set(ALL, performance.now())
+      (this.isLocal || (this.isPublisherReady && this.isSubscribed))
+    const isActive =
+      isConnected &&
+      (this.isLocal || performance.now() - this.lastPollAt <= readCacheTuning.leaseMs)
+    if (this.isLapsed) {
+      if (!isConnected) {
+        this.isLapsed = false
+        this.clear()
       }
+      return
+    }
+    if (isActive === this.isActive) {
+      return
+    }
+    if (!isActive && isConnected) {
+      this.isActive = false
+      this.isLapsed = true
+      this.stats.lapses++
+      return
+    }
+    this.clear()
+    this.isActive = isActive
+    if (isActive && this.lastWrites) {
+      // writes made while the cache was off are unknown
+      this.lastWrites.set(ALL, performance.now())
+      this.noteUnsynced([ALL])
     }
   }
 
@@ -763,6 +941,7 @@ export class ReadCache {
       gens: new Map(),
       isAll: false,
       isTransaction: false,
+      isUnfenced: false,
       localWrites: this.localWrites,
       startedAt: performance.now(),
       writeSeq: this.writeSeq,
@@ -870,12 +1049,15 @@ export class ReadCache {
 
   /**
    * A read of `names` (`null`: unknown collections) issued now, by any request: recorded for every
-   * response being produced.
+   * response being produced. `isFenced`: it ran with the causal fill fence (or the primary).
    */
-  noteRead(names: null | readonly string[], isTransaction: boolean) {
+  noteRead(names: null | readonly string[], isTransaction: boolean, isFenced = false) {
     for (const recording of this.recordings) {
       if (isTransaction) {
         recording.isTransaction = true
+      }
+      if (!isFenced) {
+        recording.isUnfenced = true
       }
       if (names === null) {
         recording.isAll = true
@@ -899,14 +1081,12 @@ export class ReadCache {
     plan: number,
     args: Uint8Array,
     collections: null | readonly string[],
-    call: () => Promise<T>,
+    /** sends the read; `after`: its causal fence (packed, causal.rs) */
+    call: (after?: bigint) => Promise<T>,
     /** `readKey(method, plan, args)`, when the caller has it */
     key?: string,
   ): Promise<T> {
     this.takeWrites()
-    if (this.recordings.size > 0) {
-      this.noteRead(collections, false)
-    }
     if (!this.isServing()) {
       this.update()
     }
@@ -916,6 +1096,9 @@ export class ReadCache {
       this.maxBytes === 0 ||
       collections.some((name) => uncachedCollections.has(name))
     ) {
+      if (this.recordings.size > 0) {
+        this.noteRead(collections, false, this.lastWrites === undefined)
+      }
       this.stats.bypassed++
       return call()
     }
@@ -926,6 +1109,10 @@ export class ReadCache {
         entry.epoch === this.epoch &&
         entry.names.every((name, i) => this.gen(name) === entry.gens[i])
       ) {
+        if (this.recordings.size > 0) {
+          // (an entry is filled only from a fenced read)
+          this.noteRead(collections, false, true)
+        }
         // most recently used last
         this.entries.delete(key)
         this.entries.set(key, entry)
@@ -939,7 +1126,16 @@ export class ReadCache {
     const names = [...collections]
     const gens = names.map((name) => this.gen(name))
     const startedAt = this.lastWrites ? performance.now() : 0
-    const promise = call()
+    // the causal fill fence (`null`: unsynced, no fill), else the time rule
+    const fence = this.causal && !this.causal.isUnsupported ? this.fenceOf(names) : undefined
+    if (this.recordings.size > 0) {
+      this.noteRead(
+        collections,
+        false,
+        this.lastWrites === undefined || (fence !== undefined && fence !== null),
+      )
+    }
+    const promise = fence === undefined || fence === null ? call() : call(fence)
     promise.then(
       (value) => {
         this.takeWrites()
@@ -947,9 +1143,22 @@ export class ReadCache {
           !this.isServing() ||
           epoch !== this.epoch ||
           isBail(value) ||
-          names.some((name, i) => this.gen(name) !== gens[i]) ||
-          (this.lastWrites !== undefined && this.isLagging(names, startedAt))
+          names.some((name, i) => this.gen(name) !== gens[i])
         ) {
+          this.stats.dropped++
+          return
+        }
+        if (fence === null) {
+          this.stats.unsynced++
+          this.stats.dropped++
+          return
+        }
+        if (
+          fence === undefined &&
+          this.lastWrites !== undefined &&
+          this.isLagging(names, startedAt)
+        ) {
+          this.stats.lagged++
           this.stats.dropped++
           return
         }
@@ -976,7 +1185,8 @@ export class ReadCache {
    * Keeps `response` under `key` when the recorded request's reads are still current: the cache
    * served throughout, none of the collections read changed since they were read (any write, for a
    * read of unknown collections), no read ran in a transaction, this process wrote nothing while
-   * the request ran, and (reads from secondaries) no write to them is recent.
+   * the request ran, and (reads from secondaries) every read ran with the causal fill fence, or
+   * no write to them is recent (the time rule).
    */
   setResponse(key: string, recording: object, response: CachedResponse) {
     const rec = recording as ResponseRecording
@@ -998,6 +1208,7 @@ export class ReadCache {
         ? rec.writeSeq !== this.writeSeq
         : names.some((name, i) => this.gen(name) !== gens[i])) ||
       (this.lastWrites !== undefined &&
+        (rec.isUnfenced || !this.causal || this.causal.isUnsupported) &&
         this.isLagging(rec.isAll ? [...this.lastWrites.keys()] : names, rec.startedAt)) ||
       bytes > this.responseMaxBytes / 4
     ) {

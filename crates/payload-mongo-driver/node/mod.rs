@@ -53,6 +53,11 @@ fn spawn_lane<'env>(
   Ok(promise)
 }
 
+/// A read's fence (`after`: readCache.ts's causal fill fence, packed `(seconds << 32) | increment`).
+fn fence(after: Option<BigInt>) -> Option<u64> {
+  after.map(|after| after.get_u64().1)
+}
+
 fn target(client: u32, plan: u32, args: &payload_mongo_driver::ReadArgs) -> ReadTarget {
   ReadTarget {
     client,
@@ -126,65 +131,89 @@ fn read_args(args: &[u8]) -> std::result::Result<payload_mongo_driver::ReadArgs,
 
 /// `Model.paginate(...)` + transform: `[count | null, [docs...]]`.
 #[napi]
-pub fn mongo_driver_paginate<'env>(env: &'env Env, client: u32, plan: u32, args: BufferSlice) -> Result<Object<'env>> {
+pub fn mongo_driver_paginate<'env>(
+  env: &'env Env,
+  client: u32,
+  plan: u32,
+  args: BufferSlice,
+  after: Option<BigInt>,
+) -> Result<Object<'env>> {
   let decoded = read_args(&args);
-  spawn_lane(env, async move {
+  spawn_lane(env, payload_mongo_driver::reading_after(fence(after), async move {
     let args = decoded?;
     let target = target(client, plan, &args);
     payload_mongo_driver::paginate(target, args.count, args.find).await
-  })
+  }))
 }
 
 /// `Model.findOne(...)` + transform: the document or `null`.
 #[napi]
-pub fn mongo_driver_find_one<'env>(env: &'env Env, client: u32, plan: u32, args: BufferSlice) -> Result<Object<'env>> {
+pub fn mongo_driver_find_one<'env>(
+  env: &'env Env,
+  client: u32,
+  plan: u32,
+  args: BufferSlice,
+  after: Option<BigInt>,
+) -> Result<Object<'env>> {
   let decoded = read_args(&args);
-  spawn_lane(env, async move {
+  spawn_lane(env, payload_mongo_driver::reading_after(fence(after), async move {
     let mut args = decoded?;
     let target = target(client, plan, &args);
     let find = args.find.take().ok_or(LaneError::Bail("findOne without find"))?;
     payload_mongo_driver::find_one(target, find).await
-  })
+  }))
 }
 
 /// `Model.countDocuments(...)` / `Model.estimatedDocumentCount()`: the count as JSON.
 #[napi]
-pub fn mongo_driver_count<'env>(env: &'env Env, client: u32, args: BufferSlice) -> Result<Object<'env>> {
+pub fn mongo_driver_count<'env>(env: &'env Env, client: u32, args: BufferSlice, after: Option<BigInt>) -> Result<Object<'env>> {
   let decoded = read_args(&args);
-  spawn_lane(env, async move {
+  spawn_lane(env, payload_mongo_driver::reading_after(fence(after), async move {
     let args = decoded?;
     let count = payload_mongo_driver::count(client, args.database, args.collection, args.count, args.txn).await?;
     Ok(count.to_string())
-  })
+  }))
 }
 
 /// `aggregatePaginate`: `Model.aggregate(pipeline)` and its count + transform: `[count | null, [docs...]]`.
 #[napi]
-pub fn mongo_driver_aggregate<'env>(env: &'env Env, client: u32, plan: u32, args: BufferSlice) -> Result<Object<'env>> {
+pub fn mongo_driver_aggregate<'env>(
+  env: &'env Env,
+  client: u32,
+  plan: u32,
+  args: BufferSlice,
+  after: Option<BigInt>,
+) -> Result<Object<'env>> {
   let decoded = read_args(&args);
-  spawn_lane(env, async move {
+  spawn_lane(env, payload_mongo_driver::reading_after(fence(after), async move {
     let mut args = decoded?;
     let target = target(client, plan, &args);
     let pipeline = args.pipeline.take().ok_or(LaneError::Bail("aggregate without pipeline"))?;
     let count = std::mem::replace(&mut args.count, payload_mongo_driver::CountSpec::None);
     payload_mongo_driver::aggregate(target, pipeline, args.collation.take(), count).await
-  })
+  }))
 }
 
 /// db-mongodb `findDistinct`'s `Model.aggregate(pipeline)` (`ReadArgs` `collection`, `database`,
 /// `pipeline`): resolves with the documents as the BSON document `{ docs: [...] }`, rejects with
 /// the reason the call runs on the mongoose lane instead (a driver error, malformed arguments).
 #[napi]
-pub fn mongo_driver_aggregate_raw<'env>(env: &'env Env, client: u32, args: BufferSlice) -> Result<Object<'env>> {
+pub fn mongo_driver_aggregate_raw<'env>(
+  env: &'env Env,
+  client: u32,
+  args: BufferSlice,
+  after: Option<BigInt>,
+) -> Result<Object<'env>> {
   let decoded = read_args(&args);
   let (deferred, promise) = crate::settle::create::<Buffer>(env)?;
+  let after = fence(after);
   payload_mongo_driver::runtime().spawn(async move {
     let result = async {
       let mut args = decoded?;
       let pipeline = args.pipeline.take().ok_or(LaneError::Bail("aggregate without pipeline"))?;
       payload_mongo_driver::aggregate_raw(client, args.database.as_deref(), &args.collection, pipeline).await
     };
-    match result.await {
+    match payload_mongo_driver::reading_after(after, result).await {
       Ok(doc) => {
         let bytes = doc.into_bytes();
         deferred.resolve(Box::new(move |_| Ok(Buffer::from(bytes))));
@@ -325,6 +354,23 @@ pub fn mongo_driver_track_writes(on: bool) {
 pub fn mongo_driver_take_writes(client: u32) -> Option<String> {
   let touched = payload_mongo_driver::written::take(client)?;
   Some(if touched.all { "*".to_string() } else { serde_json::to_string(&touched.names).unwrap_or_else(|_| "*".to_string()) })
+}
+
+/// The sync point of readCache.ts's causal fill fence (causal.rs `sync_time`): resolves with the
+/// primary's `operationTime` packed as `(seconds << 32) | increment` in decimal, `""` when the
+/// deployment reports none (a standalone server), or `"!<error>"` (never rejects).
+#[napi]
+pub fn mongo_driver_sync_time<'env>(env: &'env Env, client: u32) -> Result<Object<'env>> {
+  let (deferred, promise) = crate::settle::create::<String>(env)?;
+  payload_mongo_driver::runtime().spawn(async move {
+    let text = match payload_mongo_driver::sync_time(client).await {
+      Ok(Some(time)) => time.to_string(),
+      Ok(None) => String::new(),
+      Err(error) => format!("!{error}"),
+    };
+    deferred.resolve(Box::new(move |_| Ok(text)));
+  });
+  Ok(promise)
 }
 
 /// A value already on the JS thread (resolved as it is).

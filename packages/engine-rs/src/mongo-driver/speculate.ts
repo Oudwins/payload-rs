@@ -188,7 +188,7 @@ export class Speculation {
    * key's argument bytes are the request JSON's length and bytes, then the encoded reads. Set by
    * the lane's fused target.
    */
-  runFused?: (plan: number, key: Buffer) => Promise<string>
+  runFused?: (plan: number, key: Buffer, after?: bigint) => Promise<string>
 
   constructor(
     private readonly binding: DriverBinding,
@@ -200,12 +200,13 @@ export class Speculation {
 
   private call(command: Command): Promise<Value> {
     const bytes = Buffer.from(command.key.slice(command.offset), 'latin1')
-    const send = (): Promise<Value> =>
+    // `after`: the read cache's causal fill fence (readCache.ts)
+    const send = (after?: bigint): Promise<Value> =>
       command.method === 'fused'
-        ? this.runFused!(command.plan, bytes)
+        ? this.runFused!(command.plan, bytes, after)
         : command.method === 'count' || command.method === 'aggregateRaw'
-          ? this.binding[command.method as 'count'](this.clientID, bytes)
-          : this.binding[command.method as 'paginate'](this.clientID, command.plan, bytes)
+          ? this.binding[command.method as 'count'](this.clientID, bytes, after)
+          : this.binding[command.method as 'paginate'](this.clientID, command.plan, bytes, after)
     return this.cache
       ? this.cache.read(command.method, command.plan, bytes, command.collections, send, command.key)
       : send()

@@ -5,6 +5,7 @@
 //!
 //! No Node dependency: crates/payload-node/src/mongo_driver.rs binds it.
 
+pub mod causal;
 pub mod client;
 pub mod json;
 pub mod transform;
@@ -19,6 +20,7 @@ pub use client::{
   command_raw, database_name, find_one, find_one_raw, find_raw, paginate, register_plan, runtime, transform_raw, txn_begin,
   txn_command, txn_command_raw, txn_end, txn_session, write, TxnSession, WriteResult,
 };
+pub use causal::{causal_session, current_after, fenced_estimated_count, reading_after, sync_time};
 pub use transform::Flags;
 /// The driver crate itself (bson types for the binding).
 pub use mongodb;

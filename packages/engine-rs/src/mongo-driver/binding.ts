@@ -8,16 +8,20 @@ import { busyPolled } from '../busyPoll.js'
 /** crates/payload-mongo-driver/node/mod.rs `API_VERSION`. */
 const MONGO_DRIVER_API_VERSION = 2
 
+/**
+ * The reads take an optional last argument `after`: the read cache's causal fill fence
+ * (readCache.ts; crates/payload-mongo-driver causal.rs), ignored by an addon without it.
+ */
 export type DriverBinding = {
-  aggregate: (client: number, plan: number, args: Uint8Array) => Promise<string>
+  aggregate: (client: number, plan: number, args: Uint8Array, after?: bigint) => Promise<string>
   /** findDistinct's `Model.aggregate`: the documents as the BSON document `{ docs }` (rejects on a bail). */
-  aggregateRaw: (client: number, args: Uint8Array) => Promise<Uint8Array>
+  aggregateRaw: (client: number, args: Uint8Array, after?: bigint) => Promise<Uint8Array>
   close: (client: number) => Promise<void>
   command: (client: number, database: null | string, command: Uint8Array) => Promise<Uint8Array>
   connect: (url: string, specJson: string) => Promise<string>
-  count: (client: number, args: Uint8Array) => Promise<string>
-  findOne: (client: number, plan: number, args: Uint8Array) => Promise<string>
-  paginate: (client: number, plan: number, args: Uint8Array) => Promise<string>
+  count: (client: number, args: Uint8Array, after?: bigint) => Promise<string>
+  findOne: (client: number, plan: number, args: Uint8Array, after?: bigint) => Promise<string>
+  paginate: (client: number, plan: number, args: Uint8Array, after?: bigint) => Promise<string>
   registerPlan: (planJson: string) => number
   /**
    * A promise resolved with `holder.value`, settled on the engine's settle port like every lane
@@ -25,6 +29,11 @@ export type DriverBinding = {
    */
   settle?: (holder: { value: string | Uint8Array }) => Promise<string | Uint8Array>
   stats: () => number[]
+  /**
+   * The read cache's sync point (causal.rs `sync_time`): the primary's operation time packed as a
+   * decimal, `''` when the deployment reports none, `!<error>`. Absent on an addon without it.
+   */
+  syncTime?: (client: number) => Promise<string>
   /** The Rust client's write notes (written.rs): `null`, `"*"` or a JSON array of collections. */
   takeWrites?: (client: number) => null | string
   /** Turns the Rust client's write notes on / off. */
@@ -67,6 +76,7 @@ type DriverAddon = {
   mongoDriverRegisterPlan?: DriverBinding['registerPlan']
   mongoDriverSettle?: DriverBinding['settle']
   mongoDriverStats?: DriverBinding['stats']
+  mongoDriverSyncTime?: DriverBinding['syncTime']
   mongoDriverTakeWrites?: DriverBinding['takeWrites']
   mongoDriverTrackWrites?: DriverBinding['trackWrites']
   mongoDriverTransform?: DriverBinding['transform']
@@ -106,6 +116,7 @@ export const getDriverBinding = (): DriverBinding | null => {
     registerPlan: addon.mongoDriverRegisterPlan!,
     settle: addon.mongoDriverSettle ? busyPolled(addon.mongoDriverSettle) : undefined,
     stats: addon.mongoDriverStats!,
+    syncTime: addon.mongoDriverSyncTime ? busyPolled(addon.mongoDriverSyncTime) : undefined,
     takeWrites: addon.mongoDriverTakeWrites,
     trackWrites: addon.mongoDriverTrackWrites,
     transform: addon.mongoDriverTransform!,

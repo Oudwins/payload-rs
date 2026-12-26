@@ -75,6 +75,8 @@ type FuseAddon = {
       reads: Uint8Array,
       asBytes?: false,
       txn?: number,
+      /** the read cache's causal fill fence (readCache.ts) */
+      after?: bigint,
     ): Promise<string>
   }
 }
@@ -195,7 +197,9 @@ export const registerFusedMongoTarget = ({
         }
         const key = cacheKeyOf(requestJson, bytes)
         const read = (readKey?: string): Promise<string> => {
-          const call = () => busyPoll(fuseRunMongo(client, plan, requestJson, bytes))
+          // `after`: the read cache's causal fill fence (readCache.ts)
+          const call = (after?: bigint) =>
+            busyPoll(fuseRunMongo(client, plan, requestJson, bytes, undefined, undefined, after))
           return cache === undefined
             ? call()
             : cache.read('fused', plan, key, collections, call, readKey)
@@ -219,13 +223,16 @@ export const registerFusedMongoTarget = ({
     }
     if (lane.speculation) {
       // the request's recorded fused reads, sent early (`runCached`'s key: cacheKeyOf)
-      lane.speculation.runFused = (plan, key) => {
+      lane.speculation.runFused = (plan, key, after) => {
         const length = key.readUInt32LE(0)
         return fuseRunMongo(
           lane.clientID,
           plan,
           key.toString('utf8', 4, 4 + length),
           key.subarray(4 + length),
+          undefined,
+          undefined,
+          after,
         )
       }
     }

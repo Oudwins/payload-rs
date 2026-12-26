@@ -194,11 +194,26 @@ impl MongoReads {
       let coll = collection(state, self.database.as_deref(), &sub.collection);
       let mut options = FindOptions::default();
       options.projection = sub.projection;
-      let mut cursor = coll.find(sub.filter).with_options(options).await?;
+      let mut raws = Vec::new();
+      // a fenced read's own causal session (payload-mongo-driver causal.rs)
+      match payload_mongo_driver::causal_session(coll.client()).await? {
+        Some(mut session) => {
+          let mut cursor = coll.find(sub.filter).with_options(options).session(&mut session).await?;
+          while cursor.advance(&mut session).await? {
+            raws.push(cursor.current().to_raw_document_buf());
+          }
+        }
+        None => {
+          let mut cursor = coll.find(sub.filter).with_options(options).await?;
+          while cursor.advance().await? {
+            raws.push(cursor.current().to_raw_document_buf());
+          }
+        }
+      }
       let mut ids = Vec::new();
-      while cursor.advance().await? {
+      for raw in &raws {
         // `doc._id` when its string form is a valid ObjectId: only ObjectId ids are fused
-        match cursor.current().get("_id") {
+        match raw.get("_id") {
           Ok(Some(payload_mongo_driver::mongodb::bson::RawBsonRef::ObjectId(id))) => ids.push(Bson::ObjectId(id)),
           _ => return Err(LaneError::Bail("subquery:id")),
         }
@@ -556,14 +571,19 @@ async fn run_count(
   count: &CountSpec,
   session: Option<&mut ClientSession>,
 ) -> Result<Option<u64>, LaneError> {
+  let is_transaction = session.is_some();
+  // outside a transaction: a fenced read's own causal session (payload-mongo-driver causal.rs)
+  let mut causal = if is_transaction { None } else { payload_mongo_driver::causal_session(coll.client()).await? };
+  let session = session.or(causal.as_mut());
   Ok(match count {
     CountSpec::None => None,
     // `payload.db.count`'s `estimatedDocumentCount({ session })`: the `count` command is not
     // allowed in a multi-document transaction (the exact lane throws upstream's error)
-    CountSpec::Estimated if session.is_some() => return Err(LaneError::Bail("txn:estimated")),
-    CountSpec::Estimated => {
-      Some(coll.estimated_document_count().with_options(EstimatedDocumentCountOptions::default()).await?)
-    }
+    CountSpec::Estimated if is_transaction => return Err(LaneError::Bail("txn:estimated")),
+    CountSpec::Estimated => match payload_mongo_driver::fenced_estimated_count(coll).await? {
+      Some(count) => Some(count),
+      None => Some(coll.estimated_document_count().with_options(EstimatedDocumentCountOptions::default()).await?),
+    },
     CountSpec::Documents { filter, hint, collation } => {
       let mut options = CountOptions::default();
       options.hint = hint.clone();
@@ -602,6 +622,8 @@ async fn run_find(
   session: Option<&mut ClientSession>,
 ) -> Result<Vec<JsVal>, Failure> {
   let Some(find) = find else { return Ok(Vec::new()) };
+  let mut causal = if session.is_none() { payload_mongo_driver::causal_session(coll.client()).await? } else { None };
+  let session = session.or(causal.as_mut());
   let mut tasks = Vec::new();
   let mut chunk = Vec::with_capacity(CHUNK);
   let mut push = |chunk: &mut Vec<RawDocumentBuf>, raw: RawDocumentBuf| {
@@ -646,6 +668,8 @@ async fn run_aggregate(
   convert: &Convert,
   session: Option<&mut ClientSession>,
 ) -> Result<Vec<JsVal>, Failure> {
+  let mut causal = if session.is_none() { payload_mongo_driver::causal_session(coll.client()).await? } else { None };
+  let session = session.or(causal.as_mut());
   let mut tasks = Vec::new();
   let mut chunk = Vec::with_capacity(CHUNK);
   let mut push = |chunk: &mut Vec<RawDocumentBuf>, raw: RawDocumentBuf| {
@@ -695,7 +719,13 @@ async fn load(client_id: u32, reads: &mut MongoReads, convert: &Convert, txn: Op
       let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).session(&mut *session).await?;
       cursor.advance(&mut *session).await?
     }
-    None => coll.find(find.filter.clone()).with_options(find_options(find)).await?.advance().await?,
+    None => match payload_mongo_driver::causal_session(coll.client()).await? {
+      Some(mut session) => {
+        let mut cursor = coll.find(find.filter.clone()).with_options(find_options(find)).session(&mut session).await?;
+        cursor.advance(&mut session).await?
+      }
+      None => coll.find(find.filter.clone()).with_options(find_options(find)).await?.advance().await?,
+    },
   };
   if is_found {
     return Ok(Loaded::One(None));
@@ -789,7 +819,8 @@ async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert, t
       }
       let pipeline = reads.pipeline.clone().unwrap_or_default();
       // `docs[0] ?? null` of the aggregation (raw documents: `_id`, no `leanWithId`)
-      let raw = match session {
+      let mut causal = if session.is_none() { payload_mongo_driver::causal_session(coll.client()).await? } else { None };
+      let raw = match session.or(causal.as_mut()) {
         Some(session) => {
           let mut cursor = coll.aggregate(pipeline).session(&mut *session).await?;
           if cursor.advance(&mut *session).await? { Some(cursor.current().to_raw_document_buf()) } else { None }
@@ -810,7 +841,8 @@ async fn load_reads(client_id: u32, reads: &mut MongoReads, convert: &Convert, t
       options.collation = find.collation.clone();
       options.hint = find.hint.clone();
       let action = coll.find_one(find.filter.clone()).with_options(options);
-      let found = match session {
+      let mut causal = if session.is_none() { payload_mongo_driver::causal_session(coll.client()).await? } else { None };
+      let found = match session.or(causal.as_mut()) {
         Some(session) => action.session(session).await?,
         None => action.await?,
       };

@@ -595,10 +595,11 @@ const driverRead = <Method extends ReadMethod>(
   args: Record<string, unknown>,
 ): ReturnType<DriverBinding[Method]> => {
   const bytes = serializeArgs(lane, args)
-  const call = (): Any =>
+  // `after`: the read cache's causal fill fence (readCache.ts)
+  const call = (after?: bigint): Any =>
     method === 'count' || method === 'aggregateRaw'
-      ? lane.binding[method as 'count'](lane.clientID, bytes)
-      : lane.binding[method as 'paginate'](lane.clientID, plan, bytes)
+      ? lane.binding[method as 'count'](lane.clientID, bytes, after)
+      : lane.binding[method as 'paginate'](lane.clientID, plan, bytes, after)
   const cache = lane.readCache
   if (lane.txn !== undefined || lane.session) {
     // (a response produced with a transaction's reads is not kept: readCache.ts `noteRead`)

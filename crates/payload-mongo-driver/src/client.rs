@@ -20,6 +20,7 @@ use mongodb::options::{
 use mongodb::{Client, ClientSession, Collection};
 use tokio::runtime::Runtime;
 
+use crate::causal::{causal_session, fenced_estimated_count};
 use crate::json::{write_object, write_value};
 use crate::transform::{Flags, Plan, ReadShape, transform_read};
 use crate::value::{Bail, V, decode_document};
@@ -248,13 +249,18 @@ async fn run_count(
   count: CountSpec,
   session: Option<&mut ClientSession>,
 ) -> Result<Option<u64>> {
+  let is_transaction = session.is_some();
+  // outside a transaction: a fenced read's own causal session (causal.rs)
+  let mut causal = if is_transaction { None } else { causal_session(coll.client()).await? };
+  let session = session.or(causal.as_mut());
   Ok(match count {
     CountSpec::None => None,
     // the `count` command is not allowed in a multi-document transaction
-    CountSpec::Estimated if session.is_some() => return Err(LaneError::Bail("estimated count in a transaction")),
-    CountSpec::Estimated => {
-      Some(coll.estimated_document_count().with_options(EstimatedDocumentCountOptions::default()).await?)
-    }
+    CountSpec::Estimated if is_transaction => return Err(LaneError::Bail("estimated count in a transaction")),
+    CountSpec::Estimated => match fenced_estimated_count(coll).await? {
+      Some(count) => Some(count),
+      None => Some(coll.estimated_document_count().with_options(EstimatedDocumentCountOptions::default()).await?),
+    },
     CountSpec::Documents { filter, hint, collation } => {
       let mut options = CountOptions::default();
       options.hint = hint;
@@ -281,6 +287,8 @@ async fn run_find(
   shape: ReadShape,
   session: Option<&mut ClientSession>,
 ) -> Result<String> {
+  let mut causal = if session.is_none() { causal_session(coll.client()).await? } else { None };
+  let session = session.or(causal.as_mut());
   let mut options = FindOptions::default();
   options.sort = find.sort;
   options.projection = find.projection;
@@ -424,7 +432,10 @@ pub async fn find_one(target: ReadTarget, find: FindSpec) -> Result<String> {
   let action = coll.find_one(find.filter).with_options(options);
   let doc = match target.txn {
     Some(txn) => action.session(txn_session(txn).await?.get()).await?,
-    None => action.await?,
+    None => match causal_session(coll.client()).await? {
+      Some(mut session) => action.session(&mut session).await?,
+      None => action.await?,
+    },
   };
   let mut out = String::new();
   match doc {
@@ -484,15 +495,29 @@ pub async fn aggregate(
     }
     None => {
       let docs_future = async {
-        let mut cursor = coll.aggregate(pipeline).with_options(options).await?;
         let mut out = String::new();
         let mut first = true;
-        while cursor.advance().await? {
-          if !first {
-            out.push(',');
+        match causal_session(coll.client()).await? {
+          Some(mut session) => {
+            let mut cursor = coll.aggregate(pipeline).with_options(options).session(&mut session).await?;
+            while cursor.advance(&mut session).await? {
+              if !first {
+                out.push(',');
+              }
+              first = false;
+              write_doc(&mut out, cursor.current(), &plan, target.flags, shape)?;
+            }
           }
-          first = false;
-          write_doc(&mut out, cursor.current(), &plan, target.flags, shape)?;
+          None => {
+            let mut cursor = coll.aggregate(pipeline).with_options(options).await?;
+            while cursor.advance().await? {
+              if !first {
+                out.push(',');
+              }
+              first = false;
+              write_doc(&mut out, cursor.current(), &plan, target.flags, shape)?;
+            }
+          }
         }
         Ok::<_, LaneError>(out)
       };
@@ -684,10 +709,20 @@ pub async fn aggregate_raw(
 ) -> Result<RawDocumentBuf> {
   let state = client(client_id)?;
   let coll = collection(&state, database, collection_name);
-  let mut cursor = coll.aggregate(pipeline).await?;
   let mut docs = RawArrayBuf::new();
-  while cursor.advance().await? {
-    docs.push(cursor.current().to_raw_document_buf());
+  match causal_session(coll.client()).await? {
+    Some(mut session) => {
+      let mut cursor = coll.aggregate(pipeline).session(&mut session).await?;
+      while cursor.advance(&mut session).await? {
+        docs.push(cursor.current().to_raw_document_buf());
+      }
+    }
+    None => {
+      let mut cursor = coll.aggregate(pipeline).await?;
+      while cursor.advance().await? {
+        docs.push(cursor.current().to_raw_document_buf());
+      }
+    }
   }
   let mut out = RawDocumentBuf::new();
   out.append("docs", docs);
@@ -713,10 +748,13 @@ pub async fn find_raw(
   options.collation = find.collation;
   options.hint = find.hint;
   let mut docs = Vec::new();
-  match txn {
-    Some(txn) => {
-      let mut session = txn_session(txn).await?;
-      let session = session.get();
+  let mut guard = match txn {
+    Some(txn) => Some(txn_session(txn).await?),
+    None => None,
+  };
+  let mut causal = if txn.is_none() { causal_session(coll.client()).await? } else { None };
+  match guard.as_mut().map(|guard| guard.get()).or(causal.as_mut()) {
+    Some(session) => {
       let mut cursor = coll.find(find.filter).with_options(options).session(&mut *session).await?;
       while cursor.advance(&mut *session).await? {
         docs.push(cursor.current().to_raw_document_buf());
@@ -745,10 +783,13 @@ pub async fn aggregate_docs_raw(
   let state = client(client_id)?;
   let coll = collection(&state, database, collection_name);
   let mut docs = Vec::new();
-  match txn {
-    Some(txn) => {
-      let mut session = txn_session(txn).await?;
-      let session = session.get();
+  let mut guard = match txn {
+    Some(txn) => Some(txn_session(txn).await?),
+    None => None,
+  };
+  let mut causal = if txn.is_none() { causal_session(coll.client()).await? } else { None };
+  match guard.as_mut().map(|guard| guard.get()).or(causal.as_mut()) {
+    Some(session) => {
       let mut cursor = coll.aggregate(pipeline).session(&mut *session).await?;
       while cursor.advance(&mut *session).await? {
         docs.push(cursor.current().to_raw_document_buf());
@@ -785,7 +826,10 @@ pub async fn find_one_raw(
   let action = coll.find_one(find.filter).with_options(options);
   Ok(match txn {
     Some(txn) => action.session(txn_session(txn).await?.get()).await?,
-    None => action.await?,
+    None => match causal_session(coll.client()).await? {
+      Some(mut session) => action.session(&mut session).await?,
+      None => action.await?,
+    },
   })
 }
 

@@ -17,7 +17,7 @@
 //! section 6) and a bail stays a string. With `txn` the reads run in that Rust-owned transaction
 //! (`mongoDriverTxnBegin`; FUSE_CONTRACT.md section 3).
 
-use napi::bindgen_prelude::{Buffer, BufferSlice, Either, Env, Object};
+use napi::bindgen_prelude::{BigInt, Buffer, BufferSlice, Either, Env, Object};
 use napi::Result;
 use napi_derive::napi;
 use payload_fuse_mongo::MongoReads;
@@ -67,7 +67,10 @@ pub fn fuse_run_mongo<'env>(
   reads: BufferSlice,
   as_bytes: Option<bool>,
   txn: Option<u32>,
+  // readCache.ts's causal fill fence (payload-mongo-driver causal.rs), packed `(seconds << 32) | increment`
+  after: Option<BigInt>,
 ) -> Result<Object<'env>> {
+  let after = after.map(|after| after.get_u64().1);
   // decoded on the runtime: the JS thread only copies the bytes
   let reads = reads.to_vec();
   let (deferred, promise) = crate::settle::create::<Either<String, Buffer>>(env)?;
@@ -77,13 +80,14 @@ pub fn fuse_run_mongo<'env>(
   // future is large: the worker that first polls the task boxes it instead
   if is_spawn_boxed() {
     runtime.spawn(async move {
-      let text = Box::pin(fused_mongo_text(client, transform_plan, reads, request_json, txn)).await;
+      let text =
+        Box::pin(payload_mongo_driver::reading_after(after, fused_mongo_text(client, transform_plan, reads, request_json, txn))).await;
       let result = text_or_bytes(text, as_bytes);
       deferred.resolve(Box::new(move |_| Ok(result)));
     });
   } else {
     runtime.spawn(async move {
-      let text = fused_mongo_text(client, transform_plan, reads, request_json, txn).await;
+      let text = payload_mongo_driver::reading_after(after, fused_mongo_text(client, transform_plan, reads, request_json, txn)).await;
       let result = text_or_bytes(text, as_bytes);
       deferred.resolve(Box::new(move |_| Ok(result)));
     });
