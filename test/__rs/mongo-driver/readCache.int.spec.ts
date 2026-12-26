@@ -8,7 +8,10 @@
  *   writes, upserts, jobs, preferences, joins, raw writes on the adapter's models, transactions),
  * - a second instance sharing the database and the Redis server sees the first one's writes,
  * - a read that settles after a concurrent write is not kept; reads in a transaction bypass,
- * - with Redis unreachable the cache is off (empty, nothing served) and comes back empty.
+ * - with Redis unreachable the cache is off (empty, nothing served) and comes back empty; a lapsed
+ *   lease alone (an event-loop stall) keeps the entries and revalidates them,
+ * - with readPreference `nearest`, only reads fenced at a sync point after every write fill (the
+ *   causal fill fence), checked against a simulated lagging secondary.
  *
  *     PAYLOAD_READ_CACHE_TEST_REDIS=redis://127.0.0.1:6391 PAYLOAD_DATABASE=mongodb MONGODB_URL=... \
  *       pnpm test:int --config test/__rs/mongo-harness/vitest.config.ts test/__rs/mongo-driver/readCache.int.spec.ts
@@ -978,5 +981,275 @@ describe.skipIf(!redisURL)('driver lane read cache', () => {
     }
     expect(cache.size().bytes).toBeLessThanOrEqual(64 * 1024)
     expect(cache.stats.evicted).toBeGreaterThan(0)
+  })
+
+  describe('causal fill fence (readPreference nearest)', () => {
+    /** a lag window no test waits out: the time rule would refuse every fill below */
+    const withLongLag = async (body: () => Promise<void>) => {
+      const lag = readCacheTuning.secondaryLagMs
+      readCacheTuning.secondaryLagMs = 60_000
+      try {
+        await body()
+      } finally {
+        readCacheTuning.secondaryLagMs = lag
+      }
+    }
+
+    /** packed like causal.rs: `(seconds << 32) | increment` */
+    const packed = (ts: { getHighBits: () => number; getLowBits: () => number }) =>
+      (BigInt(ts.getHighBits() >>> 0) << 32n) | BigInt(ts.getLowBits() >>> 0)
+
+    /** A write through mongoose's client (seen by command monitoring) and its `operationTime`. */
+    const rawWrite = async (payload: Payload, id: string, title: string) => {
+      const client = payload.db.connection.getClient()
+      let operationTime: bigint | undefined
+      const listener = (event: any) => {
+        if (event.commandName === 'update' && event.reply?.operationTime) {
+          operationTime = packed(event.reply.operationTime)
+        }
+      }
+      client.on('commandSucceeded', listener)
+      try {
+        await payload.db.collections.posts.updateOne({ _id: id }, { $set: { title } })
+      } finally {
+        client.off('commandSucceeded', listener)
+      }
+      expect(operationTime).toBeDefined()
+      return operationTime!
+    }
+
+    /** `find` until it is a hit (a sync point has to come back first): the hit. */
+    const untilHit = async <T>(payload: Payload, read: () => Promise<T>) => {
+      const cache = cacheOf(payload)
+      for (let i = 0; i < 50; i++) {
+        const hits = cache.stats.hits
+        const result = await read()
+        if (cache.stats.hits > hits) {
+          return result
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      throw new Error(`no hit: ${JSON.stringify(cache.stats)}`)
+    }
+
+    it('fills a read once a sync point covers the write, without waiting for the lag', async () => {
+      await withLongLag(async () => {
+        const { payload } = await start({ readPreference: 'nearest' })
+        const cache = await active(payload)
+        const post = await payload.create({ collection: 'posts', data: { title: 'old' } })
+        const find = dbFind(payload, 'posts')
+        await untilHit(payload, find)
+        const lane = getDriverLane(payload.db)!
+        const original = lane.binding.paginate
+        const fences: (bigint | undefined)[] = []
+        vi.spyOn(lane.binding, 'paginate').mockImplementation((...args) => {
+          fences.push(args[3])
+          return original(...args)
+        })
+        const written = await rawWrite(payload, post.id, 'new')
+        const { dropped, lagged, unsynced } = cache.stats
+        // the first read after the write: no sync point covers it yet, so no fence and no fill
+        expect(titles(await find())).toEqual(['new'])
+        expect(fences.at(-1)).toBeUndefined()
+        expect(cache.stats.unsynced).toBe(unsynced + 1)
+        expect(cache.stats.dropped).toBe(dropped + 1)
+        // then reads run with a fence at or after the write, fill and hit (60 s lag: no time rule)
+        expect(titles(await untilHit(payload, find))).toEqual(['new'])
+        const fenced = fences.filter((fence) => fence !== undefined)
+        expect(fenced.length).toBeGreaterThan(0)
+        expect(fenced.every((fence) => fence! >= written)).toBe(true)
+        expect(cache.stats.lagged).toBe(lagged)
+      })
+    })
+
+    it('never keeps what a lagging secondary returns (simulated)', async () => {
+      const lag = readCacheTuning.secondaryLagMs
+      // no lag window at all: only the fence stands between a stale read and the cache
+      readCacheTuning.secondaryLagMs = 0
+      try {
+        const { payload } = await start({ readPreference: 'nearest' })
+        const cache = await active(payload)
+        const post = await payload.create({ collection: 'posts', data: { title: 'old' } })
+        const find = dbFind(payload, 'posts')
+        const lane = getDriverLane(payload.db)!
+        const original = lane.binding.paginate
+        let stale: string | undefined
+        vi.spyOn(lane.binding, 'paginate').mockImplementation(async (...args) => {
+          const text = await original(...args)
+          stale ??= text
+          return text
+        })
+        await untilHit(payload, find)
+        const written = await rawWrite(payload, post.id, 'new')
+        // a secondary that has not applied the write answers every read that does not wait
+        // for the write (no fence, or a fence before it) with what it had: the old document
+        let staleReads = 0
+        vi.spyOn(lane.binding, 'paginate').mockImplementation(async (...args) => {
+          const fence = args[3]
+          if (fence === undefined || fence < written) {
+            staleReads++
+            return stale!
+          }
+          return original(...args)
+        })
+        expect(titles(await find())).toEqual(['old'])
+        expect(staleReads).toBe(1)
+        // (the sync point that read requested comes back)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        // the stale result was not kept: the next reads are fenced, read the write and fill
+        const hit = await untilHit(payload, find)
+        expect(titles(hit)).toEqual(['new'])
+        expect(titles(await find())).toEqual(['new'])
+        expect(staleReads).toBe(1)
+        expect(cache.stats.unsynced).toBeGreaterThan(0)
+      } finally {
+        readCacheTuning.secondaryLagMs = lag
+      }
+    })
+
+    it('sends the fence to the server (afterClusterTime)', async () => {
+      const { payload } = await start({ readPreference: 'nearest' })
+      await active(payload)
+      await payload.create({ collection: 'posts', data: { title: 'x' } })
+      const lane = getDriverLane(payload.db)!
+      const original = lane.binding.paginate
+      const calls: Parameters<typeof original>[] = []
+      vi.spyOn(lane.binding, 'paginate').mockImplementation((...args) => {
+        calls.push(args)
+        return original(...args)
+      })
+      const result = await dbFind(payload, 'posts')()
+      const [client, plan, bytes] = calls[0]!
+      // a fence in the past changes nothing; one far in the future is refused by the server
+      const now = BigInt(await lane.binding.syncTime!(client))
+      const plain = await original(client, plan, bytes)
+      expect(await original(client, plan, bytes, now)).toBe(plain)
+      expect(JSON.parse(plain)[1]).toHaveLength(result.docs.length)
+      const future = await original(client, plan, bytes, now + (3600n << 32n))
+      expect(future.startsWith('!')).toBe(true)
+      expect(future).toMatch(/afterClusterTime/)
+    })
+
+    it('fills nothing while sync points fail', async () => {
+      await withLongLag(async () => {
+        const { payload } = await start({ readPreference: 'nearest' })
+        const cache = await active(payload)
+        const lane = getDriverLane(payload.db)!
+        vi.spyOn(lane.binding, 'syncTime').mockResolvedValue('!driver: unreachable primary')
+        await payload.create({ collection: 'posts', data: { title: 'x' } })
+        const find = dbFind(payload, 'posts')
+        const { fills, hits } = cache.stats
+        for (let i = 0; i < 5; i++) {
+          await find()
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+        expect([cache.stats.fills, cache.stats.hits]).toEqual([fills, hits])
+        expect(cache.stats.syncs).toBeGreaterThan(0)
+      })
+    })
+
+    it('keeps a response only when every read it recorded was fenced', async () => {
+      await withLongLag(async () => {
+        const { payload } = await start({ readPreference: 'nearest' })
+        const cache = await active(payload)
+        await payload.create({ collection: 'posts', data: { title: 'x' } })
+        // a sync point for the write: a fenced read fills
+        await untilHit(payload, dbFind(payload, 'posts'))
+        const response = {
+          body: new Uint8Array([1]),
+          headers: [] as [string, string][],
+          status: 200,
+          statusText: 'OK',
+        }
+        const fenced = cache.beginResponse()!
+        cache.noteRead(['posts'], false, true)
+        cache.setResponse('fenced', fenced, response)
+        expect(cache.getResponse('fenced')).toBe(response)
+        // a mongoose read (unfenced) of a collection written 60 s ago at most: the time rule
+        const unfenced = cache.beginResponse()!
+        cache.noteRead(['posts'], false, true)
+        cache.noteRead(['posts'], false)
+        const dropped = cache.responseStats.dropped
+        cache.setResponse('unfenced', unfenced, response)
+        expect(cache.responseStats.dropped).toBe(dropped + 1)
+        expect(cache.getResponse('unfenced')).toBeUndefined()
+      })
+    })
+  })
+
+  describe('lease lapse (an event-loop stall)', () => {
+    const stall = () => {
+      const end = performance.now() + readCacheTuning.leaseMs + 300
+      while (performance.now() < end) {
+        // blocks the event loop: no epoch read completes
+      }
+    }
+
+    it('keeps its entries and serves them again once revalidated', async () => {
+      const { payload } = await start({})
+      const cache = await active(payload)
+      await payload.create({ collection: 'posts', data: { title: 'x' } })
+      const find = dbFind(payload, 'posts')
+      await hitTwice(payload, find)
+      const { bypassed, fills, lapses, revalidated } = cache.stats
+      stall()
+      // the lease ran out: not served (the database answers), but not emptied
+      expect(titles(await find())).toEqual(['x'])
+      expect(cache.stats.lapses).toBe(lapses + 1)
+      expect(cache.stats.bypassed).toBe(bypassed + 1)
+      expect(cache.size().entries).toBeGreaterThan(0)
+      await until(() => cache.isActive, 'the cache to serve again')
+      expect(cache.stats.revalidated).toBe(revalidated + 1)
+      const hits = cache.stats.hits
+      expect(titles(await find())).toEqual(['x'])
+      expect(cache.stats.hits).toBe(hits + 1)
+      expect(cache.stats.fills).toBe(fills)
+    })
+
+    it("sees another instance's write made during the stall", async () => {
+      const { database, payload: a } = await start({})
+      const { payload: b } = await start({ database, drop: false })
+      const cacheA = await active(a)
+      await active(b)
+      const post = await a.create({ collection: 'posts', data: { title: 'before' } })
+      const find = dbFind(a, 'posts')
+      await quiet(cacheA)
+      await hitTwice(a, find)
+      await b.update({ collection: 'posts', data: { title: 'during' }, id: post.id })
+      // b's message is on its way; a stalls before it can read it
+      const { lapses } = cacheA.stats
+      stall()
+      expect(titles(await find())).toEqual(['during'])
+      expect(cacheA.stats.lapses).toBe(lapses + 1)
+      await until(() => cacheA.isActive, 'a to serve again')
+      expect(titles(await find())).toEqual(['during'])
+      expect(titles(await hitTwice(a, find))).toEqual(['during'])
+    })
+
+    it('drops everything when an epoch went missing during the stall', async () => {
+      const { payload } = await start({})
+      const cache = await active(payload)
+      await payload.create({ collection: 'posts', data: { title: 'x' } })
+      const find = dbFind(payload, 'posts')
+      await hitTwice(payload, find)
+      const redis = rawRedis()
+      try {
+        const lost = cache.stats.lostMessages
+        // another process's write whose message never arrives
+        await redis.incr(`payload:read-cache:${payload.db.connection.name}:epoch`)
+        const { lapses } = cache.stats
+        stall()
+        // not served: the lease ran out
+        await find()
+        expect(cache.stats.lapses).toBe(lapses + 1)
+        await until(() => cache.isActive, 'the cache to serve again')
+        expect(cache.stats.lostMessages).toBe(lost + 1)
+        const misses = cache.stats.misses
+        await find()
+        expect(cache.stats.misses).toBe(misses + 1)
+      } finally {
+        redis.disconnect()
+      }
+    })
   })
 })
