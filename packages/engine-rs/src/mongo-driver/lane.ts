@@ -27,6 +27,7 @@
  */
 import { buildQuery } from '../../../db-mongodb/src/queries/buildQuery.js'
 import { buildSortParam } from '../../../db-mongodb/src/queries/buildSortParam.js'
+import { subQueriesForbidden } from '../../../db-mongodb/src/queries/subQueries.js'
 import { buildJoinAggregation } from '../../../db-mongodb/src/utilities/buildJoinAggregation.js'
 import { buildProjectionFromSelect } from '../../../db-mongodb/src/utilities/buildProjectionFromSelect.js'
 import { getCollection, getGlobal } from '../../../db-mongodb/src/utilities/getEntity.js'
@@ -38,9 +39,17 @@ import { getFieldByPath } from '../../../payload/src/utilities/getFieldByPath.js
 import { buildVersionCollectionFields } from '../../../payload/src/versions/buildCollectionFields.js'
 import { buildVersionGlobalFields } from '../../../payload/src/versions/buildGlobalFields.js'
 import { isTracing, traceDriverOperation, untraced } from '../shadow-mongo/trace.js'
+import {
+  argsKey,
+  cloneArgs,
+  objectsOf,
+  prototypesIntact,
+  sameObjects,
+  settingsKey,
+} from './argsKey.js'
 import { type DriverBinding } from './binding.js'
 import { buildTransformPlan } from './plan.js'
-import { type ReadCache, readCollections, type ReadMethod } from './readCache.js'
+import { type ReadCache, readCollections, readKey, type ReadMethod } from './readCache.js'
 import { RustSession } from './rustTxn.js'
 import { type Speculation } from './speculate.js'
 import { verifyMode, verifyResult } from './verify.js'
@@ -52,7 +61,11 @@ type Any = any
 export type DriverLane = {
   binding: DriverBinding
   BSON: Any
+  /** The raw-args memo's record of the call's read (set only for its fills and private runs). */
+  capture?: Capture
   clientID: number
+  /** A private run of the raw-args memo: its read is recorded, not sent (`DryRun`). */
+  dryRun?: boolean
   mongoose: Any
   paginate: Any
   /** `entity key -> plan id | null`, per kind. */
@@ -595,6 +608,32 @@ const driverRead = <Method extends ReadMethod>(
   args: Record<string, unknown>,
 ): ReturnType<DriverBinding[Method]> => {
   const bytes = serializeArgs(lane, args)
+  const capture = lane.capture
+  if (capture !== undefined) {
+    capture.reads++
+    capture.method = method
+    capture.bytes = bytes
+    capture.collections = readCollections(args)
+    if (lane.dryRun) {
+      throw new DryRun()
+    }
+    capture.onRead?.(capture)
+  }
+  return sendRead(lane, method, plan, bytes, () => readCollections(args))
+}
+
+/**
+ * `driverRead` with the arguments as bytes (`collections`: the collections the read touches,
+ * `key`: its `readKey`, when the caller has it).
+ */
+const sendRead = <Method extends ReadMethod>(
+  lane: DriverLane,
+  method: Method,
+  plan: number,
+  bytes: Uint8Array,
+  collectionsOf: () => null | string[],
+  key?: string,
+): ReturnType<DriverBinding[Method]> => {
   const call = (): Any =>
     method === 'count' || method === 'aggregateRaw'
       ? lane.binding[method as 'count'](lane.clientID, bytes)
@@ -606,7 +645,7 @@ const driverRead = <Method extends ReadMethod>(
     return call()
   }
   if (lane.speculation && lane.req) {
-    const collections = readCollections(args)
+    const collections = collectionsOf()
     return lane.speculation.read(lane.req, method, plan, bytes, collections, (key) =>
       cache === undefined ? call() : cache.read(method, plan, bytes, collections, call, key),
     ) as Any
@@ -614,7 +653,7 @@ const driverRead = <Method extends ReadMethod>(
   if (cache === undefined) {
     return call()
   }
-  return cache.read(method, plan, bytes, readCollections(args), call) as Any
+  return cache.read(method, plan, bytes, collectionsOf(), call, key) as Any
 }
 
 /**
@@ -917,8 +956,13 @@ const lanePaginate = async (
   if (adapter.allowAdditionalKeys) {
     args.allowAdditionalKeys = true
   }
+  const pageParams = { limit, offset, page, pagination }
+  if (lane.capture !== undefined) {
+    lane.capture.finish = 'paginate'
+    lane.capture.params = pageParams
+  }
   const trace = isTracing()
-  const [rawCount, docs] = outcome(
+  const result = outcome(
     lane.session
       ? await sessionPaginate(lane, Model, plan, args, countCast, findCast)
       : await driverRead(lane, 'paginate', plan, args),
@@ -932,6 +976,19 @@ const lanePaginate = async (
     }
   }
 
+  return paginateResult(result, pageParams)
+}
+
+/** The result object of `lanePaginate` for the driver's `[count, docs]` and its page parameters. */
+const paginateResult = (
+  [rawCount, docs]: [Any, Any[]],
+  {
+    limit,
+    offset,
+    page,
+    pagination,
+  }: { limit: number; offset?: number; page: Any; pagination: Any },
+) => {
   const total = pagination !== true ? docs.length : rawCount
   const meta: Record<string, unknown> = { totalDocs: total }
   if (typeof offset !== 'undefined') {
@@ -1077,6 +1134,9 @@ const laneAggregatePaginate = async ({
   if (adapter.allowAdditionalKeys) {
     args.allowAdditionalKeys = true
   }
+  if (lane.capture !== undefined) {
+    lane.capture.aggregate = true
+  }
   const trace = isTracing()
   const [countResult, docs] = outcome(
     lane.session
@@ -1136,6 +1196,352 @@ export const customCountOptions = (
   return undefined
 }
 
+/**
+ * Raw-args memo: `find`, `findOne` and `count` build the read they send (upstream's
+ * `buildSortParam` / `buildQuery` / `buildProjectionFromSelect` / `buildJoinAggregation`,
+ * mongoose's cast, the args BSON) from their arguments, the adapter's settings and the entity's
+ * config alone. A call whose arguments (`argsKey`: plain data, compared by value) and settings
+ * (`envKey`) equal an earlier call's sends that call's read again, without building it.
+ *
+ * Why the kept read is the one the call would build:
+ *
+ * - The pipeline is deterministic in what the key covers: the arguments' values (the walk reads
+ *   plain data properties only: no accessor or Proxy runs, see argsKey.ts), the adapter and
+ *   mongoose settings it reads (`envKey`), the config and mongoose schema (not changed after init,
+ *   like every plan of the lane; `Model.Query` is checked), no prototype pollution
+ *   (`prototypesIntact`), and no database state: a read whose `buildQuery` needs a sub-query is
+ *   never kept (the private run below may not read).
+ * - A key is kept only from a private run on the lane's own copy of the arguments (`cloneArgs`,
+ *   held by nothing else: no concurrent code can change it while `buildQuery` awaits), started
+ *   at the read of the second call with the key and checked equal to that call's own read.
+ * - Upstream's pipeline writes to its arguments: `buildSortParam` pushes the fallback sort into
+ *   the `sort` array, `buildProjectionFromSelect` and `sanitizeQueryValue` can set properties. A
+ *   key is kept only when that call's pipeline left its arguments as they were (same text, same
+ *   objects) apart from the pushed sort, and a hit pushes that sort (in the same synchronous part
+ *   of the call as upstream's push). Every write the pipeline could make to plain data either
+ *   shows there or has no effect, so a hit leaves the arguments as the pipeline would.
+ * - What a hit skips runs no user code: the pipeline's reads of plain data, its awaits (no I/O
+ *   without sub-queries) and `getSession` (only for calls without `req.transactionID`).
+ *
+ * Calls in a transaction, with tracing, or with any other value pass through. One kept read in
+ * 256 (every one with `PAYLOAD_MONGO_DRIVER_VERIFY`) is built again privately and compared; a
+ * difference drops the key and the call runs on the mongoose lane. `PAYLOAD_MONGO_ARGS_MEMO=false`
+ * turns the memo off.
+ */
+let isArgsMemoEnabled = process.env.PAYLOAD_MONGO_ARGS_MEMO !== 'false'
+
+/** Turns the raw-args memo on or off (tests, A/B runs). */
+export const setArgsMemo = (enabled: boolean) => {
+  isArgsMemoEnabled = enabled
+}
+
+type ReadFinish = 'count' | 'findOne' | 'paginate'
+
+/** The read a call's pipeline built, recorded at `driverRead`. */
+type Capture = {
+  aggregate?: boolean
+  bytes?: Uint8Array
+  collections?: null | string[]
+  finish?: ReadFinish
+  method?: ReadMethod
+  /** Called at the read (a fill's real run). */
+  onRead?: (capture: Capture) => void
+  params?: Any
+  reads: number
+  /** The fallback sort the private run's pipeline pushed. */
+  sortPush?: unknown
+}
+
+type MemoEntry = {
+  bytes: Uint8Array
+  collections: null | string[]
+  finish: ReadFinish
+  key: string
+  method: ReadMethod
+  params: Any
+  Query: unknown
+  sortPush: unknown
+}
+
+/** Seen once (the second call fills); never kept (the pipeline wrote to the arguments...). */
+const PENDING = 0
+const NEVER = 1
+type MemoSlot = MemoEntry | typeof NEVER | typeof PENDING
+
+/** Per model: kept reads by `method \0 plan \0 envKey \0 argsKey`, least recently used first. */
+const argsMemos = new WeakMap<object, Map<string, MemoSlot>>()
+const argsMemoLimit = 256
+let argsMemoCalls = 0
+
+export const argsMemoStats = {
+  fills: 0,
+  hits: 0,
+  mismatches: 0,
+  skipped: {} as Record<string, number>,
+  verified: 0,
+}
+
+const skipMemo = (reason: string) => {
+  argsMemoStats.skipped[reason] = (argsMemoStats.skipped[reason] ?? 0) + 1
+}
+
+/** Thrown at the read of a private run. */
+class DryRun extends Error {}
+
+const keepSlot = (memo: Map<string, MemoSlot>, key: string, slot: MemoSlot) => {
+  memo.delete(key)
+  if (memo.size >= argsMemoLimit) {
+    memo.delete(memo.keys().next().value!)
+  }
+  memo.set(key, slot)
+}
+
+/** The settings of the adapter and mongoose the pipeline reads (they can change at runtime). */
+const envKey = (lane: DriverLane, adapter: Any, Model: Any, classes: readonly unknown[]) => {
+  const settings = [
+    adapter.disableFallbackSort,
+    adapter.disableIndexHints,
+    adapter.allowAdditionalKeys,
+    adapter.useJoinAggregations,
+    adapter.collation,
+    lane.paginate.options,
+    Model.base?.options,
+    Model.db?.options,
+  ]
+  let key = ''
+  for (const setting of settings) {
+    const text = settingsKey(setting, classes)
+    if (text === undefined) {
+      return undefined
+    }
+    key += `${text}|`
+  }
+  return key
+}
+
+const sameRead = (a: Capture | MemoEntry, b: Capture) =>
+  a.method === b.method &&
+  a.finish === b.finish &&
+  Buffer.compare(a.bytes!, b.bytes!) === 0 &&
+  argsKey(a.collections, []) === argsKey(b.collections, []) &&
+  argsKey(a.params, []) === argsKey(b.params, []) &&
+  a.sortPush === b.sortPush
+
+/**
+ * The read `run` builds for `copy` (the lane's own arguments), recorded and not sent, with
+ * sub-queries forbidden; `undefined` when it does not reach one read (a fallback, an error, a
+ * sub-query...).
+ */
+const privateRead = (
+  lane: DriverLane,
+  copy: Record<string, unknown>,
+  run: (lane: DriverLane, args: Record<string, unknown>) => Promise<unknown>,
+): Promise<Capture | undefined> => {
+  const capture: Capture = { reads: 0 }
+  const sort = copy.sort
+  const sortLength = Array.isArray(sort) ? sort.length : -1
+  const dry = { ...lane, capture, dryRun: true }
+  return subQueriesForbidden
+    .run(true, () => run(dry, copy))
+    .then(
+      () => undefined,
+      (error) => {
+        if (!(error instanceof DryRun) || capture.reads !== 1) {
+          return undefined
+        }
+        if (sortLength >= 0 && (sort as unknown[]).length === sortLength + 1) {
+          capture.sortPush = (sort as unknown[])[sortLength]
+        } else if (Array.isArray(sort) && sort.length !== sortLength) {
+          return undefined
+        }
+        return capture
+      },
+    )
+}
+
+const finishRead = (finish: ReadFinish, params: Any, result: Any) =>
+  finish === 'paginate'
+    ? paginateResult(result, params)
+    : finish === 'count'
+      ? { totalDocs: result }
+      : result
+
+const memoRead = async (lane: DriverLane, plan: number, entry: MemoEntry) =>
+  finishRead(
+    entry.finish,
+    entry.params,
+    outcome(
+      await sendRead(lane, entry.method, plan, entry.bytes, () => entry.collections, entry.key),
+    ),
+  )
+
+const verifiedRead = async (
+  lane: DriverLane,
+  plan: number,
+  memo: Map<string, MemoSlot>,
+  key: string,
+  entry: MemoEntry,
+  copy: Record<string, unknown>,
+  run: (lane: DriverLane, args: Record<string, unknown>) => Promise<unknown>,
+) => {
+  const read = await privateRead(lane, copy, run)
+  argsMemoStats.verified++
+  if (read === undefined || !sameRead(entry, read)) {
+    argsMemoStats.mismatches++
+    keepSlot(memo, key, NEVER)
+    if (verifyMode() === 'strict') {
+      throw new Error(`driver lane args memo: the kept read of ${key.slice(0, 200)} differs`)
+    }
+    // the mongoose lane runs upstream's method (the arguments are as upstream's pipeline leaves them)
+    throw new Fallback('args memo mismatch')
+  }
+  return memoRead(lane, plan, entry)
+}
+
+/**
+ * The raw-args memo for a call of `kind` with the arguments `locals` (the method's own reads of
+ * `args`, `sort` resolved): `undefined` to run the method as is, a lane to run it with (its read is
+ * recorded: a fill), or the call's result (a kept read). `run` runs the method with other
+ * arguments (the private runs).
+ */
+const argsMemo = (
+  lane: DriverLane,
+  adapter: Any,
+  Model: Any,
+  kind: 'count' | 'find' | 'findOne',
+  plan: number,
+  req: Any,
+  locals: Record<string, unknown>,
+  run: (lane: DriverLane, args: Record<string, unknown>) => Promise<unknown>,
+): DriverLane | Promise<Any> | undefined => {
+  if (
+    !isArgsMemoEnabled ||
+    lane.capture !== undefined ||
+    lane.session ||
+    lane.txn !== undefined ||
+    req?.transactionID ||
+    isTracing()
+  ) {
+    return undefined
+  }
+  const classes = [lane.mongoose?.Types?.ObjectId, lane.BSON?.ObjectId]
+  const argsText = argsKey(locals, classes)
+  if (argsText === undefined) {
+    skipMemo('arguments')
+    return undefined
+  }
+  const env = envKey(lane, adapter, Model, classes)
+  if (env === undefined || !prototypesIntact()) {
+    skipMemo('settings')
+    return undefined
+  }
+  const key = `${kind}\u0000${plan}\u0000${env}\u0000${argsText}`
+  let memo = argsMemos.get(Model)
+  if (!memo) {
+    memo = new Map()
+    argsMemos.set(Model, memo)
+  }
+  const slot = memo.get(key)
+  if (slot === undefined) {
+    keepSlot(memo, key, PENDING)
+    return undefined
+  }
+  if (slot === NEVER) {
+    return undefined
+  }
+  if (slot === PENDING) {
+    return fillLane(lane, memo, key, Model, plan, argsText, locals, classes, run)
+  }
+  if (slot.Query !== Model.Query) {
+    memo.delete(key)
+    return undefined
+  }
+  // most recently used last
+  memo.delete(key)
+  memo.set(key, slot)
+  argsMemoStats.hits++
+  const copy =
+    verifyMode() !== 'off' || (++argsMemoCalls & 255) === 0
+      ? (cloneArgs(locals, classes) as Record<string, unknown>)
+      : undefined
+  if (slot.sortPush !== undefined) {
+    // upstream's `buildSortParam`: `sort.push(fallbackSort)`
+    ;(locals.sort as unknown[]).push(slot.sortPush)
+  }
+  return copy === undefined
+    ? memoRead(lane, plan, slot)
+    : verifiedRead(lane, plan, memo, key, slot, copy, run)
+}
+
+/**
+ * The lane of the second call with `key`: at its read, if its pipeline left the arguments as
+ * they were (but a pushed sort), the same read is built privately from a copy of them and kept
+ * when both are equal.
+ */
+const fillLane = (
+  lane: DriverLane,
+  memo: Map<string, MemoSlot>,
+  key: string,
+  Model: Any,
+  plan: number,
+  argsText: string,
+  locals: Record<string, unknown>,
+  classes: readonly unknown[],
+  run: (lane: DriverLane, args: Record<string, unknown>) => Promise<unknown>,
+): DriverLane | undefined => {
+  const copy = cloneArgs(locals, classes) as Record<string, unknown>
+  if (argsKey(copy, classes) !== argsText) {
+    skipMemo('copy')
+    keepSlot(memo, key, NEVER)
+    return undefined
+  }
+  const objects = objectsOf(locals)
+  const sort = locals.sort
+  const sortLength = Array.isArray(sort) ? sort.length : -1
+  const onRead = (capture: Capture) => {
+    let after = locals
+    let sortPush: unknown
+    if (sortLength >= 0 && (sort as unknown[]).length === sortLength + 1) {
+      sortPush = (sort as unknown[])[sortLength]
+      after = { ...locals, sort: (sort as unknown[]).slice(0, sortLength) }
+    }
+    if (
+      capture.reads !== 1 ||
+      capture.aggregate ||
+      capture.finish === undefined ||
+      argsKey(after, classes) !== argsText ||
+      !sameObjects(objectsOf(locals), objects)
+    ) {
+      skipMemo(capture.aggregate ? 'aggregate' : 'pipeline')
+      keepSlot(memo, key, NEVER)
+      return
+    }
+    const real: Capture = { ...capture, sortPush }
+    void privateRead(lane, copy, run).then((read) => {
+      if (memo.get(key) !== PENDING) {
+        return
+      }
+      if (read === undefined || !sameRead(real, read)) {
+        skipMemo('private run')
+        keepSlot(memo, key, NEVER)
+        return
+      }
+      argsMemoStats.fills++
+      keepSlot(memo, key, {
+        bytes: read.bytes!,
+        collections: read.collections!,
+        finish: read.finish!,
+        key: readKey(read.method!, plan, read.bytes!),
+        method: read.method!,
+        params: read.params,
+        Query: Model.Query,
+        sortPush: read.sortPush,
+      })
+    })
+  }
+  return { ...lane, capture: { onRead, reads: 0 } }
+}
+
 const find = async function find(this: Any, lane: DriverLane, args: Any) {
   const {
     collection: collectionSlug,
@@ -1165,6 +1571,33 @@ const find = async function find(this: Any, lane: DriverLane, args: Any) {
     this.payload.config,
     () => collectionConfig.fields,
   )
+  const memo = argsMemo(
+    lane,
+    this,
+    Model,
+    'find',
+    plan,
+    req,
+    {
+      draftsEnabled,
+      joins,
+      limit,
+      locale,
+      page,
+      pagination,
+      projection,
+      select,
+      sort: sortArg || collectionConfig.defaultSort,
+      where,
+    },
+    (lane, copy) => find.call(this, lane, { ...copy, collection: collectionSlug }),
+  )
+  if (memo instanceof Promise) {
+    return memo
+  }
+  if (memo !== undefined) {
+    lane = memo
+  }
 
   const hasNearConstraint = hasNear(where)
   const sortAggregation: Any[] = []
@@ -1274,6 +1707,22 @@ const findOne = async function findOne(this: Any, lane: DriverLane, args: Any) {
     this.payload.config,
     () => collectionConfig.fields,
   )
+  const memo = argsMemo(
+    lane,
+    this,
+    Model,
+    'findOne',
+    plan,
+    req,
+    { draftsEnabled, joins, locale, select, where },
+    (lane, copy) => findOne.call(this, lane, { ...copy, collection: collectionSlug }),
+  )
+  if (memo instanceof Promise) {
+    return memo
+  }
+  if (memo !== undefined) {
+    lane = memo
+  }
 
   const query = await buildQuery({
     adapter: this,
@@ -1325,6 +1774,9 @@ const laneFindOne = async (lane: DriverLane, Model: Any, cast: Any, plan: number
   }
   if (adapter.allowAdditionalKeys) {
     args.allowAdditionalKeys = true
+  }
+  if (lane.capture !== undefined) {
+    lane.capture.finish = 'findOne'
   }
   const trace = isTracing()
   const result = outcome(
@@ -1398,6 +1850,9 @@ const laneCount = async ({
   if (isTracing()) {
     traceCount(args.collection, countCast)
   }
+  if (lane.capture !== undefined) {
+    lane.capture.finish = 'count'
+  }
   const totalDocs = outcome(await driverRead(lane, 'count', -1, args))
   return { totalDocs }
 }
@@ -1407,6 +1862,15 @@ const count = async function count(this: Any, lane: DriverLane, args: Any) {
   const { collectionConfig, Model } = getCollection({ adapter: this, collectionSlug })
   if (!isPristineModel(lane, Model)) {
     throw new Fallback('model not pristine')
+  }
+  const memo = argsMemo(lane, this, Model, 'count', -1, req, { locale, where }, (lane, copy) =>
+    count.call(this, lane, { ...copy, collection: collectionSlug }),
+  )
+  if (memo instanceof Promise) {
+    return memo
+  }
+  if (memo !== undefined) {
+    lane = memo
   }
   const hasNearConstraint = hasNear(where)
   const query = await buildQuery({
