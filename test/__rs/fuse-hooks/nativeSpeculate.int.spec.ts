@@ -138,14 +138,26 @@ const start = async ({
     createdDatabases.push(database)
   }
   const key = `wpnspec-${counter++}`
-  const config = await buildConfig({
-    collections: [...collections],
-    db: mongooseAdapter({
+  // an instance without `readCache` has no cache, also when the whole run sets
+  // PAYLOAD_MONGO_READ_CACHE (cache-on Tier 1): the adapter reads it when built
+  const envCache = process.env.PAYLOAD_MONGO_READ_CACHE
+  delete process.env.PAYLOAD_MONGO_READ_CACHE
+  let db: ReturnType<typeof mongooseAdapter>
+  try {
+    db = mongooseAdapter({
       ensureIndexes: true,
       ...(readCache ? { readCache: { redis: readCache } } : {}),
       speculativeReads,
       url: mongoUrlFor(database),
-    }),
+    })
+  } finally {
+    if (envCache !== undefined) {
+      process.env.PAYLOAD_MONGO_READ_CACHE = envCache
+    }
+  }
+  const config = await buildConfig({
+    collections: [...collections],
+    db,
     secret: 'TEST_SECRET',
     telemetry: false,
     typescript: { autoGenerate: false },
