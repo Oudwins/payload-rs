@@ -101,6 +101,8 @@ export type CachedResponse = {
   /** wall-clock time (ms) after which it is not served (an expiring credential) */
   expiresAt?: number
   headers: [string, string][]
+  /** the copy of `body` hits hand out (payload's responseCache.ts): counted in the size too */
+  shared?: Uint8Array
   status: number
   statusText: string
 }
@@ -1196,6 +1198,7 @@ export class ReadCache {
     const gens = [...rec.gens.values()]
     const bytes =
       response.body.byteLength +
+      (response.shared?.byteLength ?? 0) +
       key.length +
       response.statusText.length +
       response.headers.reduce((sum, [name, value]) => sum + name.length + value.length, 0)
