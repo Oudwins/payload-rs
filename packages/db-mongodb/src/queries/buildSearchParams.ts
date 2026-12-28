@@ -22,6 +22,7 @@ import { getCollection } from '../utilities/getEntity.js'
 import { isObjectID } from '../utilities/isObjectID.js'
 import { operatorMap } from './operatorMap.js'
 import { sanitizeQueryValue } from './sanitizeQueryValue.js'
+import { beforeSubQuery } from './subQueries.js'
 
 type SearchParam = {
   path?: string
@@ -242,6 +243,7 @@ export async function buildSearchParam({
             select[joinPath] = true
           }
 
+          beforeSubQuery()
           const result = await SubModel.find(subQuery).lean().select(select)
 
           const $in: unknown[] = []
@@ -324,6 +326,7 @@ export async function buildSearchParam({
             )
           }
 
+          beforeSubQuery()
           const $in = await SubModel.distinct(joinPath, subQuery)
           if (i + 1 === pathsToQuery.length) {
             return { path: '_id', value: { $in } }
@@ -333,6 +336,7 @@ export async function buildSearchParam({
           continue
         }
 
+        beforeSubQuery()
         const result = await SubModel.find(subQuery, subQueryOptions)
 
         const $in = result.map((doc) => doc._id)
@@ -515,8 +519,12 @@ async function buildHasManyRelationshipSearchParam({
     where: nestedWhere,
   })
 
-  const findRelatedDocumentIDs = async (query: Record<string, unknown>) =>
-    (await RelatedModel.find(query).lean().select({ _id: true })).map((document) => document._id)
+  const findRelatedDocumentIDs = async (query: Record<string, unknown>) => {
+    beforeSubQuery()
+    return (await RelatedModel.find(query).lean().select({ _id: true })).map(
+      (document) => document._id,
+    )
+  }
 
   switch (operator) {
     case 'contains': {
@@ -610,6 +618,7 @@ async function buildJoinContainsSearchParam({
     where: nestedWhere,
   })
 
+  beforeSubQuery()
   const parentIDs = await JoinedModel.distinct(joinPath, subQuery)
 
   return {

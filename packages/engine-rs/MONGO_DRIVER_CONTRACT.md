@@ -197,6 +197,18 @@ back and drops the kept query) and copy the kept options. `_optionsForExec()` re
 those arguments, the schema and the query's own `session` option (kept only when set, so no async
 local storage session is read).
 
+Raw-args memo (`find`, `findOne`, `count`; `PAYLOAD_MONGO_ARGS_MEMO=false` turns it off): outside
+transactions and tracing, a call whose arguments are plain data (argsKey.ts: plain objects, arrays,
+`Date`, `RegExp`, `ObjectId`, every property a plain writable data property, no Proxy) and whose
+adapter / mongoose settings equal an earlier call's sends that call's read (method, argument bytes)
+without running the pipeline above. A key is kept only after its second call: at that call's read,
+if its pipeline left the arguments unchanged (but the fallback sort `buildSortParam` pushes into
+`sort`, which hits push too), the lane builds the read again from its own copy of the arguments with
+sub-queries forbidden (`db-mongodb/src/queries/subQueries.ts`: a `where` that needs a database read
+is never kept) and keeps it when both reads are equal. One hit in 256, and every hit under
+`PAYLOAD_MONGO_DRIVER_VERIFY`, is built again and compared (`strict`: a difference throws; else it
+drops the key and the call runs on the mongoose lane). See lane.ts `argsMemo` for the argument.
+
 ### When a call stays on the mongoose lane
 
 The call is handed to the method installed before (the live engine, which runs on mongoose) with
