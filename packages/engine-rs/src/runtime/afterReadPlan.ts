@@ -101,10 +101,12 @@ export const ARG_PROMISE_MODE = 18
  */
 const MODE_LAZY = 0
 /**
- * `MODE_LAZY`, and no field reachable from the root plan can expose the arrays (`canExpose`): an
- * unpopulated relationship's promise, which settles one or two jobs after it is created and
- * therefore before `afterReadLoop` awaits `populationPromises` (its field's own entry in
- * `fieldPromises` is awaited first), is `SETTLED` too.
+ * `MODE_LAZY`, and no field reachable from the root plan can expose the arrays to code that reads
+ * their entries (`canExpose`): an unpopulated relationship's promise, which settles one or two
+ * jobs after it is created and therefore before `afterReadLoop` awaits `populationPromises` (its
+ * field's own entry in `fieldPromises` is awaited first), is `SETTLED` too. A field that runs
+ * upstream's `promise()` here hands the arrays only to code that pushes onto them or passes them
+ * on (`isInertField`), so the `SETTLED` entries stay (no `expose`).
  */
 const MODE_CLEAN = 1
 const MODE_EXPOSED = 2
@@ -330,6 +332,137 @@ const fieldPaths = (field: any, index: number, t: Trav) => {
   }
 }
 
+const lexicalAfterReadMarker = Symbol.for('payload.engine-rs.lexicalAfterRead')
+const lexicalStaticSubFieldsMarker = Symbol.for('payload.engine-rs.lexicalStaticSubFields')
+// eslint-disable-next-line @typescript-eslint/unbound-method -- called through `reflectApply`
+const mapForEach = Map.prototype.forEach
+
+/**
+ * Whether upstream's `promise()` of `field` hands `fieldPromises` / `populationPromises` only to
+ * code that pushes onto them or passes them on, never reading their entries. In promise.ts the
+ * arrays go only to the nested `traverseFields` of `array`, `blocks` (every block a row could
+ * match: `configBlocks` and `field.blocks`), `collapsible`, `group`, `row`, `tab` and `tabs`
+ * fields, whose `promise()` calls are the same, and to a `richText` field's editor `afterRead`
+ * hooks (`isInertEditor`); field hooks and field access get neither. `false` when unsure.
+ */
+const isInertField = (field: any, configBlocks: unknown, seen: Set<unknown>): boolean => {
+  if (typeof field !== 'object' || field === null) {
+    return false
+  }
+  switch (field.type) {
+    case 'array':
+    case 'collapsible':
+    case 'group':
+    case 'row':
+    case 'tab':
+      return isInertFields(field.fields, configBlocks, seen)
+    case 'blocks': {
+      if (typeof configBlocks !== 'object' || configBlocks === null || !isArray(field.blocks)) {
+        return false
+      }
+      const candidates = objectValues(configBlocks)
+      for (let b = 0; b < candidates.length + field.blocks.length; b++) {
+        const block = b < candidates.length ? candidates[b] : field.blocks[b - candidates.length]
+        if (
+          typeof block === 'object' &&
+          block !== null &&
+          !isInertFields((block as any).fields, configBlocks, seen)
+        ) {
+          return false
+        }
+      }
+      return true
+    }
+    case 'richText':
+      return isInertEditor(field.editor, configBlocks, seen)
+    case 'tabs': {
+      const tabs = field.tabs
+      if (!isArray(tabs)) {
+        return false
+      }
+      for (let tab = 0; tab < tabs.length; tab++) {
+        if (
+          typeof tabs[tab] !== 'object' ||
+          tabs[tab] === null ||
+          !isInertFields(tabs[tab].fields, configBlocks, seen)
+        ) {
+          return false
+        }
+      }
+      return true
+    }
+    default:
+      return true
+  }
+}
+
+const isInertFields = (fields: unknown, configBlocks: unknown, seen: Set<unknown>): boolean => {
+  if (!isArray(fields)) {
+    return false
+  }
+  if (seen.has(fields)) {
+    return true
+  }
+  seen.add(fields)
+  for (let i = 0; i < fields.length; i++) {
+    if (!isInertField(fields[i], configBlocks, seen)) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * promise.ts runs `editor.hooks.afterRead` when it has a `length`. Inert: none, or only lexical's
+ * own hook (richtext-lexical hooks.ts, marked with its editor config) with no feature `afterRead`
+ * hooks and no node `afterRead` hooks (both receive the arrays); it passes them only to the
+ * `afterReadTraverseFields` of node sub-fields, which must be static (marked by the feature with
+ * the fields `getSubFields` returns) and inert themselves.
+ */
+const isInertEditor = (editor: any, configBlocks: unknown, seen: Set<unknown>): boolean => {
+  if (typeof editor !== 'object' || editor === null) {
+    return false
+  }
+  const hooks = editor.hooks?.afterRead
+  if (!hooks?.length) {
+    return true
+  }
+  if (!isArray(hooks)) {
+    return false
+  }
+  for (let h = 0; h < hooks.length; h++) {
+    const editorConfig =
+      typeof hooks[h] === 'function' ? hooks[h][lexicalAfterReadMarker] : undefined
+    const features = editorConfig?.features
+    if (typeof features !== 'object' || features === null || features.hooks?.afterRead?.length) {
+      return false
+    }
+    const nodeHooks = features.nodeHooks?.afterRead
+    if (nodeHooks !== undefined && !(nodeHooks instanceof Map && nodeHooks.size === 0)) {
+      return false
+    }
+    const getSubFields = features.getSubFields
+    if (getSubFields === undefined) {
+      continue
+    }
+    if (!(getSubFields instanceof Map)) {
+      return false
+    }
+    let inert = true
+    reflectApply(mapForEach, getSubFields, [
+      (fn: any) => {
+        inert &&=
+          typeof fn === 'function' &&
+          isInertFields(fn[lexicalStaticSubFieldsMarker], configBlocks, seen)
+      },
+    ])
+    if (!inert) {
+      return false
+    }
+  }
+  return true
+}
+
 /** after_read.rs `parent_path_to_use_is_empty` */
 const isIDPathOf = (parentPath: string): boolean =>
   parentPath === '' || (!parentPath.includes('.') && parentPath.startsWith('_index-'))
@@ -379,7 +512,7 @@ export const createAfterReadTraverse = ({
       // `fieldPromises.push(promise({...}))`: `push` is read before the field runs
       const kind = kinds[i]!
       if (!isFastKind(c, kind) || (kind === TABS && !areTabsFast(c, plan, i, t))) {
-        if (c[ARG_PROMISE_MODE] !== MODE_EXPOSED) {
+        if (c[ARG_PROMISE_MODE] === MODE_LAZY) {
           expose(c)
         }
         fieldPromises.push(
@@ -429,16 +562,19 @@ export const createAfterReadTraverse = ({
   const exposure = new WeakMap<AfterReadPlan, boolean>()
 
   /**
-   * Whether a traversal of `root` can reach a field that runs upstream's `promise()`: walks every
-   * nested plan the traversal could use (group / tab / row / array row plans, every block a row
-   * could match: `req.payload.blocks` and `field.blocks`), creating them as the traversal would.
-   * `true` when unsure (a plan that is not an array, a lookup that throws).
+   * Whether a traversal of `root` can reach a field that runs upstream's `promise()` and hands the
+   * arrays to code that may read their entries (not `isInertField`): walks every nested plan the
+   * traversal could use (group / tab / row / array row plans, every block a row could match:
+   * `req.payload.blocks` and `field.blocks`), creating them as the traversal would. `true` when
+   * unsure (a plan that is not an array, a lookup that throws).
    */
   const canExpose = (c: any[], root: AfterReadPlan): boolean => {
     const seen = new Set<AfterReadPlan>()
+    const inertSeen = new Set<unknown>()
     // no live built-ins (`Array.prototype.push`, iterators): user code may observe those
     const stack: [AfterReadPlan, boolean][] = [[root, false]]
     try {
+      const configBlocks = c[ARG_REQ].payload.blocks
       while (stack.length > 0) {
         const [plan, parentIsLocalized] = stack[stack.length - 1]!
         stack.length--
@@ -453,7 +589,10 @@ export const createAfterReadTraverse = ({
         for (let i = 0; i < kinds.length; i++) {
           const kind = kinds[i]!
           if (!isFastKind(c, kind)) {
-            return true
+            if (!isInertField(plan.fields[i], configBlocks, inertSeen)) {
+              return true
+            }
+            continue
           }
           const base = kind & ~LOCALIZED
           if (base === GROUP || base === TAB_NAMED || base === ARRAY || base === TAB_UNNAMED) {
@@ -467,15 +606,18 @@ export const createAfterReadTraverse = ({
             ]
           } else if (base === TABS) {
             const tabs = tabsPlan(c, plan, i, parentIsLocalized)
-            if (tabs === undefined) {
-              return true
+            let allFast = tabs !== undefined
+            for (let tab = 0; allFast && tab < tabs!.kinds.length; tab++) {
+              allFast = isFastKind(c, tabs!.kinds[tab]!)
             }
-            for (let tab = 0; tab < tabs.kinds.length; tab++) {
-              if (!isFastKind(c, tabs.kinds[tab]!)) {
+            if (!allFast) {
+              // the whole `tabs` field runs upstream's `promise()` (`areTabsFast`)
+              if (!isInertField(plan.fields[i], configBlocks, inertSeen)) {
                 return true
               }
+              continue
             }
-            stack[stack.length] = [tabs, parentIsLocalized]
+            stack[stack.length] = [tabs!, parentIsLocalized]
           } else if (base === BLOCKS) {
             const field = plan.fields[i]
             const localized = Boolean(parentIsLocalized || field.localized)

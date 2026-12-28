@@ -182,9 +182,15 @@ export const LinkFeature = createServerFeature<
               validations: [linkValidation(props, sanitizedFieldsWithoutText)],
             }),
         createNode({
-          getSubFields: () => {
-            return sanitizedFieldsWithoutText
-          },
+          // the fields it always returns, for the Rust engine's afterRead traversal
+          // (packages/engine-rs/src/runtime/afterReadPlan.ts `isInertEditor`)
+          getSubFields: Object.defineProperty(
+            () => {
+              return sanitizedFieldsWithoutText
+            },
+            Symbol.for('payload.engine-rs.lexicalStaticSubFields'),
+            { value: sanitizedFieldsWithoutText },
+          ),
           getSubFieldsData: ({ node }) => {
             return node?.fields
           },
