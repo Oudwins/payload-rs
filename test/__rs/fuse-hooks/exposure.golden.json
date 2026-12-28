@@ -1,0 +1,2708 @@
+[
+  {
+    "name": "notes depth 0",
+    "log": [
+      "title start \"one en\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title start \"two en\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"three en\"",
+      "after start \"three after\"",
+      "items start [{\"label\":\"three a\",\"id\":\"<generated id>\"},{\"label\":\"three b\",\"id\":\"<generated id>\"}]",
+      "last start \"three last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "one en",
+          "plain": "one plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "one after",
+          "group": {
+            "inner": "one inner"
+          },
+          "items": [
+            {
+              "label": "one a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "one b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "one last",
+          "id": "<notes:one>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "two en",
+          "plain": "two plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": "<notes:one>"
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "two after",
+          "ref": "<notes:one>",
+          "group": {
+            "inner": "two inner"
+          },
+          "items": [
+            {
+              "label": "two a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "two last",
+          "id": "<notes:two>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "three en",
+          "plain": "three plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": "<notes:two>"
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "three after",
+          "ref": "<notes:two>",
+          "group": {
+            "inner": "three inner"
+          },
+          "items": [
+            {
+              "label": "three a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "three b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "three last",
+          "id": "<notes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "notes depth 1",
+    "log": [
+      "title start \"one en\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title start \"two en\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"three en\"",
+      "after start \"three after\"",
+      "items start [{\"label\":\"three a\",\"id\":\"<generated id>\"},{\"label\":\"three b\",\"id\":\"<generated id>\"}]",
+      "last start \"three last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title start \"two en\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"one en\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "one en",
+          "plain": "one plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "one after",
+          "group": {
+            "inner": "one inner"
+          },
+          "items": [
+            {
+              "label": "one a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "one b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "one last",
+          "id": "<notes:one>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "two en",
+          "plain": "two plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": {
+                            "createdAt": "<createdAt>",
+                            "updatedAt": "<updatedAt>",
+                            "title": "one en",
+                            "plain": "one plain",
+                            "body": {
+                              "root": {
+                                "type": "root",
+                                "children": [
+                                  {
+                                    "type": "paragraph",
+                                    "children": [
+                                      {
+                                        "type": "text",
+                                        "detail": 0,
+                                        "format": 0,
+                                        "mode": "normal",
+                                        "style": "",
+                                        "text": "one body",
+                                        "version": 1
+                                      }
+                                    ],
+                                    "direction": "ltr",
+                                    "format": "",
+                                    "indent": 0,
+                                    "textFormat": 0,
+                                    "version": 1
+                                  }
+                                ],
+                                "direction": "ltr",
+                                "format": "",
+                                "indent": 0,
+                                "version": 1
+                              }
+                            },
+                            "after": "one after",
+                            "group": {
+                              "inner": "one inner"
+                            },
+                            "items": [
+                              {
+                                "label": "one a",
+                                "id": "<generated id>"
+                              },
+                              {
+                                "label": "one b",
+                                "id": "<generated id>"
+                              }
+                            ],
+                            "last": "one last",
+                            "id": "<notes:one>"
+                          }
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "two after",
+          "ref": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "one en",
+            "plain": "one plain",
+            "body": {
+              "root": {
+                "type": "root",
+                "children": [
+                  {
+                    "type": "paragraph",
+                    "children": [
+                      {
+                        "type": "text",
+                        "detail": 0,
+                        "format": 0,
+                        "mode": "normal",
+                        "style": "",
+                        "text": "one body",
+                        "version": 1
+                      }
+                    ],
+                    "direction": "ltr",
+                    "format": "",
+                    "indent": 0,
+                    "textFormat": 0,
+                    "version": 1
+                  }
+                ],
+                "direction": "ltr",
+                "format": "",
+                "indent": 0,
+                "version": 1
+              }
+            },
+            "after": "one after",
+            "group": {
+              "inner": "one inner"
+            },
+            "items": [
+              {
+                "label": "one a",
+                "id": "<generated id>"
+              },
+              {
+                "label": "one b",
+                "id": "<generated id>"
+              }
+            ],
+            "last": "one last",
+            "id": "<notes:one>"
+          },
+          "group": {
+            "inner": "two inner"
+          },
+          "items": [
+            {
+              "label": "two a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "two last",
+          "id": "<notes:two>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "three en",
+          "plain": "three plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": {
+                            "createdAt": "<createdAt>",
+                            "updatedAt": "<updatedAt>",
+                            "title": "two en",
+                            "plain": "two plain",
+                            "body": {
+                              "root": {
+                                "type": "root",
+                                "children": [
+                                  {
+                                    "type": "paragraph",
+                                    "children": [
+                                      {
+                                        "type": "text",
+                                        "detail": 0,
+                                        "format": 0,
+                                        "mode": "normal",
+                                        "style": "",
+                                        "text": "two body",
+                                        "version": 1
+                                      },
+                                      {
+                                        "type": "link",
+                                        "children": [
+                                          {
+                                            "type": "text",
+                                            "detail": 0,
+                                            "format": 0,
+                                            "mode": "normal",
+                                            "style": "",
+                                            "text": "link",
+                                            "version": 1
+                                          }
+                                        ],
+                                        "direction": "ltr",
+                                        "fields": {
+                                          "doc": {
+                                            "relationTo": "notes",
+                                            "value": "<notes:one>"
+                                          },
+                                          "linkType": "internal"
+                                        },
+                                        "format": "",
+                                        "indent": 0,
+                                        "version": 3
+                                      }
+                                    ],
+                                    "direction": "ltr",
+                                    "format": "",
+                                    "indent": 0,
+                                    "textFormat": 0,
+                                    "version": 1
+                                  }
+                                ],
+                                "direction": "ltr",
+                                "format": "",
+                                "indent": 0,
+                                "version": 1
+                              }
+                            },
+                            "after": "two after",
+                            "ref": "<notes:one>",
+                            "group": {
+                              "inner": "two inner"
+                            },
+                            "items": [
+                              {
+                                "label": "two a",
+                                "id": "<generated id>"
+                              },
+                              {
+                                "label": "two b",
+                                "id": "<generated id>"
+                              }
+                            ],
+                            "last": "two last",
+                            "id": "<notes:two>"
+                          }
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "three after",
+          "ref": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "two en",
+            "plain": "two plain",
+            "body": {
+              "root": {
+                "type": "root",
+                "children": [
+                  {
+                    "type": "paragraph",
+                    "children": [
+                      {
+                        "type": "text",
+                        "detail": 0,
+                        "format": 0,
+                        "mode": "normal",
+                        "style": "",
+                        "text": "two body",
+                        "version": 1
+                      },
+                      {
+                        "type": "link",
+                        "children": [
+                          {
+                            "type": "text",
+                            "detail": 0,
+                            "format": 0,
+                            "mode": "normal",
+                            "style": "",
+                            "text": "link",
+                            "version": 1
+                          }
+                        ],
+                        "direction": "ltr",
+                        "fields": {
+                          "doc": {
+                            "relationTo": "notes",
+                            "value": "<notes:one>"
+                          },
+                          "linkType": "internal"
+                        },
+                        "format": "",
+                        "indent": 0,
+                        "version": 3
+                      }
+                    ],
+                    "direction": "ltr",
+                    "format": "",
+                    "indent": 0,
+                    "textFormat": 0,
+                    "version": 1
+                  }
+                ],
+                "direction": "ltr",
+                "format": "",
+                "indent": 0,
+                "version": 1
+              }
+            },
+            "after": "two after",
+            "ref": "<notes:one>",
+            "group": {
+              "inner": "two inner"
+            },
+            "items": [
+              {
+                "label": "two a",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two b",
+                "id": "<generated id>"
+              }
+            ],
+            "last": "two last",
+            "id": "<notes:two>"
+          },
+          "group": {
+            "inner": "three inner"
+          },
+          "items": [
+            {
+              "label": "three a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "three b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "three last",
+          "id": "<notes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "notes depth 2 de",
+    "log": [
+      "title start \"one de\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title start \"two de\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"three de\"",
+      "after start \"three after\"",
+      "items start [{\"label\":\"three a\",\"id\":\"<generated id>\"},{\"label\":\"three b\",\"id\":\"<generated id>\"}]",
+      "last start \"three last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title start \"two de\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"one de\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title start \"one de\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "one de",
+          "plain": "one plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "one after",
+          "group": {
+            "inner": "one inner"
+          },
+          "items": [
+            {
+              "label": "one a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "one b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "one last",
+          "id": "<notes:one>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "two de",
+          "plain": "two plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": {
+                            "createdAt": "<createdAt>",
+                            "updatedAt": "<updatedAt>",
+                            "title": "one de",
+                            "plain": "one plain",
+                            "body": {
+                              "root": {
+                                "type": "root",
+                                "children": [
+                                  {
+                                    "type": "paragraph",
+                                    "children": [
+                                      {
+                                        "type": "text",
+                                        "detail": 0,
+                                        "format": 0,
+                                        "mode": "normal",
+                                        "style": "",
+                                        "text": "one body",
+                                        "version": 1
+                                      }
+                                    ],
+                                    "direction": "ltr",
+                                    "format": "",
+                                    "indent": 0,
+                                    "textFormat": 0,
+                                    "version": 1
+                                  }
+                                ],
+                                "direction": "ltr",
+                                "format": "",
+                                "indent": 0,
+                                "version": 1
+                              }
+                            },
+                            "after": "one after",
+                            "group": {
+                              "inner": "one inner"
+                            },
+                            "items": [
+                              {
+                                "label": "one a",
+                                "id": "<generated id>"
+                              },
+                              {
+                                "label": "one b",
+                                "id": "<generated id>"
+                              }
+                            ],
+                            "last": "one last",
+                            "id": "<notes:one>"
+                          }
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "two after",
+          "ref": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "one de",
+            "plain": "one plain",
+            "body": {
+              "root": {
+                "type": "root",
+                "children": [
+                  {
+                    "type": "paragraph",
+                    "children": [
+                      {
+                        "type": "text",
+                        "detail": 0,
+                        "format": 0,
+                        "mode": "normal",
+                        "style": "",
+                        "text": "one body",
+                        "version": 1
+                      }
+                    ],
+                    "direction": "ltr",
+                    "format": "",
+                    "indent": 0,
+                    "textFormat": 0,
+                    "version": 1
+                  }
+                ],
+                "direction": "ltr",
+                "format": "",
+                "indent": 0,
+                "version": 1
+              }
+            },
+            "after": "one after",
+            "group": {
+              "inner": "one inner"
+            },
+            "items": [
+              {
+                "label": "one a",
+                "id": "<generated id>"
+              },
+              {
+                "label": "one b",
+                "id": "<generated id>"
+              }
+            ],
+            "last": "one last",
+            "id": "<notes:one>"
+          },
+          "group": {
+            "inner": "two inner"
+          },
+          "items": [
+            {
+              "label": "two a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "two last",
+          "id": "<notes:two>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "three de",
+          "plain": "three plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": {
+                            "createdAt": "<createdAt>",
+                            "updatedAt": "<updatedAt>",
+                            "title": "two de",
+                            "plain": "two plain",
+                            "body": {
+                              "root": {
+                                "type": "root",
+                                "children": [
+                                  {
+                                    "type": "paragraph",
+                                    "children": [
+                                      {
+                                        "type": "text",
+                                        "detail": 0,
+                                        "format": 0,
+                                        "mode": "normal",
+                                        "style": "",
+                                        "text": "two body",
+                                        "version": 1
+                                      },
+                                      {
+                                        "type": "link",
+                                        "children": [
+                                          {
+                                            "type": "text",
+                                            "detail": 0,
+                                            "format": 0,
+                                            "mode": "normal",
+                                            "style": "",
+                                            "text": "link",
+                                            "version": 1
+                                          }
+                                        ],
+                                        "direction": "ltr",
+                                        "fields": {
+                                          "doc": {
+                                            "relationTo": "notes",
+                                            "value": {
+                                              "createdAt": "<createdAt>",
+                                              "updatedAt": "<updatedAt>",
+                                              "title": "one de",
+                                              "plain": "one plain",
+                                              "body": {
+                                                "root": {
+                                                  "type": "root",
+                                                  "children": [
+                                                    {
+                                                      "type": "paragraph",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "detail": 0,
+                                                          "format": 0,
+                                                          "mode": "normal",
+                                                          "style": "",
+                                                          "text": "one body",
+                                                          "version": 1
+                                                        }
+                                                      ],
+                                                      "direction": "ltr",
+                                                      "format": "",
+                                                      "indent": 0,
+                                                      "textFormat": 0,
+                                                      "version": 1
+                                                    }
+                                                  ],
+                                                  "direction": "ltr",
+                                                  "format": "",
+                                                  "indent": 0,
+                                                  "version": 1
+                                                }
+                                              },
+                                              "after": "one after",
+                                              "group": {
+                                                "inner": "one inner"
+                                              },
+                                              "items": [
+                                                {
+                                                  "label": "one a",
+                                                  "id": "<generated id>"
+                                                },
+                                                {
+                                                  "label": "one b",
+                                                  "id": "<generated id>"
+                                                }
+                                              ],
+                                              "last": "one last",
+                                              "id": "<notes:one>"
+                                            }
+                                          },
+                                          "linkType": "internal"
+                                        },
+                                        "format": "",
+                                        "indent": 0,
+                                        "version": 3
+                                      }
+                                    ],
+                                    "direction": "ltr",
+                                    "format": "",
+                                    "indent": 0,
+                                    "textFormat": 0,
+                                    "version": 1
+                                  }
+                                ],
+                                "direction": "ltr",
+                                "format": "",
+                                "indent": 0,
+                                "version": 1
+                              }
+                            },
+                            "after": "two after",
+                            "ref": {
+                              "createdAt": "<createdAt>",
+                              "updatedAt": "<updatedAt>",
+                              "title": "one de",
+                              "plain": "one plain",
+                              "body": {
+                                "root": {
+                                  "type": "root",
+                                  "children": [
+                                    {
+                                      "type": "paragraph",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "detail": 0,
+                                          "format": 0,
+                                          "mode": "normal",
+                                          "style": "",
+                                          "text": "one body",
+                                          "version": 1
+                                        }
+                                      ],
+                                      "direction": "ltr",
+                                      "format": "",
+                                      "indent": 0,
+                                      "textFormat": 0,
+                                      "version": 1
+                                    }
+                                  ],
+                                  "direction": "ltr",
+                                  "format": "",
+                                  "indent": 0,
+                                  "version": 1
+                                }
+                              },
+                              "after": "one after",
+                              "group": {
+                                "inner": "one inner"
+                              },
+                              "items": [
+                                {
+                                  "label": "one a",
+                                  "id": "<generated id>"
+                                },
+                                {
+                                  "label": "one b",
+                                  "id": "<generated id>"
+                                }
+                              ],
+                              "last": "one last",
+                              "id": "<notes:one>"
+                            },
+                            "group": {
+                              "inner": "two inner"
+                            },
+                            "items": [
+                              {
+                                "label": "two a",
+                                "id": "<generated id>"
+                              },
+                              {
+                                "label": "two b",
+                                "id": "<generated id>"
+                              }
+                            ],
+                            "last": "two last",
+                            "id": "<notes:two>"
+                          }
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "three after",
+          "ref": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "two de",
+            "plain": "two plain",
+            "body": {
+              "root": {
+                "type": "root",
+                "children": [
+                  {
+                    "type": "paragraph",
+                    "children": [
+                      {
+                        "type": "text",
+                        "detail": 0,
+                        "format": 0,
+                        "mode": "normal",
+                        "style": "",
+                        "text": "two body",
+                        "version": 1
+                      },
+                      {
+                        "type": "link",
+                        "children": [
+                          {
+                            "type": "text",
+                            "detail": 0,
+                            "format": 0,
+                            "mode": "normal",
+                            "style": "",
+                            "text": "link",
+                            "version": 1
+                          }
+                        ],
+                        "direction": "ltr",
+                        "fields": {
+                          "doc": {
+                            "relationTo": "notes",
+                            "value": {
+                              "createdAt": "<createdAt>",
+                              "updatedAt": "<updatedAt>",
+                              "title": "one de",
+                              "plain": "one plain",
+                              "body": {
+                                "root": {
+                                  "type": "root",
+                                  "children": [
+                                    {
+                                      "type": "paragraph",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "detail": 0,
+                                          "format": 0,
+                                          "mode": "normal",
+                                          "style": "",
+                                          "text": "one body",
+                                          "version": 1
+                                        }
+                                      ],
+                                      "direction": "ltr",
+                                      "format": "",
+                                      "indent": 0,
+                                      "textFormat": 0,
+                                      "version": 1
+                                    }
+                                  ],
+                                  "direction": "ltr",
+                                  "format": "",
+                                  "indent": 0,
+                                  "version": 1
+                                }
+                              },
+                              "after": "one after",
+                              "group": {
+                                "inner": "one inner"
+                              },
+                              "items": [
+                                {
+                                  "label": "one a",
+                                  "id": "<generated id>"
+                                },
+                                {
+                                  "label": "one b",
+                                  "id": "<generated id>"
+                                }
+                              ],
+                              "last": "one last",
+                              "id": "<notes:one>"
+                            }
+                          },
+                          "linkType": "internal"
+                        },
+                        "format": "",
+                        "indent": 0,
+                        "version": 3
+                      }
+                    ],
+                    "direction": "ltr",
+                    "format": "",
+                    "indent": 0,
+                    "textFormat": 0,
+                    "version": 1
+                  }
+                ],
+                "direction": "ltr",
+                "format": "",
+                "indent": 0,
+                "version": 1
+              }
+            },
+            "after": "two after",
+            "ref": {
+              "createdAt": "<createdAt>",
+              "updatedAt": "<updatedAt>",
+              "title": "one de",
+              "plain": "one plain",
+              "body": {
+                "root": {
+                  "type": "root",
+                  "children": [
+                    {
+                      "type": "paragraph",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "one body",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "format": "",
+                      "indent": 0,
+                      "textFormat": 0,
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "version": 1
+                }
+              },
+              "after": "one after",
+              "group": {
+                "inner": "one inner"
+              },
+              "items": [
+                {
+                  "label": "one a",
+                  "id": "<generated id>"
+                },
+                {
+                  "label": "one b",
+                  "id": "<generated id>"
+                }
+              ],
+              "last": "one last",
+              "id": "<notes:one>"
+            },
+            "group": {
+              "inner": "two inner"
+            },
+            "items": [
+              {
+                "label": "two a",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two b",
+                "id": "<generated id>"
+              }
+            ],
+            "last": "two last",
+            "id": "<notes:two>"
+          },
+          "group": {
+            "inner": "three inner"
+          },
+          "items": [
+            {
+              "label": "three a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "three b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "three last",
+          "id": "<notes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "notes depth 1 select",
+    "log": [
+      "title start \"one en\"",
+      "last start \"one last\"",
+      "title start \"two en\"",
+      "last start \"two last\"",
+      "title start \"three en\"",
+      "last start \"three last\"",
+      "title end",
+      "last end",
+      "title end",
+      "last end",
+      "title end",
+      "last end",
+      "title start \"two en\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"one en\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end"
+    ],
+    "result": {
+      "docs": [
+        {
+          "title": "one en",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "last": "one last",
+          "id": "<notes:one>"
+        },
+        {
+          "title": "two en",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": {
+                            "createdAt": "<createdAt>",
+                            "updatedAt": "<updatedAt>",
+                            "title": "one en",
+                            "plain": "one plain",
+                            "body": {
+                              "root": {
+                                "type": "root",
+                                "children": [
+                                  {
+                                    "type": "paragraph",
+                                    "children": [
+                                      {
+                                        "type": "text",
+                                        "detail": 0,
+                                        "format": 0,
+                                        "mode": "normal",
+                                        "style": "",
+                                        "text": "one body",
+                                        "version": 1
+                                      }
+                                    ],
+                                    "direction": "ltr",
+                                    "format": "",
+                                    "indent": 0,
+                                    "textFormat": 0,
+                                    "version": 1
+                                  }
+                                ],
+                                "direction": "ltr",
+                                "format": "",
+                                "indent": 0,
+                                "version": 1
+                              }
+                            },
+                            "after": "one after",
+                            "group": {
+                              "inner": "one inner"
+                            },
+                            "items": [
+                              {
+                                "label": "one a",
+                                "id": "<generated id>"
+                              },
+                              {
+                                "label": "one b",
+                                "id": "<generated id>"
+                              }
+                            ],
+                            "last": "one last",
+                            "id": "<notes:one>"
+                          }
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "ref": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "one en",
+            "plain": "one plain",
+            "body": {
+              "root": {
+                "type": "root",
+                "children": [
+                  {
+                    "type": "paragraph",
+                    "children": [
+                      {
+                        "type": "text",
+                        "detail": 0,
+                        "format": 0,
+                        "mode": "normal",
+                        "style": "",
+                        "text": "one body",
+                        "version": 1
+                      }
+                    ],
+                    "direction": "ltr",
+                    "format": "",
+                    "indent": 0,
+                    "textFormat": 0,
+                    "version": 1
+                  }
+                ],
+                "direction": "ltr",
+                "format": "",
+                "indent": 0,
+                "version": 1
+              }
+            },
+            "after": "one after",
+            "group": {
+              "inner": "one inner"
+            },
+            "items": [
+              {
+                "label": "one a",
+                "id": "<generated id>"
+              },
+              {
+                "label": "one b",
+                "id": "<generated id>"
+              }
+            ],
+            "last": "one last",
+            "id": "<notes:one>"
+          },
+          "last": "two last",
+          "id": "<notes:two>"
+        },
+        {
+          "title": "three en",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    },
+                    {
+                      "type": "link",
+                      "children": [
+                        {
+                          "type": "text",
+                          "detail": 0,
+                          "format": 0,
+                          "mode": "normal",
+                          "style": "",
+                          "text": "link",
+                          "version": 1
+                        }
+                      ],
+                      "direction": "ltr",
+                      "fields": {
+                        "doc": {
+                          "relationTo": "notes",
+                          "value": {
+                            "createdAt": "<createdAt>",
+                            "updatedAt": "<updatedAt>",
+                            "title": "two en",
+                            "plain": "two plain",
+                            "body": {
+                              "root": {
+                                "type": "root",
+                                "children": [
+                                  {
+                                    "type": "paragraph",
+                                    "children": [
+                                      {
+                                        "type": "text",
+                                        "detail": 0,
+                                        "format": 0,
+                                        "mode": "normal",
+                                        "style": "",
+                                        "text": "two body",
+                                        "version": 1
+                                      },
+                                      {
+                                        "type": "link",
+                                        "children": [
+                                          {
+                                            "type": "text",
+                                            "detail": 0,
+                                            "format": 0,
+                                            "mode": "normal",
+                                            "style": "",
+                                            "text": "link",
+                                            "version": 1
+                                          }
+                                        ],
+                                        "direction": "ltr",
+                                        "fields": {
+                                          "doc": {
+                                            "relationTo": "notes",
+                                            "value": "<notes:one>"
+                                          },
+                                          "linkType": "internal"
+                                        },
+                                        "format": "",
+                                        "indent": 0,
+                                        "version": 3
+                                      }
+                                    ],
+                                    "direction": "ltr",
+                                    "format": "",
+                                    "indent": 0,
+                                    "textFormat": 0,
+                                    "version": 1
+                                  }
+                                ],
+                                "direction": "ltr",
+                                "format": "",
+                                "indent": 0,
+                                "version": 1
+                              }
+                            },
+                            "after": "two after",
+                            "ref": "<notes:one>",
+                            "group": {
+                              "inner": "two inner"
+                            },
+                            "items": [
+                              {
+                                "label": "two a",
+                                "id": "<generated id>"
+                              },
+                              {
+                                "label": "two b",
+                                "id": "<generated id>"
+                              }
+                            ],
+                            "last": "two last",
+                            "id": "<notes:two>"
+                          }
+                        },
+                        "linkType": "internal"
+                      },
+                      "format": "",
+                      "indent": 0,
+                      "version": 3
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "ref": {
+            "createdAt": "<createdAt>",
+            "updatedAt": "<updatedAt>",
+            "title": "two en",
+            "plain": "two plain",
+            "body": {
+              "root": {
+                "type": "root",
+                "children": [
+                  {
+                    "type": "paragraph",
+                    "children": [
+                      {
+                        "type": "text",
+                        "detail": 0,
+                        "format": 0,
+                        "mode": "normal",
+                        "style": "",
+                        "text": "two body",
+                        "version": 1
+                      },
+                      {
+                        "type": "link",
+                        "children": [
+                          {
+                            "type": "text",
+                            "detail": 0,
+                            "format": 0,
+                            "mode": "normal",
+                            "style": "",
+                            "text": "link",
+                            "version": 1
+                          }
+                        ],
+                        "direction": "ltr",
+                        "fields": {
+                          "doc": {
+                            "relationTo": "notes",
+                            "value": "<notes:one>"
+                          },
+                          "linkType": "internal"
+                        },
+                        "format": "",
+                        "indent": 0,
+                        "version": 3
+                      }
+                    ],
+                    "direction": "ltr",
+                    "format": "",
+                    "indent": 0,
+                    "textFormat": 0,
+                    "version": 1
+                  }
+                ],
+                "direction": "ltr",
+                "format": "",
+                "indent": 0,
+                "version": 1
+              }
+            },
+            "after": "two after",
+            "ref": "<notes:one>",
+            "group": {
+              "inner": "two inner"
+            },
+            "items": [
+              {
+                "label": "two a",
+                "id": "<generated id>"
+              },
+              {
+                "label": "two b",
+                "id": "<generated id>"
+              }
+            ],
+            "last": "two last",
+            "id": "<notes:two>"
+          },
+          "last": "three last",
+          "id": "<notes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "probes depth 0",
+    "log": [
+      "title start \"one en\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title start \"two en\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"three en\"",
+      "after start \"three after\"",
+      "items start [{\"label\":\"three a\",\"id\":\"<generated id>\"},{\"label\":\"three b\",\"id\":\"<generated id>\"}]",
+      "last start \"three last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "probe fieldPromises=4 populationPromises=0",
+      "probe fieldPromises=4 populationPromises=0",
+      "probe fieldPromises=4 populationPromises=0"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "one en",
+          "plain": "one plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "one after",
+          "group": {
+            "inner": "one inner"
+          },
+          "items": [
+            {
+              "label": "one a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "one b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "one last",
+          "id": "<probes:one>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "two en",
+          "plain": "two plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "two after",
+          "group": {
+            "inner": "two inner"
+          },
+          "items": [
+            {
+              "label": "two a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "two last",
+          "id": "<probes:two>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "three en",
+          "plain": "three plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "three after",
+          "group": {
+            "inner": "three inner"
+          },
+          "items": [
+            {
+              "label": "three a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "three b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "three last",
+          "id": "<probes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "probes depth 1",
+    "log": [
+      "title start \"one en\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title start \"two en\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"three en\"",
+      "after start \"three after\"",
+      "items start [{\"label\":\"three a\",\"id\":\"<generated id>\"},{\"label\":\"three b\",\"id\":\"<generated id>\"}]",
+      "last start \"three last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "probe fieldPromises=4 populationPromises=0",
+      "probe fieldPromises=4 populationPromises=0",
+      "probe fieldPromises=4 populationPromises=0"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "one en",
+          "plain": "one plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "one after",
+          "group": {
+            "inner": "one inner"
+          },
+          "items": [
+            {
+              "label": "one a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "one b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "one last",
+          "id": "<probes:one>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "two en",
+          "plain": "two plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "two after",
+          "group": {
+            "inner": "two inner"
+          },
+          "items": [
+            {
+              "label": "two a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "two last",
+          "id": "<probes:two>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "three en",
+          "plain": "three plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "three after",
+          "group": {
+            "inner": "three inner"
+          },
+          "items": [
+            {
+              "label": "three a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "three b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "three last",
+          "id": "<probes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "probes depth 2 de",
+    "log": [
+      "title start \"one de\"",
+      "after start \"one after\"",
+      "items start [{\"label\":\"one a\",\"id\":\"<generated id>\"},{\"label\":\"one b\",\"id\":\"<generated id>\"}]",
+      "last start \"one last\"",
+      "title start \"two de\"",
+      "after start \"two after\"",
+      "items start [{\"label\":\"two a\",\"id\":\"<generated id>\"},{\"label\":\"two b\",\"id\":\"<generated id>\"}]",
+      "last start \"two last\"",
+      "title start \"three de\"",
+      "after start \"three after\"",
+      "items start [{\"label\":\"three a\",\"id\":\"<generated id>\"},{\"label\":\"three b\",\"id\":\"<generated id>\"}]",
+      "last start \"three last\"",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "title end",
+      "after end",
+      "items end",
+      "last end",
+      "probe fieldPromises=4 populationPromises=0",
+      "probe fieldPromises=4 populationPromises=0",
+      "probe fieldPromises=4 populationPromises=0"
+    ],
+    "result": {
+      "docs": [
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "one de",
+          "plain": "one plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "one after",
+          "group": {
+            "inner": "one inner"
+          },
+          "items": [
+            {
+              "label": "one a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "one b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "one last",
+          "id": "<probes:one>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "two de",
+          "plain": "two plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "two after",
+          "group": {
+            "inner": "two inner"
+          },
+          "items": [
+            {
+              "label": "two a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "two b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "two last",
+          "id": "<probes:two>"
+        },
+        {
+          "createdAt": "<createdAt>",
+          "updatedAt": "<updatedAt>",
+          "title": "three de",
+          "plain": "three plain",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "after": "three after",
+          "group": {
+            "inner": "three inner"
+          },
+          "items": [
+            {
+              "label": "three a",
+              "id": "<generated id>"
+            },
+            {
+              "label": "three b",
+              "id": "<generated id>"
+            }
+          ],
+          "last": "three last",
+          "id": "<probes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  },
+  {
+    "name": "probes depth 1 select",
+    "log": [
+      "title start \"one en\"",
+      "last start \"one last\"",
+      "title start \"two en\"",
+      "last start \"two last\"",
+      "title start \"three en\"",
+      "last start \"three last\"",
+      "title end",
+      "last end",
+      "title end",
+      "last end",
+      "title end",
+      "last end",
+      "probe fieldPromises=0 populationPromises=0",
+      "probe fieldPromises=0 populationPromises=0",
+      "probe fieldPromises=0 populationPromises=0"
+    ],
+    "result": {
+      "docs": [
+        {
+          "title": "one en",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "one body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "last": "one last",
+          "id": "<probes:one>"
+        },
+        {
+          "title": "two en",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "two body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "last": "two last",
+          "id": "<probes:two>"
+        },
+        {
+          "title": "three en",
+          "body": {
+            "root": {
+              "type": "root",
+              "children": [
+                {
+                  "type": "paragraph",
+                  "children": [
+                    {
+                      "type": "text",
+                      "detail": 0,
+                      "format": 0,
+                      "mode": "normal",
+                      "style": "",
+                      "text": "three body",
+                      "version": 1
+                    }
+                  ],
+                  "direction": "ltr",
+                  "format": "",
+                  "indent": 0,
+                  "textFormat": 0,
+                  "version": 1
+                }
+              ],
+              "direction": "ltr",
+              "format": "",
+              "indent": 0,
+              "version": 1
+            }
+          },
+          "last": "three last",
+          "id": "<probes:three>"
+        }
+      ],
+      "totalDocs": 3,
+      "limit": 10,
+      "totalPages": 1,
+      "page": 1,
+      "pagingCounter": 1,
+      "hasPrevPage": false,
+      "hasNextPage": false,
+      "prevPage": null,
+      "nextPage": null
+    }
+  }
+]
