@@ -167,6 +167,26 @@ pub(crate) fn after_read_docs<'a>(
   select_mode: Option<SelectMode>,
   pop: Option<&mut PopRun<'_>>,
 ) -> FuseResult<Vec<DocLoads>> {
+  // nothing populated: no state crosses documents (the request-only access results each thread
+  // computes are the same value), so the documents' traversals run on several threads
+  let threads = if pop.is_none() { crate::par::threads(docs.len()) } else { 1 };
+  if threads > 1 {
+    let mut loads = Vec::with_capacity(docs.len());
+    for part in crate::par::map_chunks_mut(docs, threads, |chunk| after_read_docs_in(args, chunk, select, select_mode, None)) {
+      loads.extend(part?);
+    }
+    return Ok(loads);
+  }
+  after_read_docs_in(args, docs, select, select_mode, pop)
+}
+
+fn after_read_docs_in<'a>(
+  args: &ReadArgs<'a>,
+  docs: &mut [JsVal],
+  select: Option<&JsVal>,
+  select_mode: Option<SelectMode>,
+  pop: Option<&mut PopRun<'_>>,
+) -> FuseResult<Vec<DocLoads>> {
   let mut walk = Walk {
     args,
     path: Vec::new(),
