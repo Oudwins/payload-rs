@@ -13,10 +13,16 @@
  * cookies, `Accept-Language`, `Origin`, and any header a hook reads). A hit returns the kept status,
  * status text, headers and body bytes as the miss returned them; no hook, access function, auth
  * strategy, population or error handler runs.
+ *
+ * A kept response's body is served without copying it per request: its `Response` streams one
+ * chunk, a copy of the kept bytes (`shared`) that every hit hands out (a copy per hit allocated a
+ * body-sized `ArrayBuffer` per request, whose external-memory pressure started V8 major GCs of
+ * the whole heap). The kept bytes themselves never leave the store: before each hit `shared` is
+ * compared with them and copied again if a consumer wrote to or transferred its chunk.
  */
 import { hash } from 'crypto'
 
-import type { SanitizedConfig, PayloadHandler } from '../config/types.js'
+import type { PayloadHandler, SanitizedConfig } from '../config/types.js'
 import type { Payload, PayloadRequest } from '../types/index.js'
 
 import { countHandler } from '../collections/endpoints/count.js'
@@ -29,10 +35,13 @@ import { parseCookies } from './parseCookies.js'
 
 /** A response as the store keeps it. */
 export type CachedResponse = {
+  /** the body bytes as the miss returned them (never handed out) */
   body: Uint8Array
   /** wall-clock time (ms) after which it is not served (the request's token expires) */
   expiresAt?: number
   headers: [string, string][]
+  /** the copy of `body` hits hand out as their body's chunk (`bodyOf`) */
+  shared: Uint8Array
   status: number
   statusText: string
 }
@@ -183,7 +192,7 @@ export const lookupResponse = async ({
   }\n${hash('sha256', headers.join('\n'), 'base64')}`
   const kept = store.get(key)
   if (kept) {
-    return new Response(kept.body, {
+    return new Response(bodyOf(kept), {
       headers: kept.headers,
       status: kept.status,
       statusText: kept.statusText,
@@ -191,6 +200,26 @@ export const lookupResponse = async ({
   }
   const recording = store.begin()
   return recording && { key, recording, store }
+}
+
+/**
+ * A hit's body: a stream of `kept.shared`, made equal to the kept bytes first (a consumer of an
+ * earlier hit may have written to its chunk or transferred its buffer).
+ */
+const bodyOf = (kept: CachedResponse) => {
+  const { body } = kept
+  if (kept.shared.byteLength !== body.byteLength || Buffer.compare(kept.shared, body) !== 0) {
+    kept.shared = body.slice()
+  }
+  const chunk = kept.shared
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (chunk.byteLength > 0) {
+        controller.enqueue(chunk)
+      }
+      controller.close()
+    },
+  })
 }
 
 /** The `exp` (ms) of a JWT, `null` if it is not one, `undefined` without an expiry. */
@@ -270,12 +299,18 @@ export const keepResponse = async ({
   headers.forEach((value, name) => {
     list.push([name, value])
   })
-  cached.store.set(cached.key, cached.recording, {
+  const kept: CachedResponse = {
     body,
     ...(expiresAt !== undefined ? { expiresAt } : {}),
     headers: list,
+    shared: body.slice(),
+    status: response.status,
+    statusText: response.statusText,
+  }
+  cached.store.set(cached.key, cached.recording, kept)
+  return new Response(bodyOf(kept), {
+    headers,
     status: response.status,
     statusText: response.statusText,
   })
-  return new Response(body, { headers, status: response.status, statusText: response.statusText })
 }
