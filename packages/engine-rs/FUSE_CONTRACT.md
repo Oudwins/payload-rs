@@ -405,6 +405,13 @@ never reaches into one, because only plan leaves become raw. Canonical text conv
 The spawned task boxes the core's future when a worker first polls it (WP-BE): spawning moves a
 task's future into its cell on the calling (JS) thread, and the core's future is large
 (`PAYLOAD_RS_FUSE_SPAWN_BOXED=off` spawns it whole).
+A find whose documents populate nothing runs their `afterRead` traversals on several threads
+(contiguous runs of documents, joined in document order: no state crosses documents there), and
+the result JSON writes a large array of its top levels (a page's documents) the same way; a
+result with many documents is freed on a background thread after its text is written. From 64
+documents, one thread per 32, at most `PAYLOAD_RS_FUSE_PAR_THREADS` (default a third of the
+cores, 1 to 4; `1`: all on the calling thread); `PAYLOAD_RS_FUSE_PAR_MIN=<n>` lowers the
+threshold (from `n`, one thread per `n / 2`) so the lane suites' small results take that path.
 Shadow mode also runs the exact lane traced and compares its driver
 operations (filter, sort, projection, skip, limit, hint, collation as js-bson serializes them)
 with the fused reads. The exact lane's sub-queries run on mongoose, so shadow mode also traces

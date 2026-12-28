@@ -9,6 +9,7 @@ pub mod backend;
 pub mod graphql;
 pub mod json;
 pub mod plan;
+mod par;
 mod populate;
 pub mod write;
 
@@ -423,7 +424,9 @@ fn execute_in(request: &Request, session: &mut dyn ReadSession) -> FuseResult<St
         return graphql_response(request, plan, &result, &args, session);
       }
       project(request, run.as_ref(), docs);
-      write_result(&result, run.as_ref())
+      let text = write_result(&result, run.as_ref());
+      drop_result(result);
+      text
     }
     Op::FindByID => {
       let mut doc = session.find_one_planned(&request.db, &request.plan)?;
@@ -493,6 +496,14 @@ fn graphql_response(
   graphql::write_response(plan, value, relations)
 }
 
+/// A find's result, freed on a background thread when it holds many documents (after its text
+/// is written: freeing the tree is no part of the call).
+fn drop_result(result: JsVal) {
+  if result.get("docs").as_arr().is_some_and(|docs| par::threads(docs.len()) > 1) {
+    par::drop_later(result);
+  }
+}
+
 /// A hooked read's `payload.db.find` / `findOne` result (FUSE_CONTRACT.md section 11), with the
 /// auth `collection` key the operation adds before its hooks run.
 fn execute_raw(request: &Request, session: &mut dyn ReadSession) -> FuseResult<String> {
@@ -506,7 +517,9 @@ fn execute_raw(request: &Request, session: &mut dyn ReadSession) -> FuseResult<S
           add_collection(doc, &request.plan.slug)?;
         }
       }
-      write::to_json(&result)
+      let text = write::to_json(&result);
+      drop_result(result);
+      text
     }
     Op::FindByID => {
       let mut doc = session.find_one_planned(&request.db, &request.plan)?;

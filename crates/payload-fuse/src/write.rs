@@ -44,6 +44,22 @@ pub fn with_raw_leaves<R>(leaves: Option<RawLeaves>, f: impl FnOnce() -> R) -> R
   out
 }
 
+/// The writer's state of this thread ([`canonical`], the raw leaves), for [`with_context`] on
+/// another thread doing part of the same job.
+#[derive(Clone)]
+pub(crate) struct Context {
+  canonical: bool,
+  raw: Option<RawLeaves>,
+}
+
+pub(crate) fn context() -> Context {
+  Context { canonical: canonical(), raw: RAW.with(|raw| raw.borrow().clone()) }
+}
+
+pub(crate) fn with_context<R>(context: Context, f: impl FnOnce() -> R) -> R {
+  with_raw_leaves(context.raw, || with_canonical(context.canonical, f))
+}
+
 /// The JSON text of a raw leaf.
 pub(crate) fn raw_text<R>(props: &Arc<Props>, f: impl FnOnce(&str) -> R) -> Option<R> {
   if !props.is_empty() {
@@ -115,6 +131,27 @@ pub fn write(value: &JsVal, out: &mut String, depth: usize) -> FuseResult<()> {
     }
     JsVal::Str(s) => write_json_string(s, out),
     JsVal::Fn(_) => return Err(Bail::new("value:function")),
+    // a large array of the result's top levels (a page's documents): its items on several threads
+    JsVal::Arr(items) if depth <= 1 && crate::par::threads(items.len()) > 1 => {
+      let parts = crate::par::map_chunks(items, crate::par::threads(items.len()), |chunk| {
+        let mut part = String::with_capacity(chunk.len() * 256);
+        for (i, item) in chunk.iter().enumerate() {
+          if i > 0 {
+            part.push(',');
+          }
+          write(item, &mut part, depth + 1)?;
+        }
+        Ok::<_, Bail>(part)
+      });
+      out.push('[');
+      for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+          out.push(',');
+        }
+        out.push_str(&part?);
+      }
+      out.push(']');
+    }
     JsVal::Arr(items) => {
       out.push('[');
       for (i, item) in items.iter().enumerate() {
